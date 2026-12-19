@@ -14,7 +14,7 @@ import {holdsLease} from "../kernel/decision/authority.mjs";
 import {confirmedChoice,previewClosure,previewCancelledArchive,applyCancellation,previewCancellation,withdrawClosure} from "../kernel/closure.mjs";
 import {prepareChange,applyChange} from "./core-create.mjs";
 import {prepareRevision,applyRevision} from "./core-revise.mjs";
-import {prepareBegin,applyBegin,prepareFinish,applyFinish,prepareProgress,applyProgress} from "./core-actions.mjs";
+import {checkActive,prepareBegin,applyBegin,prepareFinish,applyFinish,prepareProgress,applyProgress} from "./core-actions.mjs";
 import {accessFor} from "./core-access.mjs";
 import {connectProviders,coverageExecution,coveragePlan,runCoverage} from "./core-extension-results.mjs";
 import {invalidInput,operationCatalog} from "./core-catalog.mjs";
@@ -152,19 +152,25 @@ async function lease(options,input,apply) {
       if(action==="release") return failure("OPERATION_NOT_FOUND");
     }
   }
-  async function transition(view,held) {
+  async function transition(view,held,verify) {
     const command={action,unit,expected,operationId,session:identity.session,registryVersion:view.version,
       leaseGeneration:held?.leaseGeneration??0,...(held&&{leaseId:held.leaseId})};
     const hash=digest({command,owner:identity});
     if(!apply) return ready({operationId,digest:hash,expected,unit,lease:held,command});
     if(input.digest!==hash) return failure("STALE_PREVIEW");
-    const extra=action==="release"&&options[beforeRelease]?[held,view]:[];
+    const extra=action==="release"&&options[beforeRelease]?[held,view]:verify?[verify]:[];
     return ready({stamp:expected,lease:valueOf(await registry.transition(command,...extra))});
   }
   if(action==="claim") return withWork(options,input,"claim",work=>{
     const choice=valueOf(selectWork(work.plan,options.actor,work.view.entries));
     if(!choice.canClaim) return failure("CLAIM_UNAVAILABLE");
-    return transition(work.view);
+    const verify=()=>{
+      checkActive(options,work.plan,work.choice);
+      return selectWork(work.plan,options.actor,work.view.entries);
+    };
+    const required=work.plan.effective.settings.review?.implementation?.required ||
+      work.plan.facts.suppliers?.some(p=>p?.effective?.settings?.review?.implementation?.required);
+    return transition(work.view,undefined,required?verify:undefined);
   });
   const stamp=valueOf(await options.state.read(expected));
   if(!same(stamp,expected)) return failure("STALE_REVISION");

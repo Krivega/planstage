@@ -463,3 +463,156 @@ for(const action of ["activate","revise"]) test("R16 после "+action+" ме�
   assert.deepEqual(waits.blocks[0].to,waits.edges[0].from);
   assert.deepEqual(waits.blocks[0].from,to);
 });
+
+function independent(target,patch={}) {
+  return {...target,verified:true,revoked:false,authorsComplete:true,authors:["alice","bob"],
+    reviewer:{kind:"chat",id:"other"},remarks:[],...patch};
+}
+
+test("02. Закрытие сверяет источник, предмет, обоих авторов, отзыв и замечания",()=>{
+  const plan=fixture({settings:{review:{implementation:{required:true,scope:"plan"}}}});
+  const check=source=>evaluateOutcome(plan,[],"complete",source);
+  status(check(),"UNKNOWN");
+  for(const [patch,expected,code] of [
+    [{verified:undefined},"UNKNOWN","REVIEW_ORIGIN_UNKNOWN"],
+    [{verified:false},"BLOCKED","REVIEW_UNVERIFIED"],
+    [{authorsComplete:false},"UNKNOWN","REVIEW_AUTHORS_UNKNOWN"],
+    [{reviewer:{kind:"agent",id:"bob",session:"fresh"}},"BLOCKED","REVIEW_SELF"],
+    [{authors:["alice"],reviewer:{kind:"chat",id:"bob"}},"BLOCKED","REVIEW_SELF"],
+    [{authors:["alice"]},"UNKNOWN","REVIEW_AUTHORS_UNKNOWN"],
+    [{kind:"plan"},"BLOCKED","REVIEW_STALE"],
+    [{scope:"unit"},"BLOCKED","REVIEW_STALE"],
+    [{result:sha("other")},"BLOCKED","REVIEW_STALE"],
+    [{revoked:true},"BLOCKED","REVIEW_REVOKED"],
+    [{remarks:[{required:true,resolved:false}]},"BLOCKED","REVIEW_OPEN"]
+  ]) {
+    const decision=check(target=>independent(target,patch));
+    status(decision,expected);
+    assert.ok(decision.reasons.some(r=>r.code===code),JSON.stringify(decision));
+  }
+  status(check(target=>independent(target,{remarks:[{required:false},{required:true,resolved:true}]})),"READY");
+  status(check(target=>independent(target,{reviewer:{kind:"agent",id:"third"}})),"READY");
+});
+
+for(const scope of ["unit","stage","plan"]) test("02. Отчёт "+scope+" и повторная сверка при закрытии",async t=>{
+  const {open,request,id,unit,put}=await catalog(t);
+  request.graph.settings={review:{plan:{required:true},implementation:{independent:true,scope}}};
+  const reports=new Map();
+  let auto=true;
+  const api=open({publication:{assess:()=>({result:"archive-result"})},reviewSource:target=>{
+    if(auto && !reports.has(target.kind)) reports.set(target.kind,independent(target));
+    return reports.get(target.kind);
+  }});
+  const draft=await call(api,request);
+  const {stamp:expected}=await call(api,{action:"activate",id,expected:draft.stamp});
+  auto=false;
+  const input={id,unit,expected,action:"finish"};
+  if(scope!=="plan") assert.equal((await api.preview(input)).status,"UNKNOWN");
+  auto=true;
+  const finished=await call(api,input);
+  assert.equal(reports.has("implementation"),scope!=="plan");
+  auto=false;
+  const close={id,action:"complete",expected:finished.stamp};
+  if(scope==="plan") assert.equal((await api.preview(close)).status,"UNKNOWN");
+  auto=true;
+  apiReady(await api.preview(close));
+  auto=false;
+  for(const kind of ["plan","implementation"]) {
+    reports.get(kind).revoked=true;
+    const view=apiReady(await api.read({id,action:"status"}));
+    if(kind==="plan") assert.equal(view.scope.admission.status,"BLOCKED");
+    if(kind==="implementation" && scope!=="plan") {
+      assert.equal(view.recordedProgress[unit],"done");
+      assert.notEqual(view.progress[unit],"done");
+    }
+    const refusal=await api.preview(close);
+    assert.equal(refusal.reasons[0]?.code,"REVIEW_REVOKED",JSON.stringify(refusal.reasons));
+    reports.get(kind).revoked=false;
+  }
+  put("src/a","changed");
+  assert.equal((await api.preview(close)).reasons[0]?.code,"REVIEW_STALE");
+  auto=true;
+  reports.delete("implementation");
+  await call(api,close);
+  assert.equal(apiReady(await api.read({id,action:"history"})).events.filter(e=>e.type==="finish").length,1);
+});
+
+test("02. Недоступность источника не скрывает блокировку, основание плана сверяется отдельно",()=>{
+  const plan=fixture({settings:{review:{implementation:{required:true}}}});
+  plan.facts.criteria["S-01"]=false;
+  const decision=outcome(plan);
+  status(decision,"BLOCKED");
+  assert.ok(decision.reasons.some(r=>r.code==="CRITERION_REQUIRED"));
+  const p=fixture({settings:{review:{plan:{required:true}}}});
+  p.intentTarget=digest("proposal");
+  const {project,store,id,generation,revision,intent}=p.stamp;
+  p.planReview={project,store,id,generation,revision,kind:"plan",scope:"plan",subject:"plan",
+    inputs:digest("another proposal"),result:intent};
+  status(evaluateOutcome(p,[],"complete",independent),"UNKNOWN");
+});
+
+test("02. Доказанная поставка не подменяет отозванный отчёт, при восстановлении слияние не повторяется",()=>{
+  const plan=fixture({units:chain,settings:{delivery:direct,execution:{dependency:"delivered"},
+    review:{implementation:{required:true}}}});
+  delete plan.progress["S-02"];
+  plan.facts.evidence=rows(plan,"S-01");
+  const history=structuredClone(plan.facts.evidence);
+  let revoked=false;
+  const check=()=>workAdmission(plan,chain[1],target=>independent(target,{revoked}));
+  status(check(),"READY");
+  revoked=true;
+  status(check(),"BLOCKED");
+  revoked=false;
+  status(check(),"READY");
+  assert.deepEqual(plan.facts.evidence,history);
+});
+
+test("02. После смены клиента сохраняется известный автор плана",async t=>{
+  const {request,id,unit,open}=await catalog(t);
+  request.graph.settings={review:{plan:{required:true}}};
+  const api=open({reviewSource:independent,revisionFacts:{authors:["alice","bob"],authorsComplete:true}});
+  const draft=await call(api,request);
+  const active=await call(api,{id,action:"activate",expected:draft.stamp});
+  const {stamp:expected}=await call(api,{id,action:"finish",unit,expected:active.stamp});
+  const next=open({reviewSource:target=>independent(target,{authors:["bob"],reviewer:{kind:"chat",id:"alice"}})});
+  const refused=await next.preview({id,action:"complete",expected});
+  assert.equal(refused.reasons[0].code,"REVIEW_SELF");
+});
+
+test("02. Состав этапа включает выполненную необязательную задачу, от которой зависит результат",()=>{
+  const units=[stage("S"),{kind:"task",id:"A",parent:"S",paths:["src/a"],required:false,criterion:"A"},
+    {kind:"task",id:"B",parent:"S",paths:["src/b"],dependsOn:["A"],criterion:"B"}];
+  const p=fixture({units,settings:{review:{implementation:{required:true,scope:"stage"}}}});
+  let report;
+  const check=()=>evaluateOutcome(p,[],"complete",target=>report??=independent(target));
+  status(check(),"READY");
+  assert.equal(report.subject,"S");
+  p.results.A=digest("new A");
+  const decision=check();
+  status(decision,"BLOCKED");
+  assert.equal(decision.reasons[0].code,"REVIEW_STALE");
+});
+
+test("02. Перед захватом перепроверяется отзыв отчёта внешнего поставщика",async t=>{
+  const {request,api,open,id,unit}=await catalog(t,{coordination:{registry:"local",limit:1}});
+  const draft=await call(api,request);
+  const supplier=fixture({settings:{delivery:direct,review:{implementation:{required:true}}}});
+  supplier.stamp.id="api";
+  supplier.now=new Date().toISOString();
+  supplier.facts.evidence=rows(supplier,"S-01");
+  const {waitSubject}=await installedModule("kernel/decision/links");
+  const from=waitSubject(draft.stamp,request.graph.units[0]),to=waitSubject(supplier.stamp,stages[0]);
+  const link={type:"depends-on",condition:"delivered",source:"registry",from,to};
+  const revisionFacts={links:[link],workspacePlans:[{...supplier.effective.graph,...supplier.stamp}]};
+  let reads=0;
+  const client=open({revisionFacts,workFacts:{suppliers:[supplier]},
+    observe:({action,phase})=>{if(action==="claim" && phase==="apply") reads++;return {};},
+    reviewSource:target=>independent(target,{revoked:reads>=2})});
+  const graph={units:[{...request.graph.units[0],criterion:"Catalog shown"}]};
+  const {stamp:expected}=await call(client,{action:"activate",id,expected:draft.stamp,graph});
+  const input={id,action:"claim",unit,expected};
+  const {digest,operationId}=apiReady(await client.preview(input));
+  const result=await client.apply({...input,digest,operationId});
+  assert.equal(result.reasons[0]?.code,"REVIEW_REVOKED");
+  assert.deepEqual(apiReady(await client.read({id,action:"registry"})).registry.entries,[]);
+});

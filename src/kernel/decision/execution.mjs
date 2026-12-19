@@ -136,8 +136,10 @@ import { waitKey, waitUnits } from './links.mjs'
 
 // Наблюдения по внешним связям и поставке проверяются клиентом для
 // конкретного ребра с поколениями, предметами и всеми целями поставки.
-export function workAdmission(plan, item) {
+export function workAdmission(plan, item, reviewSource=plan.reviewSource) {
   const {facts = {},progress = {},effective,stamp,waits} = plan
+  const review=plan.reviewBlocks?.get(item.id)
+  if(review) return review
   const lineage = [], warnings = []
   for (let row=item; row; row=plan.units.find(parent=>parent.id===row.parent)) {
     lineage.push(row.id)
@@ -176,7 +178,7 @@ export function workAdmission(plan, item) {
     const met = facts.satisfies?.(structuredClone(edge),structuredClone(stamp))
     if (met !== true) return failure('DEPENDENCY_CONDITION',met===false?'BLOCKED':'UNKNOWN',edge.to.id)
   }
-  const proof=dependencyDeliveries(plan,deliveries)
+  const proof=dependencyDeliveries(plan,deliveries,reviewSource)
   if (proof.status!=='READY') return proof
   return {status:'READY',value:warnings}
 }

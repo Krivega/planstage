@@ -12,7 +12,7 @@ export function checkAccess(options) {
 
 export async function clientOutcome(options,plan,evidence,action) {
   const access=checkAccess(options);
-  return access.status==="READY"?evaluateOutcome(plan,evidence,action):access;
+  return access.status==="READY"?evaluateOutcome(plan,evidence,action,options.reviewSource):access;
 }
 
 // Берём прогресс из проверенного состояния, а критерии из того же
@@ -21,7 +21,7 @@ export async function clientOutcome(options,plan,evidence,action) {
 export function outcomeSnapshot({plan},options,subject) {
   const {outcomeFacts={},finishFacts={}}=options;
   const facts={...plan.facts,...outcomeFacts,criteria:finishFacts.criteria,stale:plan.facts.stale};
-  return {...plan,subject,facts};
+  return {...plan,subject,facts,intentFacts:options.revisionFacts};
 }
 
 // Доверенные сведения о допуске, источниках и результате существуют

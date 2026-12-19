@@ -279,7 +279,21 @@ export interface ClosureProgress {
   stage:"writing"|"waiting"|"published"; prepared:SnapshotRef; reference?:string; publication?:Publication;
 }
 
+export interface ReviewTarget {
+  project:string; store:string; id:string; generation:number; revision:number;
+  kind:"plan"|"implementation"; scope:"unit"|"stage"|"plan"; subject:string;
+  inputs:string; result:string;
+}
+export interface IndependentReport extends ReviewTarget {
+  verified:boolean; revoked:boolean; authorsComplete:boolean; authors:string[];
+  reviewer:{kind:"chat"|"agent";id:string};
+  remarks:{required:boolean;resolved?:boolean;description?:string;resolution?:string}[];
+}
+/** Синхронное чтение проверенного средой отчёта. Идентификаторы авторов и проверяющих устойчивы между сеансами. */
+export type ReviewSource=(target:ReviewTarget)=>IndependentReport|undefined;
+
 export interface CoreOptions {
+  reviewSource?:ReviewSource;
   authorize?:never;
   publication?:PublicationClient; evidence?:Observation[];
   archiveFacts?: {required:boolean; skips?:Record<string,string>; obligations?:string[]};
@@ -367,7 +381,11 @@ type SizeRule = HardLimit | {mode:"warn";limit:number} | {mode:"off"|"custom";li
 type VoteRule = {sources?:string[]; source?:string; independent?:boolean; quorum?:number};
 type ReviewAction = "activate"|"revise"|"begin"|"finish"|"accept"|"complete";
 type ReviewRule = VoteRule & {required?:boolean; type?:string; subject?:{kind:string;id:string}; actions?:ReviewAction[]};
-type Reviews = {plan?:ReviewRule; rules?:ReviewRule[]; groups?:{minimum?:number;rules:ReviewRule[]}[]};
+type ReviewFlags = {required?:boolean; independent?:boolean};
+type Reviews = {
+  plan?:ReviewFlags;
+  implementation?:ReviewFlags & {scope?:"unit"|"stage"|"plan"};
+};
 export type CheckDefinition = {
   id:string; type:string; required?:boolean; unit?:string; files?:string[]; resources?:string[];
   scenarios?:(string|{delta:string;scenario:string})[]; fresh?:boolean; ttl?:number;
@@ -382,17 +400,17 @@ type DeliverySettings = {
 interface ExecutionSettings {
   execution:{dependency:Dependency;size?:Partial<Record<UnitKind,SizeRule>>};
   checks:{policy:"explicit"|"strict"|"adaptive";verifyImplementation?:boolean;exactBuild?:boolean};
-  review?:{mode:"full"};
+  review?:Reviews;
   delivery:DeliverySettings;
   acceptance?:{mode:"none"};
   complete?:{enabled?:boolean;require?:Requirement[];verifyBeforeReceipt?:boolean};
 }
-type SettingsPatch = {[K in Exclude<keyof ExecutionSettings,"acceptance"|"review">]?:Partial<ExecutionSettings[K]>};
+type SettingsPatch = {[K in Exclude<keyof ExecutionSettings,"acceptance">]?:Partial<ExecutionSettings[K]>};
 export interface Constraints {
   allowedTypes?:WorkType[];
   execution?:{size?:Partial<Record<UnitKind,HardLimit>>};
   checks?:{rules?:CheckDefinition[]};
-
+  review?:Reviews;
   complete?:{require?:Requirement[]};
 }
 export interface ProjectConfig {
@@ -463,7 +481,7 @@ export interface ProtectionChange {
 export interface RegistryOperations {
   read():Promise<CoreOperationResult<RegistryView>>;
   defer(command:DeferWork):Promise<CoreOperationResult<boolean>>;
-  transition(command:LeaseCommand):Promise<CoreOperationResult<Lease>>;
+  transition(command:LeaseCommand,verify?:()=>CoreOperationResult<unknown>):Promise<CoreOperationResult<Lease>>;
   outcome(key:Key,id:string):Promise<CoreOperationResult<Lease>>;
   switchPolicy(request:ProtectionChange,confirm?:(attempt:Attempt)=>string|undefined):Promise<CoreOperationResult<{
     version:number;policyHash:string;policyRevision:number;protection:number;
@@ -626,6 +644,7 @@ export interface RevisionVote {
   reportVerified?:boolean; unavailable?:boolean; remarks?:{required:boolean;resolved:boolean}[];
 }
 export interface ReviewScope {
+  planReview?:ReviewTarget; planAuthors?:Pick<RevisionFacts,"authors"|"authorsComplete">;
   replacedSettings?:Fields;
   mode:"full"|"impact"|"manual"; target:string; subjects:string[]; changed:string[];
   reasons:string[]; selection?:RevisionFacts["selection"];
@@ -776,6 +795,7 @@ export interface ConditionObservation extends ResultObservation {
 }
 export type Observation = CheckObservation | DeliveryObservation | ConditionObservation;
 export interface OutcomePlan extends CoveragePlan {
+  planReview?:ReviewTarget; planAuthors?:Pick<RevisionFacts,"authors"|"authorsComplete">;
   status:string; subject?:CoreAcceptanceSubject; intentFacts?:RevisionFacts; intentTarget?:string; results:Record<string,string>;
   progress:Record<string,string>; stale?:string[]; leases?:Lease[]; pending?:RegistryView["pending"];
   waits?:WaitGraph; contracts?:WaitPlan["contracts"];

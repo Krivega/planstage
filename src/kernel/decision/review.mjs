@@ -1,3 +1,5 @@
+import { revisionAfter } from '../lifecycle.mjs'
+import { checkReport } from './independent.mjs'
 import {migration,obsolete,savedMigration} from "../migration.mjs";
 import {byResult,appliesReview,reviewTypes as types} from './review-action.mjs'
 import {validDecisionLinks} from '../planning/preparation.mjs'
@@ -406,18 +408,26 @@ export function reviewChange(before, after, policy, facts) {
 }
 
 
-export function revisionAdmission(scope,facts={}) {
+/** @param {import('../types.js').CoreOptions['reviewSource']} [reviewSource] */
+export function revisionAdmission(scope,facts={},reviewSource) {
   const legacy=migration({revisionFacts:facts})??savedMigration({scope})
-  return legacy?{...legacy,votes:[]}:{votes:[],reasons:[],status:'READY'}
+  if(legacy) return {...legacy,votes:[]}
+  if(!scope.planReview) return {votes:[],reasons:[],status:'READY'}
+  if(!/^[a-f0-9]{64}$/.test(scope.target) || scope.planReview.inputs!==scope.target || scope.planReview.kind!=="plan" ||
+    scope.planReview.scope!=="plan" || scope.planReview.subject!=="plan")
+    return {...failure("REVIEW_STALE"),votes:[]}
+  const {status,reasons}=checkReport(reviewSource,scope.planReview,facts,scope.planAuthors)
+  return {votes:[],status,reasons}
 }
 
 /**
  * @param {import('../types.js').RevisionPlan} current
  * @param {import('../types.js').RevisionPlan} candidate
  * @param {import('../types.js').Stamp} expected
+ * @param {import('../types.js').CoreOptions['reviewSource']} [reviewSource]
  * @returns {import('../types.js').CoreOperationResult<import('../types.js').ReviewScope>}
  */
-export function reviewRevision(current,candidate,expected) {
+export function reviewRevision(current,candidate,expected,reviewSource) {
   if (!current.stamp || !expected || digest(current.stamp)!==digest(expected) || current.intent!==expected.intent ||
       candidate.id!==expected.id || current.id!==expected.id) return failure('STALE_REVISION')
   for (const plan of current.status==='draft'?[candidate]:[current,candidate]) {
@@ -453,5 +463,13 @@ export function reviewRevision(current,candidate,expected) {
       ({id,base,proposed,move})=>({id,base,proposed,move})),basis:candidate.preparation?.basis,
     links:candidate.links,actor:candidate.actor})
   const scope = {mode,changed,subjects:[...subjects],before:before.edges,after:after.edges,groups,reasons,target}
-  return {status:'READY',value:{...scope,admission:revisionAdmission(scope,candidate.facts,candidate.now,candidate.id)}}
+  // Снятие действующего требования само проходит ревью. Сохраняем
+  // предмет даже при выключенном правиле в новой редакции.
+  if(current.effective.settings?.review?.plan?.required || candidate.effective.settings?.review?.plan?.required) {
+    const {project,store,id,generation}=expected
+    if(candidate.facts?.authors) scope.planAuthors={authors:candidate.facts.authors,authorsComplete:candidate.facts.authorsComplete}
+    scope.planReview={project,store,id,generation,kind:'plan',scope:'plan',subject:'plan',
+      revision:revisionAfter(expected,candidate.action,candidate.intent),inputs:target,result:candidate.intent}
+  }
+  return {status:'READY',value:{...scope,admission:revisionAdmission(scope,candidate.facts,reviewSource)}}
 }

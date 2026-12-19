@@ -401,3 +401,71 @@ test("P08 активация исследования без questions и точ
   assert.equal(prepared.deltas[0].toName,"Timer");
   assert.deepEqual(ready(await o.state.read(stamp)),stamp);
 });
+
+const reviewedPlan={settings:{review:{plan:{required:true}}}};
+const planReport=target=>({...target,verified:true,revoked:false,authorsComplete:true,authors:["alice"],
+  reviewer:{kind:"chat",id:"other"},remarks:[]});
+
+test("Ревью плана связывает просмотр с редакцией и повторяется при записи активации",async t=>{
+  const {o,stamp}=await draft(t,reviewedPlan);
+  const p=await preview(o,request(stamp,"activate"));
+  assert.equal(p.scope.admission.status,"UNKNOWN");
+  fail(await confirm(o,p),"REVIEW_SOURCE_MISSING","UNKNOWN");
+  const target=p.scope.planReview;
+  assert.deepEqual(target,{project:stamp.project,store:stamp.store,id:stamp.id,generation:stamp.generation,
+    revision:stamp.revision,kind:"plan",scope:"plan",subject:"plan",inputs:p.scope.target,result:p.intent});
+  o.reviewSource=()=>({...planReport(target),authors:["bob"],reviewer:{kind:"chat",id:"alice"}});
+  fail(await confirm(o,p),"REVIEW_SELF");
+  const report=planReport(target);
+  o.reviewSource=()=>report;
+  const refreshed=await preview(o,{...p.input,operationId:p.operationId});
+  assert.equal(refreshed.scope.admission.status,"READY");
+  assert.equal(refreshed.digest,p.digest);
+  const {commit}=o.state;
+  o.state.commit=(...args)=>{report.revoked=true;return commit(...args);};
+  fail(await confirm(o,p),"REVIEW_REVOKED");
+  assert.deepEqual(ready(await o.state.read(stamp)),stamp);
+  o.state.commit=commit;
+  o.reviewSource=()=>planReport(target);
+  const active=ready(await confirm(o,p));
+  assert.equal(active.stamp.revision,target.revision);
+  assert.deepEqual(ready(await o.state.snapshot(active.snapshot)).choice.scope.planReview,target);
+});
+
+test("Для отключения ревью нужен отчёт по предложенной редакции, затем требование снято",async t=>{
+  const {o,stamp,read}=await draft(t,reviewedPlan);
+  o.reviewSource=planReport;
+  const activation=await preview(o,request(stamp,"activate"));
+  const active=ready(await confirm(o,activation)).stamp;
+  delete o.reviewSource;
+  const graph={settings:{review:{plan:{required:false}}}};
+  const p=await preview(o,request(active,"revise",{graph}));
+  assert.equal(p.effective.settings.review.plan.required,false);
+  assert.equal(p.scope.planReview.revision,active.revision+1);
+  fail(await confirm(o,p),"REVIEW_SOURCE_MISSING","UNKNOWN");
+  o.reviewSource=()=>planReport(activation.scope.planReview);
+  fail(await confirm(o,p),"REVIEW_STALE");
+  assert.equal(read().settings.review.plan.required,true);
+  o.reviewSource=()=>planReport(p.scope.planReview);
+  const updated=ready(await confirm(o,p));
+  assert.deepEqual(ready(await o.state.snapshot(updated.snapshot)).choice.scope.planReview,p.scope.planReview);
+  delete o.reviewSource;
+  const next=await preview(o,request(updated.stamp));
+  assert.equal(next.scope.planReview,undefined);
+  ready(await confirm(o,next));
+});
+
+test("Включение ревью при пересмотре требует отчёт по новым материалам",async t=>{
+  const {o,stamp,put}=await draft(t);
+  const active=await activate(o,stamp);
+  const input=request(active,"revise",{graph:reviewedPlan});
+  const p=await preview(o,input);
+  fail(await confirm(o,p),"REVIEW_SOURCE_MISSING","UNKNOWN");
+  o.reviewSource=()=>planReport(p.scope.planReview);
+  put("proposal.md",proposal+"Additional requirement.\n");
+  const changed=await preview(o,input);
+  assert.notEqual(changed.scope.planReview.result,p.scope.planReview.result);
+  fail(await confirm(o,changed),"REVIEW_STALE");
+  o.reviewSource=()=>planReport(changed.scope.planReview);
+  ready(await confirm(o,changed));
+});

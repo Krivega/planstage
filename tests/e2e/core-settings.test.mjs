@@ -275,3 +275,94 @@ test("F2 область соответствует графу",async()=>{
   assert.equal(acceptanceScope({units:[{...task,retired:true}]},task),undefined);
   assert.equal(acceptanceScope(graph,{kind:"task",id:"S-1"}),undefined);
 });
+
+test("02. Каждое правило ревью заменяется целиком, одно true включает оба флага",()=>{
+  assert.equal(ready(resolve({},{})).settings.review,undefined);
+  const on={required:true,independent:true},off={required:false,independent:false};
+  for(const key of ["required","independent"]){
+    const review={plan:{[key]:true},implementation:{[key]:true,scope:"plan"}};
+    const draft=ready(resolve({review},{}));
+    assert.deepEqual(draft.graph.settings.review,review);
+    assert.deepEqual(draft.settings.review,{plan:on,implementation:{...on,scope:"plan"}});
+    for(const kind of ["plan","implementation"]){
+      const patch={settings:{review:{[kind]:{required:false}}}};
+      const next=ready(resolveSettings(project,draft.graph,patch));
+      assert.deepEqual(next.settings.review,{...draft.settings.review,[kind]:off});
+      assert.equal(next.sources["settings.review."+kind+".required"],"author");
+      assert.equal(next.sources["settings.review."+kind+".independent"],undefined);
+    }
+    const reset=ready(resolveSettings(project,draft.graph,{settings:{review:{implementation:{required:true}}}}));
+    assert.equal(reset.settings.review.implementation.scope,"unit");
+  }
+});
+
+test("02. Противоречивые флаги, неизвестный и выключенный охват отклоняются во всех слоях",()=>{
+  for(const review of [
+    {plan:{required:true,independent:false}},{implementation:{required:false,independent:true}},
+    {plan:{required:true,scope:"unit"}},{implementation:{scope:"unit"}},
+    {implementation:{required:false,scope:"stage"}},{implementation:{required:true,scope:"task"}},
+    {implementation:{required:"true"}}
+  ]){
+    blocked(resolve({review},{}),"INVALID_SETTINGS");
+    blocked(resolve({},{review}),"INVALID_SETTINGS");
+    blocked(resolveSettings({...project,constraints:{review}}),"INVALID_SETTINGS");
+    blocked(resolveSettings(project,undefined,{},{review}),"INVALID_SETTINGS");
+  }
+});
+
+test("02. Обязательный охват наследуется без изменения графа, конфликт указывает оба пути",()=>{
+  const constraint=scope=>({review:{implementation:{independent:true,...(scope&&{scope})}}});
+  const config={...project,constraints:constraint("stage")};
+  const patch={settings:{review:{implementation:{required:true}}}};
+  const client={review:{plan:{independent:true}}};
+  const current=ready(resolveSettings(config,undefined,patch,client));
+  assert.deepEqual(current.graph.settings.review,patch.settings.review);
+  assert.deepEqual(current.settings.review,{plan:{required:true,independent:true},
+    implementation:{required:true,independent:true,scope:"stage"}});
+  assert.deepEqual(current.obligations.sources["review.implementation"],["project","plan"]);
+  assert.deepEqual(ready(resolveSettings(project,current.graph)).settings.review,
+    {implementation:{required:true,independent:true,scope:"unit"}});
+  for(const [kind,source] of [["plan","client"],["implementation","project"]]) {
+    for(const flag of ["required","independent"]) {
+      const bad=resolveSettings(config,undefined,{settings:{review:{[kind]:{[flag]:false}}}},client);
+      blocked(bad,"INVALID_SETTINGS");
+      assert.ok(bad.reasons[0].message.includes(source+".constraints.review."+kind));
+      assert.ok(bad.reasons[0].message.includes("graph.settings.review."+kind+"."+flag));
+    }
+  }
+  for(const [request,policy,other] of [[{},constraint(),"client.constraints"],
+    [{settings:constraint("plan")},{},"graph.settings"]]){
+    const failure=resolveSettings(config,undefined,request,policy);
+    blocked(failure,"INVALID_SETTINGS");
+    for(const path of ["project.constraints",other])
+      assert.ok(failure.reasons[0].message.includes(path+".review.implementation.scope"));
+  }
+});
+
+test("02. Только сохранённый нейтральный mode совместим с новым правилом",()=>{
+  const graph=ready(resolve({},{})).graph;
+  graph.settings.review={mode:"full"};
+  ready(resolveSettings(project,graph));
+  const review={plan:{required:true}};
+  assert.deepEqual(ready(resolveSettings(project,graph,{settings:{review}})).graph.settings.review,review);
+  blocked(resolve({},graph.settings),"CORE_POLICY_MIGRATION_REQUIRED");
+  for(const old of [{actions:[]},{quorum:0},{sources:[]},{source:"user"}]){
+    graph.settings.review={plan:{...old,required:true}};
+    blocked(resolveSettings(project,graph,{settings:{review}}),"CORE_POLICY_MIGRATION_REQUIRED");
+  }
+});
+
+test("02. Ограничения YAML и клиента с пропущенным охватом требуют unit",async()=>{
+  const {parseProjectConfig}=await installedModule("kernel/project");
+  const {savedMigration}=await installedModule("kernel/migration");
+  const config=parseProjectConfig(".",[
+    "version: 4","project: shop","constraints:",
+    "  review:","    implementation: {independent: true}"
+  ].join("\n"));
+  const effective=ready(resolveSettings(config,undefined,{},config.constraints));
+  assert.equal(effective.settings.review.implementation.scope,"unit");
+  assert.equal(effective.graph.settings.review,undefined);
+  assert.equal(savedMigration({effective}),undefined);
+  effective.obligations.review[0].review.implementation.actions=[];
+  blocked(savedMigration({effective}),"CORE_POLICY_MIGRATION_REQUIRED");
+});

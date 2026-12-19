@@ -1,3 +1,4 @@
+import {implementationReview,reviewBlocks} from "./independent.mjs";
 import { done, outcome, own, requiredWork, validTime } from './common.mjs'
 import { checkReviews, requiredReviews } from './review.mjs'
 import { evidenceStatus } from './clients.mjs'
@@ -157,7 +158,15 @@ export function unitResult(plan, id, facts) {
     {status:'READY',value:[...required]}
 }
 
-export function compositeProgress(plan, facts, progress = plan.progress) {
+export function compositeProgress(plan, facts, progress = plan.progress, reviewSource) {
+  function checked(id) {
+    const result=unitResult(plan,id,facts)
+    if(result.status!=="READY") return result
+    if(facts?.checking?.includes(id)) return {status:"UNKNOWN",reasons:[{code:"CHECK_RUNNING",message:id}]}
+    const review=implementationReview(plan,id,reviewSource)
+    if(review.status==="READY") return result
+    return {...review,reasons:review.reasons.map(reason=>({...reason,status:review.status,target:id}))}
+  }
   const executable = new Set(plan.tasks.map(row=>row.unitId))
   const children = new Map(plan.units.map(u=>[u.id,[]]))
   for (const row of plan.units) children.get(row.parent)?.push(row)
@@ -167,7 +176,7 @@ export function compositeProgress(plan, facts, progress = plan.progress) {
     const required = children.get(id).filter(visit)
     if (executable.has(id)) {
       if (progress[id]==='done' && !plan.stale?.includes(id)) {
-        const result = unitResult(plan,id,facts)
+        const result = checked(id)
         if (result.status==='READY' && !facts?.checking?.includes(id)) done.add(id)
         else pending.push({id,reasons:result.reasons??[{code:'CHECK_RUNNING',message:id}]})
       }
@@ -175,7 +184,7 @@ export function compositeProgress(plan, facts, progress = plan.progress) {
     }
     if (!required.length) return false
     if (required.every(child=>done.has(child.id))) {
-      const result = unitResult(plan,id,facts)
+      const result = checked(id)
       if (result.status==='READY' && !facts?.checking?.includes(id)) {
         doneUnits.push(id)
         done.add(id)
@@ -184,5 +193,6 @@ export function compositeProgress(plan, facts, progress = plan.progress) {
     return true
   }
   for (const row of plan.units) if (!row.parent) visit(row)
-  return {doneUnits,pending}
+  const blocked=reviewBlocks(plan,pending)
+  return {doneUnits:doneUnits.filter(id=>!blocked.has(id)),pending}
 }

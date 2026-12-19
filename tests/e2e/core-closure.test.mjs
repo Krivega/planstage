@@ -434,3 +434,28 @@ test("01. Общая публикация требует отдельной оц
   assert.equal(result.reasons[0].code,"PUBLICATION_IMPACT");
   assert.equal(control.calls,0);
 });
+
+test("02. После переноса в архив восстановление сверяет исходники и отчёт до записи протокола",async t=>{
+  const settings={review:{implementation:{required:true}}};
+  const {client,stamp,state,root}=await activeFinish(t,{plain:true,settings,units:[stage,task("T",{paths:["code"]})]});
+  const o=client("a");
+  writeFileSync(join(root,"code"),"original");
+  let report;
+  o.reviewSource=target=>report??={...target,verified:true,revoked:false,authorsComplete:true,authors:["alice"],
+    reviewer:{kind:"chat",id:"other"},remarks:[]};
+  const expected=await finish(o,stamp,"T");
+  const {request,bundle}=ready(await previewClosure(o,expected));
+  const run=()=>advanceClosure(request,bundle,o);
+  const commit=state.commit;
+  state.commit=()=>({status:"UNKNOWN",reasons:[{code:"OFFLINE"}]});
+  status(await run(),"UNKNOWN");
+  state.commit=commit;
+  assert.equal(ready(await state.operation(request)).closure.stage,"published");
+  writeFileSync(join(root,"code"),"changed");
+  status(await run(),"BLOCKED");
+  writeFileSync(join(root,"code"),"original");
+  report.revoked=true;
+  status(await run(),"BLOCKED");
+  report.revoked=false;
+  status(await run(),"READY");
+});

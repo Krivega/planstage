@@ -26,6 +26,7 @@ export function migration(input) {
   }
   const policy=policyMigration(input?.policy,"policy")??policyMigration(input?.policy?.constraints,"policy.constraints");
   if(policy) return policy;
+  if(present(input?.policy,"review")) return obsolete("policy.review");
   for(const [name,rows] of [["evidence",input?.evidence],["facts.evidence",input?.facts?.evidence]]) {
     if(!Array.isArray(rows)) continue;
     const i=rows.findIndex(row=>["review","acceptance","approval"].includes(row?.kind));
@@ -45,7 +46,19 @@ export function policyMigration(settings,path="settings",saved=false) {
       const index=rule.rules.findIndex(r=>present(r,"actions"));
       if(index>=0) return obsolete(path+"."+name+".rules["+index+"].actions");
     }
-    const key=["actions","quorum","approvals","groups","rules","plan","mode"].find(k=>present(rule,k));
+    const keys=["actions","quorum","approvals","groups","rules"];
+    const key=keys.concat(name==="review"?["mode","minimum","sources","source"]:["plan","mode"]).find(k=>present(rule,k));
+    if(name==="review" && !key) {
+      if(saved && (!rule || typeof rule!=="object" || Array.isArray(rule) ||
+        Object.keys(rule).some(k=>k!=="plan"&&k!=="implementation"))) return obsolete(path+".review");
+      for(const kind of ["plan","implementation"]) {
+        const part=rule?.[kind];
+        if(present(part,"actions")) return obsolete(path+".review."+kind+".actions");
+        if(["source","sources","quorum","groups","rules","approvals","subject","type","requireMerge"].some(k=>present(part,k)))
+          return obsolete(path+".review."+kind);
+      }
+      continue;
+    }
     return obsolete(path+"."+name+(key?"."+key:""));
   }
   for(const key of ["exactHead","jobs","workflow"])
@@ -70,14 +83,17 @@ export function savedMigration(choice) {
   const rules=effective?.obligations;
   if(rules?.acceptance?.length) return obsolete("saved.obligations.acceptance");
   if(rules?.complete?.includes("review")) return obsolete("saved.obligations.complete");
-  if(rules?.review?.some(({review})=>review?.mode!=="full"||Object.keys(review).length!==1))
-    return obsolete("saved.obligations.review");
+  for(const [i,{review}] of (rules?.review??[]).entries()){
+    const issue=policyMigration({review},"saved.obligations.review["+i+"]",true);
+    if(issue) return issue;
+  }
 }
 
 // Только после явного выбора перехода. Остальные настройки сохраняем,
 // включая ограничения размера, зависимости, цели и обязательные проверки.
 export function replacementBase(graph) {
   const {review,acceptance,delivery,complete,...rest}=graph.settings;
+  if(review && !policyMigration({review})) rest.review=review;
   const {exactHead,jobs,workflow,...route}=delivery;
   if(complete) rest.complete=complete.require?.includes("review")
     ? {...complete,require:complete.require.filter(key=>key!=="review")} : complete;

@@ -712,12 +712,12 @@ export function createStateClient({root,project,store,source,shared=false,coordi
             return deferWork(state,now,cmd,owner,context);
           },undefined,true);
         },
-        transition(input) {
+        transition(input,verify) {
           const cmd=structuredClone(input);
           return access(cmd?.expected,true,(state,fresh,now)=>{
             check(opId(cmd?.operationId));
             return leaseTransition(state,now,cmd,owner,context);
-          },undefined,true);
+          },verify,true);
         },
         outcome:(key,id)=>access(key,false,state=>{
           check(opId(id));

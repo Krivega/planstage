@@ -6,7 +6,7 @@ import {archiveSource,partialArchive,prepareArchive,savedArchiveSource,specsDige
 import {bindingInputs,changeFiles,requireChange,verifyCurrent} from "../application/core-change-files.mjs";
 import {coveragePlan} from "../application/core-extension-results.mjs";
 import {archiveIdentities,localFiles,publishLocal} from "../application/core-publication.mjs";
-import {finishOrigin} from "../application/core-workspace.mjs";
+import {finishOrigin,resultFingerprint} from "../application/core-workspace.mjs";
 import {verifiedStore,withVerifiedBinding} from "../application/core-root.mjs";
 import {lockedChange} from "../storage/transactions.mjs";
 import {observePublication,publicationBinding,publicationEffects,publicationRoute} from "./clients.mjs";
@@ -62,7 +62,21 @@ function checkPublication(options,route) {
 function savedPlan({plan,choice}) {
   const {stamp,effective,status,tasks,progress,results,stale,waits,prepared,deltas,recordedChecks}=plan;
   return {...effective.graph,stamp,effective,status,tasks,progress,results,stale,waits,prepared,deltas,
-    recordedChecks,freshRun:plan.freshRun,blocked:plan.facts.stale,links:choice.links,archiveRequired:choice.archiveRequired};
+    recordedChecks,...(plan.planReview && {planReview:plan.planReview,intentTarget:plan.intentTarget,planAuthors:plan.planAuthors}),freshRun:plan.freshRun,blocked:plan.facts.stale,links:choice.links,archiveRequired:choice.archiveRequired};
+}
+
+// Перенос change и применение дельт меняют дерево даже при неизменной
+// реализации. Эти файлы проверяет localFiles по обеим сторонам переноса.
+function reviewFiles(options,plan,bundle) {
+  const skip=options.root===options.projectBinding.store?
+    [...bundle.before,...bundle.after].map(entry=>entry.path):[];
+  return digest(plan.units.filter(unit=>Object.hasOwn(plan.results,unit.id)).map(unit=>
+    [unit.id,resultFingerprint(options.root,unit.paths,skip)]));
+}
+
+function checkReviewFiles(options,choice) {
+  if(choice.reviewFiles)
+    requireChange(choice.reviewFiles===reviewFiles(options,choice.plan,choice.bundle),"REVIEW_STALE");
 }
 
 // Разрешение пропустить пункт может исчезнуть без изменения файлов.
@@ -82,6 +96,10 @@ function publicationSnapshot(options,work,request,bundle,publication,initial,fil
   const snapshot=outcomeSnapshot(work,options);
   snapshot.now=(options.now?.()??new Date()).toISOString();
   snapshot.facts={...snapshot.facts,result,build};
+  // До публикации проверяем реализацию по исходным результатам. Оценка
+  // архива может иметь свой идентификатор даже без изменения результата.
+  if(!initial || (initial.basis.publicationResult===result && initial.basis.publicationBuild===build))
+    snapshot.reviewResult=options.outcomeFacts?.result??digest(work.plan.results);
   if(publication?.head) {
     const {target,head}=publication;
     const observed=snapshot.facts.targetHeads?.[target];
@@ -116,6 +134,14 @@ async function inspectActive(options,request,proposed,closure,prepared,action="c
       requireChange(!view.pending && !view.entries.some(e=>e.expected.id===expected.id &&
         e.expected.generation===expected.generation),"ACTIVE_RESERVATION");
     }
+    // Для полного охвата сначала подтвердить результаты и проверки.
+    // Подготовка архива не должна быть условием получения отчёта.
+    if(!cancelled && (plan.planReview || plan.effective.settings.review?.implementation?.required)) {
+      const current=outcomeSnapshot(work,options);
+      current.facts.result??=digest(plan.results);
+      const before=coveragePlan(current,{...options,operationId:request.operationId,mode:"final"});
+      admitted(await clientOutcome(options,before,options.evidence??[],"complete"));
+    }
     const {bundle,after}=prepared??unwrap(await prepareArchive(binding,expected,options,closure,cancelled));
     if(proposed) requireChange(same(bundle,proposed),"STALE_PREVIEW");
     const route=unwrap(publicationRoute(options,plan.settings.delivery));
@@ -128,12 +154,20 @@ async function inspectActive(options,request,proposed,closure,prepared,action="c
     const archivedPlan=cancelled?{...plan.effective.graph,stamp:expected,status:plan.status,
       tasks:plan.tasks,archiveRequired:work.choice.archiveRequired??false}:savedPlan(work);
     const choice={bundle,route,initial,policy,plan:archivedPlan,identity:plan.identity};
+    if(!cancelled && plan.refreshResults && route.mode==="local")
+      choice.reviewFiles=reviewFiles(options,archivedPlan,bundle);
     const hash=digest({choice,operationId:request.operationId});
     function verify() {
       access(options,expected,policy,plan.identity,action);
       verifyCurrent(options,binding,snapshot,"before");
+      if(plan.refreshResults) {
+        const previous=digest(plan.results);
+        plan.refreshResults();
+        requireChange(previous===digest(plan.results),"REVIEW_STALE");
+      }
+      checkReviewFiles(options,choice);
       requireChange(same(route,unwrap(publicationRoute(options,plan.settings.delivery))),"PUBLICATION_HEAD");
-      if(!cancelled) requireChange(same(initial,admitted(evaluateOutcome(input(),options.evidence??[],"complete"))),"STALE_PREVIEW");
+      if(!cancelled) requireChange(same(initial,admitted(evaluateOutcome(input(),options.evidence??[],"complete",options.reviewSource))),"STALE_PREVIEW");
       verifyArchivePolicy(options,choice);
       return archiveSource(options,binding,bundle);
     }
@@ -209,6 +243,7 @@ function checkBinding(options,expected,{policy,plan,route},identity,action) {
 function checkPublished(options,choice,store,publication,checkAccess) {
   checkAccess();
   verifyArchivePolicy(options,choice);
+  checkReviewFiles(options,choice);
   const {route,bundle}=choice;
   if(route.mode==="local") {
     requireChange(same(publication.identities,localFiles(store,bundle)),"PUBLICATION_CHANGED");
@@ -310,6 +345,7 @@ async function finalize(options,request,row,identity) {
     // После rename подтверждаем происхождение каталога без повторной записи.
     const recover=()=>{
       origin();
+      checkReviewFiles(options,choice);
       const ids=localFiles(store,bundle);
       requireChange(same(saved.choice.archiveIds,archiveIdentities(store,bundle,true)),"ARCHIVE_CHANGED");
       return ids;
@@ -323,6 +359,7 @@ async function finalize(options,request,row,identity) {
         const {binding}=context;
         const inspect=()=>{
           origin();
+          checkReviewFiles(options,choice);
           verifyArchivePolicy(options,choice);
           requireChange(same(saved.choice.archiveIds,archiveIdentities(store,bundle)),"ARCHIVE_CHANGED");
           return partialArchive(binding,bundle,saved);
@@ -332,6 +369,7 @@ async function finalize(options,request,row,identity) {
         // по полному сохранённому результату, а не по смешанному дереву.
         requireChange(action==="complete","INVALID_ACTION");
         const work=await activeWork(options,{expected},context,undefined,action,row);
+        if(choice.reviewFiles) work.plan.results=plan.results;
         const files=Object.fromEntries(Object.entries(saved.after).map(([path,data])=>[path,Buffer.from(data,"base64")]));
         const input=()=>decisionInputs(options,work,request,bundle,undefined,undefined,files);
         // Проверка могла быть отозвана и пройдена заново. Свежий допуск
@@ -343,7 +381,7 @@ async function finalize(options,request,row,identity) {
           "DELIVERY_ORIGIN");
         checkPublication(options,route);
         const verify=()=>{
-          requireChange(same(current,admitted(evaluateOutcome(input(),options.evidence??[],action))),"STALE_PREVIEW");
+          requireChange(same(current,admitted(evaluateOutcome(input(),options.evidence??[],action,options.reviewSource))),"STALE_PREVIEW");
           return inspect();
         };
         return lockedChange(options.root,async lock=>publish(verify,()=>
@@ -386,7 +424,7 @@ async function finalize(options,request,row,identity) {
   unwrap(await state.commit(row.request,row.events,proof,guard(()=>{
     const latest=input();
     requireChange((!changed || same(reassessment,latest.reassessment)) &&
-      same(final,admitted(evaluateOutcome(latest,options.evidence??[],"complete"))),"STALE_PREVIEW");
+      same(final,admitted(evaluateOutcome(latest,options.evidence??[],"complete",options.reviewSource))),"STALE_PREVIEW");
     checkFiles();
   })));
   return unwrap(await state.outcome(expected,request.operationId));

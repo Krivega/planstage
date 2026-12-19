@@ -1,3 +1,4 @@
+import {revisionAdmission} from "../kernel/decision/review.mjs";
 import {readdirSync} from "node:fs";
 import {safe,stat} from "../config/roots.mjs";
 import {configPath,readBoundProject} from "../kernel/project.mjs";
@@ -173,6 +174,16 @@ async function savedStatus(options,record,action) {
     return {...failure("OPENSPEC_CHANGED","BLOCKED","Проверьте смену схемы в revise или восстановите прежний источник."),
       ...result,binding,tasks,nextActions:["history","revise"],
       schemaChange:{before:{...choice.proof,tasks:choice.tasks},after:{...currentProof,tasks}}};
+  if(status==="active" && scope?.planReview)
+    result.scope={...scope,admission:revisionAdmission(scope,options.revisionFacts,options.reviewSource)};
+  if(status==="active" && current.value.settings.review?.implementation?.required) {
+    return withWork(options,{id,expected:stamp},"begin",({plan})=>{
+      const progress={...plan.progress};
+      for(const key of plan.reviewBlocks.keys()) if(progress[key]==="done") delete progress[key];
+      return ready({...result,binding,tasks,recordedProgress:metadata.progress,progress,
+        reviewBlocks:Object.fromEntries(plan.reviewBlocks),nextActions:["next","checks","delivery"]});
+    });
+  }
   return ready({...result,binding,tasks,nextActions:status==="draft"?["continue","activate"]:["next","checks","delivery"]});
 }
 
@@ -279,6 +290,8 @@ async function projectView(options,input) {
   return withWork(actual,{id,expected},action==="delivery"?"delivery":"verify",async work=>{
     const plan=work.outcome();
     if(action==="delivery") {
+      const blocked=work.plan.reviewBlocks?.values().next().value;
+      if(blocked) return blocked;
       const parts=bindParts(plan,valueOf(deliveryParts(plan.effective.graph)));
       const proof=verifyParts(parts,actual.evidence??[]);
       return proof.status==="READY"?ready({parts,proof:proof.value}):{...proof,parts};

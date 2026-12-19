@@ -483,7 +483,7 @@ export function idleScope(plan,lease,facts,except) {
 
 // Решение для проверенного активного снимка. Никаких записей или запуска
 // проверок. Применяется повторно под защитой источника состояния.
-export function finishDecision(plan,events,entries,facts,sizes,idle) {
+export function finishDecision(plan,events,entries,facts,sizes,idle,reviewSource) {
   const {unit,identity,stamp}=plan;
   const task=plan.tasks.find(t=>t.unitId===unit);
   if(!task) return failure("TASK_BINDING");
@@ -499,12 +499,12 @@ export function finishDecision(plan,events,entries,facts,sizes,idle) {
   const current=attempts.findLast(a=>a.unit===unit && beganWork(events,stamp,unit,identity,fence,a.id));
   if(lease && !current) return failure("BEGIN_REQUIRED");
   if(!lease && attempts.length && !current) return failure("ATTEMPT_REVIEW","UNKNOWN");
-  return assessFinish(plan,facts,sizes,idle,current,lease);
+  return assessFinish(plan,facts,sizes,idle,current,lease,reviewSource);
 }
 
 // Допуск и доказательства нужны и при сверке. Автор начала в этом
 // случае уже зафиксирован в журнале, права преемника проверены отдельно.
-export function assessFinish(plan,facts,sizes,idle,current,lease) {
+export function assessFinish(plan,facts,sizes,idle,current,lease,reviewSource) {
   const {unit}=plan;
   const item=plan.units.find(row=>row.id===unit);
   const lineage=[];
@@ -521,7 +521,9 @@ export function assessFinish(plan,facts,sizes,idle,current,lease) {
   const progress={...plan.progress,[unit]:"done"};
   // До этой точки зависимости проверяются по исходному локальному
   // списку. Совмещение флажков влияет только на итоговый пересчёт.
-  const result=compositeProgress({...plan,stale:plan.facts.unsynced},facts,progress);
+  const result=compositeProgress({...plan,stale:plan.facts.unsynced},facts,progress,reviewSource);
+  const ownReview=result.pending.find(row=>row.id===unit);
+  if(ownReview) return {status:ownReview.reasons[0].status??"UNKNOWN",reasons:ownReview.reasons};
   const shared=lease && lease.scope.members.length>1;
   const complete=lease && (lease.scope.unit===unit || result.doneUnits.includes(lease.scope.unit) ||
     progress[lease.scope.unit]==="done" && !result.pending.some(r=>r.id===lease.scope.unit));

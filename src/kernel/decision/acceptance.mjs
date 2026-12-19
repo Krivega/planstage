@@ -1,3 +1,4 @@
+import {closingReviews} from "./independent.mjs";
 import {migration,obsolete,savedMigration,policyMigration} from "../migration.mjs";
 import { scenarios } from '../planning/sources.mjs'
 import { deltaRevision } from '../planning/preparation.mjs'
@@ -365,8 +366,9 @@ function extraConditions(plan,evidence,action,target,need) {
 /** @param {import('../types.js').OutcomePlan} plan
  * @param {import('../types.js').Observation[]} evidence
  * @param {'complete'} action
+ * @param {import('../types.js').ReviewSource} [reviewSource]
  * @returns {import('../types.js').CoreResult} */
-export function evaluateOutcome(plan,evidence,action) {
+export function evaluateOutcome(plan,evidence,action,reviewSource) {
   const legacy=migration(plan)??migration({evidence})??savedMigration(plan)??policyMigration(plan?.settings,"settings",true)
   if(legacy) return legacy
   if(action==="accept") return obsolete("action.accept")
@@ -385,7 +387,7 @@ export function evaluateOutcome(plan,evidence,action) {
   if (plan.pending || plan.facts.pendingOperations?.length) need(false,'PENDING_OPERATION')
   if (plan.leases?.length) need(false,'ACTIVE_RESERVATION')
   const {ids,parts,external}=outcomeWork(plan,subject,need)
-  const dependencies=dependencyDeliveries(plan,external)
+  const dependencies=dependencyDeliveries(plan,external,reviewSource)
   if (dependencies.status!=='READY') reasons.push(...dependencies.reasons)
   const {required,controls}=extraConditions(plan,evidence,action,target,need)
   const delivery=verifyParts(bindParts(plan,parts),evidence)
@@ -409,9 +411,12 @@ export function evaluateOutcome(plan,evidence,action) {
     reasons.push({...reason,status:reason.status??checks.status})
   }
   if (required.has('checks') && !report?.required.some(applies)) need(undefined,'CHECK_REQUIRED')
+  const reviews=closingReviews(plan,reviewSource,ids,reasons.length===0)
+  if(reviews.status!=="READY") reasons.unshift(...reviews.reasons.map(reason=>({...reason,status:reviews.status})))
   const scope=[subject], votes=[]
   const status=reasons.some(r=>r.status==='BLOCKED')?'BLOCKED':reasons.length?'UNKNOWN':'READY'
-  const basis={target,subject,scope,votes,controls,dependencies:dependencies.value,deliveries:delivery.status==='READY'?delivery.value:[],
+  const basis={target,subject,scope,votes,controls,...(reviews.targets?.length && {reviewTargets:reviews.targets,
+    publicationResult:plan.facts.result,publicationBuild:plan.facts.build}),dependencies:dependencies.value,deliveries:delivery.status==='READY'?delivery.value:[],
     checks:report?.confirmed.filter(row=>applies(row.check)),results:[...ids]}
   return {version:1,status,reasons,coverage:report,subject,target,
     ...(status==='READY' && {basis})}

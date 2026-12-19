@@ -740,3 +740,95 @@ test("F1 finish требует целевую платформу",async t=>{
     assert.deepEqual(read(o),Buffer.from(original));
   }
 });
+
+function review(target,patch={}) {
+  return {...target,verified:true,authorsComplete:true,authors:["alice","boris"],
+    reviewer:{kind:"chat",id:"other"},remarks:[],revoked:false,...patch};
+}
+test("02. Ошибка объединения задерживает этап и группу, не отменяя результаты двух задач",async t=>{
+  const units=[{kind:"group",id:"G",criterion:"All"},{...stage,parent:"G"},task("T-01"),task("T-02")];
+  const settings={review:{implementation:{required:true,scope:"stage"}}};
+  const {client,stamp,read}=await activeFinish(t,{units,settings});
+  const a=client("a"),seen=[];
+  let blocked=true;
+  a.reviewSource=target=>{
+    seen.push(target.subject);
+    return review(target,{remarks:blocked?[{required:true,resolved:false}]:[]});
+  };
+  const first=await finish(a,stamp);
+  assert.deepEqual(seen,[]);
+  const last=await finish(a,first.stamp,"T-02");
+  assert.deepEqual(last.doneUnits,[]);
+  assert.equal(last.pending[0].reasons[0].code,"REVIEW_OPEN");
+  assert.deepEqual([...new Set(seen)],["S"]);
+  const before=read(a);
+  blocked=false;
+  const {prepareProgress}=await installedModule("application/core-actions");
+  const progress=ready(await prepareProgress(a,{unit:"G",expected:last.stamp}));
+  assert.deepEqual(progress.doneUnits,["S","G"]);
+  assert.deepEqual(read(a),before);
+});
+
+test("02. Отзыв после finish останавливает начатую зависимую задачу, резерв освобождается при limit 1",async t=>{
+  const units=[stage,task("T-01"),task("T-02",{dependsOn:["T-01"]})];
+  const settings={review:{implementation:{independent:true}}};
+  const {client,stamp,lease,registry,read}=await activeFinish(t,{units,settings,exclusivity:"task",limit:1});
+  const a=client("a");
+  let revoked=false;
+  a.reviewSource=target=>review(target,{revoked:revoked&&target.subject==="T-01"});
+  await lease(a,stamp);
+  const first=await finish(a,await start(a,stamp));
+  assert.equal(ready(await registry(a).read()).entries.length,0);
+  revoked=true;
+  fail(await nextWork(a,{expected:first.stamp,unit:"T-02"}),"BLOCKED","REVIEW_REVOKED");
+  revoked=false;
+  await lease(a,first.stamp,"T-02");
+  const expected=await start(a,first.stamp,"T-02");
+  const before=read(a);
+  revoked=true;
+  fail(await prepareFinish(a,{unit:"T-02",expected}),"BLOCKED","REVIEW_REVOKED");
+  assert.deepEqual(read(a),before);
+  revoked=false;
+  const result=await finish(a,expected,"T-02");
+  assert.deepEqual(result.doneUnits,["S"]);
+  assert.equal(ready(await registry(a).read()).entries.length,0);
+});
+
+test("02. Самостоятельный этап внутри группы проходит ревью до finish",async t=>{
+  const units=[{kind:"group",id:"G",criterion:"All"},{...stage,parent:"G",paths:["src/shop"]}];
+  const settings={review:{implementation:{required:true,scope:"stage"}}};
+  const {client,stamp}=await activeFinish(t,{units,rows:[units[1]],settings});
+  const a=client("a");
+  a.reviewSource=target=>target.subject==="G"?review(target):undefined;
+  fail(await prepareFinish(a,{unit:"S",expected:stamp}),"UNKNOWN","REVIEW_MISSING");
+  a.reviewSource=review;
+  assert.deepEqual((await finish(a,stamp,"S")).doneUnits,["G"]);
+});
+
+test("02. progress и соседний finish не восстанавливают зависимый этап при отзыве",async t=>{
+  const units=[stage,task("B",{dependsOn:["A"]}),{...stage,id:"A",paths:["src/a"]},{...stage,id:"C",paths:["src/c"]}];
+  const settings={review:{implementation:{required:true}}};
+  const {client,stamp}=await activeFinish(t,{units,rows:units.slice(1),settings});
+  const a=client("a");
+  let revoked=false;
+  a.reviewSource=target=>review(target,{revoked:revoked&&target.subject==="A"});
+  const first=await finish(a,stamp,"A");
+  const second=await finish(a,first.stamp,"B");
+  assert.deepEqual(second.doneUnits,["S"]);
+  const {prepareProgress}=await installedModule("application/core-actions");
+  revoked=true;
+  fail(await prepareProgress(a,{unit:"S",expected:second.stamp}),"BLOCKED","STAGE_PENDING");
+  delete a.finishFacts.criteria.A;
+  const last=await finish(a,second.stamp,"C");
+  assert.deepEqual(last.doneUnits,[]);
+  revoked=false;
+  a.finishFacts.criteria.A=true;
+  assert.deepEqual(ready(await prepareProgress(a,{unit:"S",expected:last.stamp})).doneUnits,["S"]);
+});
+
+test("02. Необязательный потомок не отменяет проверку самостоятельного этапа",async t=>{
+  const units=[stage,task("T-01",{required:false})];
+  const settings={review:{implementation:{required:true}}};
+  const {client,stamp}=await activeFinish(t,{units,rows:units,settings});
+  fail(await prepareFinish(client("a"),{unit:"S",expected:stamp}),"UNKNOWN","REVIEW_SOURCE_MISSING");
+});

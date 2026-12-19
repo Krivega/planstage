@@ -1,3 +1,4 @@
+import {implementationReview} from "./independent.mjs";
 import {policyMigration} from "../migration.mjs";
 import { waitKey } from './links.mjs'
 import { validateDeliverySettings } from '../settings.mjs'
@@ -422,7 +423,7 @@ export function collectParts(delivery,parts) {
 
 // Каждый поставщик проверяется целиком, один раз за решение. Клиент
 // передаёт доверенный актуальный снимок, а не флаг успеха связи.
-export function dependencyDeliveries(plan,edges) {
+export function dependencyDeliveries(plan,edges,reviewSource) {
   const suppliers=new Map(), reasons=[], proofs=[]
   const fail=(status,code,id)=>reasons.push({status,code,message:id,target:id})
   for (const {from,to,parts} of edges) {
@@ -454,6 +455,10 @@ export function dependencyDeliveries(plan,edges) {
       if (supplier.facts?.stale?.includes(id) || supplier.stale?.includes(id) || !supplier.progress)
         fail('UNKNOWN','PROGRESS_UNKNOWN',id)
       else if (own(supplier.progress,id)!=='done') fail('BLOCKED','DEPENDENCY_PENDING',id)
+      else {
+        const review=implementationReview(supplier,id,reviewSource)
+        if(review.status!=="READY") fail(review.status,review.reasons[0].code,id)
+      }
     }
     const proof=verifyParts(bindParts({...supplier,now:plan.now},parts),supplier.facts?.evidence)
     if (proof.status!=='READY') reasons.push(...proof.reasons)

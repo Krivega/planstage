@@ -2,7 +2,7 @@ import {decide as calculate} from "./decide.mjs";
 import {migration} from "../migration.mjs";
 import {failure} from "../hash.mjs";
 
-/** @param {{plan:import('../types.js').OutcomePlan & {version:6},action:"complete",evidence:import('../types.js').Observation[]}} request */
+/** @param {{plan:import('../types.js').OutcomePlan & {version:6},action:"complete",reviewSource?:import("../types.js").ReviewSource,evidence:import('../types.js').Observation[]}} request */
 export function decide(request) {
   const legacy=migration(request);
   if(legacy) return legacy;

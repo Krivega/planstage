@@ -1,3 +1,6 @@
+import {pathToFileURL} from "node:url";
+import {spawnSync} from "node:child_process";
+import {bin} from "../helpers/packed.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
@@ -174,4 +177,27 @@ test("N25 R20. UI и Desktop используют сеанс identity и отк�
   actor.revoked=true;
   assert.notEqual((await ui.tools({...scope,operationId,digest,mode:"apply"})).status,"READY");
   assert.equal(calls,0);
+});
+
+test("02. Без источника API, CLI и UI показывают одинаковый допуск плана",async t=>{
+  const {request,id,api,options,root}=await catalog(t);
+  request.graph.settings={review:{plan:{required:true}}};
+  const {stamp:expected}=await call(api,request);
+  const input={action:"activate",id,expected};
+  const ui=await server(t,options);
+  const adapter='import {runCLI} from '+JSON.stringify(pathToFileURL(bin).href)+
+    ';await runCLI(process.argv.slice(1),{core:'+JSON.stringify(options)+'});';
+  const child=spawnSync(process.execPath,["--input-type=module","-e",adapter,"core","activate","--preview","--json"],{
+    cwd:root,env:{PATH:process.env.PATH,HOME:root,GIT_CONFIG_NOSYSTEM:"1",GIT_ALLOW_PROTOCOL:""},
+    input:JSON.stringify({id,expected}),encoding:"utf8"
+  });
+  assert.equal(child.status,0,child.stdout+child.stderr);
+  const cli=JSON.parse(child.stdout);
+  for(const view of [cli,await api.preview(input),await ui.preview(input)]) {
+    const {scope}=ready(view);
+    assert.equal(scope.admission.status,"UNKNOWN");
+    assert.equal(scope.admission.reasons[0].code,"REVIEW_SOURCE_MISSING");
+    assert.equal(scope.planReview.kind,"plan");
+  }
+  assert.equal((await ui.preview({...input,reviewSource:{verified:true}})).status,"BLOCKED");
 });

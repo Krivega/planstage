@@ -59,7 +59,18 @@ const checkShape={id:validId,type:one(...checkTypes),required:flag,unit:validId,
 const checks=rows(checkShape,["type"]);
 const requireList=list(one("implementation","checks","verification","planning","delivery","release","deployment"));
 const requirements=fields({require:requireList});
-const constraints=fields({allowedTypes:list(workType),execution:fields({size:limits(hard)}),
+const reviewEnabled=rule=>rule.required===true||rule.independent===true;
+const reviewRule=implementation=>(rule,p)=>{
+  const shape={required:flag,independent:flag};
+  if(implementation) shape.scope=one("unit","stage","plan");
+  if(!fields(shape)(rule,p)) return false;
+  need(rule.required===undefined||rule.independent===undefined||rule.required===rule.independent,
+    p+".required / "+p+".independent");
+  need(rule.scope===undefined||reviewEnabled(rule),p+".scope");
+  return true;
+};
+const review=fields({plan:reviewRule(false),implementation:reviewRule(true)});
+const constraints=fields({review,allowedTypes:list(workType),execution:fields({size:limits(hard)}),
   checks:fields({rules:checks}),complete:requirements});
 const route=["epic","stageTarget","epicMerge","integrationRequired"];
 const delivery={strategy:one("none","plan","stage","group","incremental","manual"),
@@ -69,7 +80,7 @@ const delivery={strategy:one("none","plan","stage","group","incremental","manual
 const settings={
   execution:fields({dependency,size:limits(size)}),
   checks:fields({policy:one("explicit","adaptive","strict"),verifyImplementation:flag,exactBuild:flag}),
-  review:fields({mode:one("full")}),
+  review:(v,p)=>v?.mode==="full"?fields({mode:one("full")})(v,p):review(v,p),
   delivery:fields(delivery),
   acceptance:fields({mode:one("none")}),
   complete:fields({enabled:flag,require:requireList,verifyBeforeReceipt:flag})
@@ -158,7 +169,8 @@ function overlay(target,patch,sources,source,prefix="") {
       continue;
     }
     const mode=key==="settings.delivery"?"strategy":undefined;
-    if(!record(target[name])||prefix==="settings.execution.size"||
+    if(!record(target[name])||prefix==="settings.execution.size"||prefix==="settings.review"||
+      (key==="settings.review" && target[name]?.mode==="full")||
       (mode && mode in value && value[mode]!==target[name][mode])){
       remove(key);
       target[name]={};
@@ -188,6 +200,42 @@ function compose(saved,defaults,patch){
   need(fields(graphShape)(patch,"request"),"request");
   overlay(graph,patch,sources,"author");
   return {graph,sources};
+}
+
+// В графе остаётся собственное правило плана. Охват ограничений подставляем
+// лишь при вычислении результата, иначе он переживёт удаление ограничения.
+function resolveReview(layers,obligations){
+  const result={};
+  let scopePath;
+  const requiredBy={};
+  for(const [source,layer] of layers){
+    const rules={};
+    for(const kind of ["plan","implementation"]){
+      const rule=layer.review?.[kind];
+      if(!rule) continue;
+      const base=(source==="plan"?"graph.settings":source+".constraints")+".review."+kind;
+      if(!reviewEnabled(rule)){
+        const disabled=["required","independent"].find(flag=>rule[flag]===false);
+        if(source==="plan" && disabled && requiredBy[kind])
+          need(false,requiredBy[kind]+" / "+base+"."+disabled);
+        result[kind]??={required:false,independent:false};
+        continue;
+      }
+      requiredBy[kind]??=base+(rule.required?".required":".independent");
+      const resolved={required:true,independent:true};
+      if(kind==="implementation"){
+        const path=base+".scope";
+        const inherited=result.implementation?.scope;
+        resolved.scope=rule.scope??(source==="plan"?inherited:undefined)??"unit";
+        need(!inherited||resolved.scope===inherited,scopePath+" / "+path);
+        scopePath??=path;
+      }
+      result[kind]=rules[kind]=resolved;
+      (obligations.sources["review."+kind]??=[]).push(source);
+    }
+    if(Object.keys(rules).length) obligations.review.push({source,review:rules});
+  }
+  return Object.keys(result).length?result:undefined;
 }
 
 function obligationsFor(graph,layers,declared){
@@ -268,7 +316,9 @@ function resolve(project,saved,patch,client,validate){
     const result=obligationsFor(graph,layers,definitionsForProject?.declared??[]);
     if(result.status!=="READY") return result;
     const obligations=result.value;
-    return {status:"READY",value:structuredClone({graph,type:graph.type,settings:graph.settings,sources,obligations,
+    const resolvedReview=resolveReview(layers,obligations);
+    const settings=resolvedReview?{...graph.settings,review:resolvedReview}:graph.settings;
+    return {status:"READY",value:structuredClone({graph,type:graph.type,settings,sources,obligations,
       coordination:project.coordination&&{leaseSeconds:1800,exclusivity:"task",...project.coordination}})};
   }catch(error){
     return {status:"BLOCKED",reasons:[{code:error.code??"INVALID_SETTINGS",message:error.message}]};

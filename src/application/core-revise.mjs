@@ -97,7 +97,7 @@ function verifyFacts(options,choice) {
     requireChange(choice.archivePolicy===archivePolicy(options),"ARCHIVE_POLICY");
   const facts=options.revisionFacts??{};
   requireChange(choice.factHash===digest({facts,proofs:options.proofs,actor:options.actor}),"STALE_PROPOSAL");
-  const result=revisionAdmission(choice.scope,options.revisionFacts,now(options),choice.input.id);
+  const result=revisionAdmission(choice.scope,options.revisionFacts,options.reviewSource);
   if(result.status!=="READY") unwrap({status:result.status,reasons:result.reasons});
 
 }
@@ -176,7 +176,7 @@ async function propose(options,input,operationId,context) {
   // сверка входов, покрытия и текущей редакции сохраняется.
   const baseline=legacy?{...current,scope:undefined,graph:replacementBase(current.graph),
     effective:{obligations:{checks:current.effective.obligations.checks}}}:current;
-  const scope=unwrap(reviewRevision(baseline,candidate,expected));
+  const scope=unwrap(reviewRevision(baseline,candidate,expected,options.reviewSource));
   if(legacy) {
     scope.replacedSettings=current.graph.settings;
     if(!scope.changed.includes("policy")) scope.changed.push("policy");
@@ -187,8 +187,8 @@ async function propose(options,input,operationId,context) {
     specs,specEffects,effective,tasks,preparation,deltas,links,...readiness,scope,
     factHash:digest({facts,proofs:options.proofs,actor:options.actor}),...history};
   const entries=snapshotEntries({before,after});
-  // Голоса могут поступить после просмотра. Они подтверждают target и
-  // сверяются отдельно, в том числе перед каждой попыткой условной записи.
+  // Отчёт может поступить после просмотра. Подтверждаем предмет,
+  // а актуальность отчёта проверяем при каждой попытке записи.
   const fingerprint=digest({choice:{...choice,scope:{...scope,admission:undefined}},entries,intent,operationId});
   const preview={input,operationId,digest:fingerprint,expected,intent,schemaChange,archive,archiveRequired,specEffects,effective,tasks,preparation,deltas,scope,diff,
     ...entries,...readiness,...history};

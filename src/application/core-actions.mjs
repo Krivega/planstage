@@ -1,3 +1,4 @@
+import {reviewBlocks} from "../kernel/decision/independent.mjs";
 export {operationCatalog} from "./core-catalog.mjs";
 import {digest,failure} from "../kernel/hash.mjs";
 import {randomUUID} from "node:crypto";
@@ -81,8 +82,9 @@ function currentFinishFacts(options,plan) {
   return {...finishFacts,criteria:confirmed,coverage:report};
 }
 
-function checkActive(options,plan,choice) {
+export function checkActive(options,plan,choice) {
   plan.now=workClock(options);
+  plan.reviewSource=options.reviewSource;
   const identity=unwrap(workIdentity(options.actor,plan,plan.workAction));
   if(!same(identity,plan.identity)) unwrap(failure("IDENTITY_CHANGED"));
   const legacy=migration(options)??savedMigration(choice);
@@ -100,13 +102,15 @@ function checkActive(options,plan,choice) {
   plan.finishFacts=currentFinishFacts(options,plan);
   // При потере свидетельства неизвестна и готовность всех составных
   // предков. Независимая работа остаётся доступной.
-  const {doneUnits,pending}=compositeProgress({...plan,stale:[...blocked]},plan.finishFacts);
+  plan.refreshResults?.();
+  const {doneUnits,pending}=compositeProgress({...plan,stale:[...blocked]},plan.finishFacts,plan.progress,options.reviewSource);
+  plan.reviewBlocks=reviewBlocks({...plan,stale:[...blocked]},pending);
   for(const {id} of pending) propagate(id);
   plan.facts={...options.workFacts,sizes:options.workFacts?.sizes??options.revisionFacts?.sizes,
     stale:[...blocked],unsynced};
   const executable=new Set(plan.tasks.map(row=>row.unitId));
   for(const row of plan.units) if(!executable.has(row.id)) {
-    if(doneUnits.includes(row.id)) plan.progress[row.id]="done";
+    if(doneUnits.includes(row.id) && !plan.reviewBlocks.has(row.id)) plan.progress[row.id]="done";
     else delete plan.progress[row.id];
   }
 }
@@ -182,7 +186,7 @@ export async function activeSnapshot(options,input,context,recovery,purpose="beg
   const snapshot={before:bytes,after:bytes,choice:{input:{action:"begin"},proof,controls:bindingInputs(binding),policy}};
   if(recovery) verifyCurrent(options,binding,recovery.saved,"partial");
   else verifyCurrent(options,binding,snapshot,"before");
-  const plan={...graph,cancelled,materials:choice.materials,workAction,recovery:Boolean(recovery),unit:input.unit,stamp,status,effective,tasks,progress,results,stale,waits:choice.waits,
+  const plan={...graph,cancelled,planReview:choice.scope?.planReview,planAuthors:choice.scope?.planAuthors,materials:choice.materials,workAction,recovery:Boolean(recovery),unit:input.unit,stamp,status,effective,tasks,progress,results,stale,waits:choice.waits,
     recordedChecks:recordedChecks(events,progress,recovery?.row.events[0]),freshRun:latestVerification(events,stamp),
     contracts:options.revisionFacts?.contracts,prepared:choice.preparation,deltas:choice.deltas,
     revisions:events.filter(e=>e.type==="revise"),verifyPath:path=>safe(binding.root,path),
@@ -209,6 +213,12 @@ export async function activeWork(options,input,context,recovery,purpose="begin",
     requireChange(finishOrigin(binding,plan.originWorkspace)===plan.origin,"WORKSPACE_CHANGED");
     return otherResults.filter(e=>!e.result || e.result!==unitFingerprint(binding,plan,e.unit)).map(e=>e.unit);
   };
+  if(plan.effective.settings.review?.implementation?.required) {
+    // Отчёт относится к наблюдаемым байтам. Отметки в tasks.md не меняют результат.
+    plan.refreshResults=()=>{
+      for(const id of Object.keys(plan.results)) plan.results[id]=unitFingerprint(binding,plan,id);
+    };
+  }
   checkActive(options,plan,choice);
   return {plan,view,registry,snapshot,choice,events,binding};
 }
@@ -478,10 +488,11 @@ function observeFinish(options,work,operationId) {
   checkActive(options,plan,choice);
   const {unit,stamp:expected}=plan;
   const sizes=finishMeasurements(options,work);
-  const decision=unwrap(finishDecision(plan,events,view.entries,plan.finishFacts,sizes,
-    lease=>idleStage(options,lease,view)));
-  const mark=taskMark(plan.tasks.find(row=>row.unitId===unit));
   const result=unitFingerprint(work.binding,plan,unit);
+  const candidate={...plan,results:{...plan.results,[unit]:result}};
+  const decision=unwrap(finishDecision(candidate,events,view.entries,plan.finishFacts,sizes,
+    lease=>idleStage(options,lease,view),options.reviewSource));
+  const mark=taskMark(plan.tasks.find(row=>row.unitId===unit));
   const body={expected,operationId,unit,actor:digest(options.actor),controls:snapshot.choice.controls,
     origin:plan.origin,mark,result,...decision,
     checkProofs:acceptedChecks(plan,[unit,...decision.doneUnits])};
@@ -633,7 +644,7 @@ function progressReview(options,work,operationId) {
   verifyCurrent(options,binding,snapshot,"before");
   checkActive(options,plan,choice);
   requireChange(!plan.stale.length && !plan.facts.unsynced.length,"PROGRESS_CHANGED");
-  const {doneUnits,pending}=compositeProgress(plan,plan.finishFacts);
+  const {doneUnits,pending}=compositeProgress(plan,plan.finishFacts,plan.progress,options.reviewSource);
   requireChange(doneUnits.includes(unit),"STAGE_PENDING");
   const held=view.entries.find(row=>row.expected.id===expected.id && row.expected.generation===expected.generation &&
     row.scope.unit===unit && holdsLease(row,identity));
@@ -731,8 +742,9 @@ export async function recoverFinish(options,row,identity,authorize) {
         checkActive(options,plan,work.choice);
         requireChange(event.result===unitFingerprint(binding,plan,unit),"RESULT_CHANGED");
         if(event.reviewBasis || event.reviews?.length || proof.reconciledReviews?.length) unwrap(obsolete("finish.reviews"));
-        const decision=unwrap(assessFinish(plan,plan.finishFacts,finishMeasurements(options,work),
-          lease=>idleStage(options,lease,view),attempt,original));
+        const candidate={...plan,results:{...plan.results,[unit]:event.result}};
+        const decision=unwrap(assessFinish(candidate,plan.finishFacts,finishMeasurements(options,work),
+          lease=>idleStage(options,lease,view),attempt,original,options.reviewSource));
         for(const field of ["doneUnits","checks","measurements","resolvedAttempts"])
           requireChange(same(decision[field],event[field]),"STALE_PREVIEW");
         requireChange(same(acceptedChecks(plan,[unit,...decision.doneUnits]),event.checkProofs??[]),"STALE_PREVIEW");

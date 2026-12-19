@@ -707,3 +707,34 @@ test("Старое правило не меняет готовность акт�
   assert.equal(result.reasons[0].code,"CORE_POLICY_MIGRATION_REQUIRED");
   assert.deepEqual(ready(await api.read({id,action:"status"})).stamp,expected);
 });
+
+test("02. Отзыв между выбором и claim не занимает единственный резерв",async t=>{
+  const {request,id,unit,put,path,open}=await catalog(t,{coordination:{registry:"local",limit:1}});
+  put(path+"tasks.md","## 1. Каталог\n- [ ] 1.1 T-01 Сделать API\n- [ ] 1.2 T-02 Проверить API\n");
+  request.graph.units.push({id:"T-02",kind:"stage",paths:["src/b"],criterion:"Checked",dependsOn:[unit]});
+  request.graph.settings={review:{implementation:{required:true}}};
+  let revoked=false,reads=0;
+  const api=open({
+    reviewSource:target=>({...target,authors:["alice"],authorsComplete:true,verified:true,
+      reviewer:{kind:"agent",id:"other"},remarks:[],revoked}),
+    observe:({action,phase,unit})=>{
+      if(unit==="T-02" && action==="claim" && phase==="apply" && ++reads===2) revoked=true;
+      return {};
+    }
+  });
+  const draft=await call(api,request);
+  const active=await call(api,{id,action:"activate",expected:draft.stamp});
+  await call(api,{id,action:"claim",unit,expected:active.stamp});
+  const first=await call(api,{id,action:"begin",unit,expected:active.stamp});
+  const {stamp:expected}=await call(api,{id,action:"finish",unit,expected:first.stamp});
+  const input={id,action:"claim",unit:"T-02",expected};
+  revoked=false;
+  reads=0;
+  const {digest,operationId}=ready(await api.preview(input));
+  const result=await api.apply({...input,digest,operationId});
+  assert.equal(revoked,true,JSON.stringify(result));
+  assert.equal(result.reasons[0]?.code,"REVIEW_REVOKED");
+  assert.deepEqual(ready(await api.read({id,action:"registry"})).registry.entries,[]);
+  revoked=false;
+  await call(api,input);
+});

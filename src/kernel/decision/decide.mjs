@@ -39,7 +39,7 @@ export function decide(request) {
     if(action==="accept") return obsolete("action.accept")
     if(plan?.version===6) {
       if("facts" in request || "now" in request) return failure("INVALID_INPUT","BLOCKED","Используйте plan.facts и plan.now")
-      if(action==="complete" && plan.effective) return evaluateOutcome(plan,request.evidence??[],action)
+      if(action==="complete" && plan.effective) return evaluateOutcome(plan,request.evidence??[],action,request.reviewSource)
       return failure("INVALID_ACTION")
     }
   }
