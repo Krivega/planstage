@@ -6,7 +6,7 @@ import { isDeepStrictEqual as equal } from 'node:util';
 import { posix } from 'node:path';
 import { git, requireRoot, resolveCommit, resolveBranch } from '../git/snapshot.mjs';
 import { activePath, approvalHistory, deliveryTransition, commitOrder, historicalApproval, stageHistory } from './enterprise-proof.mjs';
-import { confirmed, inspectPlan } from '../validation/plan.mjs';
+import { amounts, confirmed, inspectPlan } from '../validation/plan.mjs';
 import { measureChanges } from '../git/size.mjs';
 import { witness } from '../providers/manual.js';
 import {
@@ -97,8 +97,39 @@ function mockups(root, dir, plan, info, stage, ref, { baseSha, head, project }) 
 export function stageHeader(info,id) {
   return card(info.parts[18],id).split('#### 18.2.')[0].replace(/^- Проверенная редакция — .*$/gm,'');
 }
+// Только кандидаты для штатной проверки поставки. Не меняем документ и его revision.
+export async function discoverEpicStages(storage,plan,info,provider) {
+  const {epic,delivery}=info.strategy;
+  if (!epic || delivery!=='mr' || !info.ownership || provider?.type!=='gitlab' ||
+      provider.mergeCompletesStage!==true || info.errors.length) return;
+  const dir=storage.owners.get(plan.scope).assets+'/'+plan.slug+'/mr/';
+  const tip=resolveBranch(storage.root,'refs/remotes/origin/'+epic);
+  const files=new Set(text(storage.root,'ls-tree','-rz','--name-only',tip,'--',':(literal)'+dir).split('\0'));
+  for (const [id,step] of info.steps) {
+    const path=dir+id+'.md';
+    if (!files.has(path)) continue;
+    if (!['Pending','In progress','InProgress','Review'].includes(step.status)) continue;
+    const source=storage.stage.replaceAll('{slug}',plan.slug).replaceAll('{stage}',id);
+    const matches=await provider.get('/merge_requests',{
+      scope:'all',state:'merged',source_branch:source,target_branch:epic,per_page:2,
+    });
+    check(Array.isArray(matches) && matches.length<=1,'Нужна однозначная поставка '+id+'.');
+    if (!matches.length) continue;
+    const mr=matches[0];
+    const sha=mr.merge_commit_sha??mr.squash_commit_sha??mr.sha;
+    check(mr.state==='merged' && mr.source_branch===source && mr.target_branch===epic &&
+      Number.isSafeInteger(mr.iid) && mr.iid>0 && typeof sha==='string' && /^[a-f0-9]{40}$/.test(sha),'Другой MR этапа.');
+    const passport=markdown(text(storage.root,'show',sha+':'+path)).find(s=>s.title==='Паспорт');
+    const [,fact]=amounts(passport?.body.split('\n').find(line=>line.startsWith('- Оценка — '))??'');
+    check(fact,'Нет измерения в паспорте '+id+'.');
+    info.steps.set(id,{...step,status:'Merged',mr:'!'+mr.iid,fact,
+      discovered:{iid:mr.iid,sha,stage:id,source}});
+  }
+}
+
 function stageReference(info, id, source, project) {
   const step = info.steps.get(id);
+  if (step.discovered) return step.discovered;
   const header = stageHeader(info,id);
   check(confirmed(info,id),'Не подтверждена карточка этапа '+id);
   if (info.strategy.delivery === 'commit') {
@@ -150,6 +181,33 @@ function stageAgreement(info,id) {
   return {title,deps,added,deleted,total,checks,body,registry,criteria};
 }
 
+export function sameDeliveredStage(old,info,id) {
+  function scope(plan) {
+    const {body,registry,criteria,...step}=stageAgreement(plan,id);
+    // Парсер относит метку следующей карточки к концу предыдущей.
+    const content=body.replace(/\s*<!-- source:ST-\d+(?:\.\d+)* -->\s*$/,'').trim();
+    return {step:{...step,content},registry,criteria};
+  }
+  const before=scope(old), after=scope(info);
+  if (equal(before,after)) return true;
+  if (!equal(before.step,after.step) || before.registry.length!==after.registry.length ||
+      before.criteria.length!==after.criteria.length) return false;
+  const extended=new Set();
+  for (const [i,row] of before.registry.entries()) {
+    const current=after.registry[i];
+    if (equal(row,current)) continue;
+    if (row.length!==5 || current.length!==5 || !equal(row.slice(0,4),current.slice(0,4))) return false;
+    const previous=row[4].split(/,\s*/), linked=current[4].split(/,\s*/);
+    if (!previous.includes(id) || !linked.includes(id)) return false;
+    if (linked.some(other=>!old.steps.has(other) && info.steps.get(other)?.checks.includes(row[0])))
+      extended.add(row[0]);
+  }
+  // Менять общее условие можно лишь при добавлении нового этапа к этой проверке.
+  // Результаты испытаний по-прежнему проверяются по актуальной редакции.
+  return before.criteria.every(([key,value],i)=>after.criteria[i][0]===key &&
+    (after.criteria[i][1]===value || extended.has(key)));
+}
+
 // Общая проверка цепочки согласований для допуска и записи. Подтверждение
 // перечитывает все редакции после остальных асинхронных проверок.
 async function planHistory(storage,plan,info,dir,project,ref,capture,first) {
@@ -159,7 +217,7 @@ async function planHistory(storage,plan,info,dir,project,ref,capture,first) {
   const current=approvalHistory(storage,plan,info,first,dir,undefined,true);
   const verifyTransitions=[current.verifyTransition];
   const revisions=new Map();
-  let inherited;
+  const inherited=new Map();
   async function earlier(approval,snapshot,saved=false) {
     const historical = await capture([approval]);
     check(historical.targetSha === targetSha && historical.projectId === projectId &&
@@ -184,9 +242,9 @@ async function planHistory(storage,plan,info,dir,project,ref,capture,first) {
     if (!saved && (!equal(old.strategy,snapshot.approvedInfo.strategy) || snapshot.needsReview)) {
       const {input,verify}=deliveryTransition(storage,plan,dir,prior,snapshot);
       verifyTransitions.push(verify);
-      if (snapshot.needsReview) inherited={verify,data:{...input,project,projectId,planTargetSha,
+      if (snapshot.needsReview) inherited.set(snapshot.source.mr,{verify,data:{...input,project,projectId,planTargetSha,
         number:Number(snapshot.source.mr.split('/').at(-1)),author:snapshot.source.author,
-        previousNumber:approval.iid,previousHead:source.headSha,reviewer:source.approvers.find(id=>id!==source.author)}};
+        previousNumber:approval.iid,previousHead:source.headSha,reviewer:source.approvers.find(id=>id!==source.author)}});
     }
     return {old,prior,historical,approval};
   }
@@ -230,7 +288,7 @@ export async function capturePlanReview(env,id,request,guards) {
   await confirm(history);
   storage.checkRules();
   guards.push(...verifyTransitions);
-  return {data,history,review:current.needsReview ? inherited?.data : undefined};
+  return {data,history,review:current.needsReview ? inherited.get(current.source.mr)?.data : undefined};
 }
 
 // Одни и те же ограничения действуют при запуске, зачёте поставки и приёмке.
@@ -266,9 +324,9 @@ export async function verifyEnterprise(storage, plan, info, provider, options, g
   // Доказательства этапов поступают из отдельной проверки серии.
   const series = delivered && final && options.seriesOnly === true;
   const deps = series ? new Set() : dependencies(info,info.steps.get(stage));
-  const reviewStages=info.ownership && parsed.plan.composition.review.stage==='required';
   if (info.ownership && !delivered) {
-    const {stages,composition,stageFiles}=parsed.plan;
+    const {composition,stageFiles}=parsed.plan;
+    const stages=parsed.plan.stages.map(s=>info.steps.get(s.id)?.discovered?{...s,status:'Merged'}:s);
     const verdict=admit({plan:plan.id,stage,actor:String(info.ownership.owner),
       basis:{...composition.execution,actors:composition.actors,stages},files:stageFiles[stage]??[]},
       {state:{assignments:[]}});
@@ -282,6 +340,8 @@ export async function verifyEnterprise(storage, plan, info, provider, options, g
     }
   }
   if (delivered && !series) deps.add(stage);
+  const reviewStages=info.ownership && (parsed.plan.composition.review.stage==='required' ||
+    [...deps].some(id=>info.steps.get(id)?.discovered));
   const items = new Map();
   const unique = new Set([ref.sha]);
   for (const id of deps) {
@@ -318,7 +378,7 @@ export async function verifyEnterprise(storage, plan, info, provider, options, g
       'Шаг недоступен в цели.');
   }
   verifyDeliveryContracts(root,rows,baseSha,first.deletions);
-  const history = [], measurements = [];
+  const history = [], measurements = [], mockupRefs = new Map();
   const verifyLogs = () => [...items].flatMap(([id,item])=>logs(root,evidence,plan,info.steps.get(id),item.sha));
   const checks = verifyLogs();
   for (const [id,item] of items) {
@@ -328,7 +388,31 @@ export async function verifyEnterprise(storage, plan, info, provider, options, g
     let approval = ref;
     let snapshot=current;
     const visited=new Set([ref.sha]);
-    while (true) {
+    const source = sources.find(s=>s.stage === id);
+    // The immutable stage passport names the approval in force at delivery.
+    // Later edits of other stages must not become prerequisites retroactively.
+    let origin;
+    if (!commit && info.ownership && strategy.epic && revisions.size) {
+      const passport=markdown(text(root,'show',source.mergedSha+':'+dir+'mr/'+id+'.md'))
+        .find(section=>section.title==='Паспорт');
+      const link=passport?.body.split('\n').find(line=>line.startsWith('- MR плана — '));
+      const referenceAtMerge=reference(link??'','plan',ref.source,project);
+      origin=revisions.get(referenceAtMerge.sha);
+      if (origin) {
+        check(origin.approval.iid===referenceAtMerge.iid &&
+          sameDeliveredStage(origin.old,info,id),
+          'Изменены границы уже слитого этапа.');
+        approval=origin.approval;
+        snapshot=origin.prior;
+        if (delivered) {
+          const images=sha=>text(root,'ls-tree','-z',sha,'--',':(literal)'+dir+'mockups');
+          check(images(approval.sha)===images(ref.sha),'Макеты изменились после согласования.');
+          mockupRefs.set(id,approval.sha);
+        }
+        history.push({id,source:origin.historical.sources[0],revision:revision(origin.historical.planText)});
+      }
+    }
+    while (!origin) {
       const saved=snapshot.transition?.history?.[id];
       if (saved) check(saved.stageSha===item.sha && equal(saved.dependencies,step.deps),'Другая история этапа.');
       const previous=saved ? {...ref,sha:saved.sha,iid:saved.iid} : previousApproval(snapshot,id,ref,project);
@@ -346,7 +430,6 @@ export async function verifyEnterprise(storage, plan, info, provider, options, g
       snapshot=prior;
     }
     const required = [approval.sha,...step.deps.map(dep=>items.get(dep).sha)];
-    const source = sources.find(s=>s.stage === id);
     if (info.ownership) {
       if (!Number.isSafeInteger(source?.author) || source.author<1) throw Error();
       check(source.author===snapshot.approvedInfo.ownership.owner,'Автор MR этапа не совпадает с владельцем той редакции.');
@@ -367,14 +450,15 @@ export async function verifyEnterprise(storage, plan, info, provider, options, g
     measurements.push({stage:id,...range,added,deleted,total});
   }
   for (const id of series ? options.stages : [stage])
-    mockups(root,dir,plan,info,id,ref.sha,delivered?{...initial,head:baseSha}:initial);
+    mockups(root,dir,plan,info,id,mockupRefs.get(id)??ref.sha,delivered?{...initial,head:baseSha}:initial);
   await confirm(history);
   storage.checkRules();
   if (!verifyTransitions.every(verify=>verify()) || !equal(initial,local()) || !equal(checks,verifyLogs()) ||
       (!delivered && initial.revision !== plan.revision)) throw Error();
   guards.push(...verifyTransitions);
   return {project,projectId,target,stageTarget,targetSha,planTargetSha,baseSha,sources,
-    ...(inherited && {deliveryReview:recordReview(inherited)}),
+    ...(inherited.has(sources[0].mr) && {deliveryReview:recordReview(inherited.get(sources[0].mr))}),
+    ...(inherited.size && {deliveryReviews:[...inherited.values()].map(recordReview)}),
     approvedRevision:revision(first.planText),deletions:first.deletions,checks,history,measurements,
     ...(transition && {transitionRevision:transition.revision,sourceRevision:transition.sourceRevision})};
 }
@@ -401,6 +485,8 @@ export async function readiness(storage, plan, options, provider, resume=false) 
       resume && info.ownership && step.status==='Blocked'),
       'План или шаг вне доступного состояния.');
     check(!info.errors.length && info.slug === plan.slug,'Нарушена структура плана.');
+    await discoverEpicStages(storage,plan,info,provider);
+    check(!info.steps.get(stage).discovered,'Для этапа уже слит дочерний MR.');
     const guards=[];
     const facts = await verifyEnterprise(storage,plan,info,provider,{
       stage,evidence:options.evidence,base:options.base,targetBranch:options.targetBranch,
