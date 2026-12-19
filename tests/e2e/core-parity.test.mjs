@@ -61,6 +61,39 @@ test("Каталог операций v6 и недоверенный ввод",a
   assert.deepEqual(snapshot(root),before);
 });
 
+test("Каталог показывает activate, но для активации требуется доверенное правило архива",async t=>{
+  const {root,request,id,api,open}=await catalog(t);
+  const {stamp}=await call(api,request);
+  const client=open({archiveFacts:undefined});
+  const {operations}=ready(await client.read({action:"catalog"}));
+  assert.equal(operations.find(row=>row.id==="activate").available,true);
+  const before=snapshot(root);
+  const input={id,expected:stamp};
+  const result=await client.preview({action:"activate",...input});
+  assert.equal(result.status,"UNKNOWN");
+  assert.equal(result.reasons[0].code,"ARCHIVE_POLICY");
+  assert.match(result.reasons[0].message,/доверенное приложение.*просмотр архива/i);
+  assert.match(result.reasons[0].message,/JSON.*терминала.*подтверждением/i);
+  const {checkArchived}=await installedModule("kernel/planning/sync");
+  assert.throws(()=>checkArchived({},{archiveRequired:true},[],"history",undefined),
+    error=>error.result.status==="UNKNOWN" && error.result.reasons[0].message===result.reasons[0].message);
+  const session=randomBytes(32).toString("hex");
+  for(const flags of [[],["--json"]]) {
+    const output=spawnSync(process.execPath,[bin,"core","activate","--preview",...flags],{
+      cwd:root,input:JSON.stringify(input),encoding:"utf8",
+      env:{PATH:process.env.PATH,HOME:root,GIT_CONFIG_NOSYSTEM:"1",GIT_ALLOW_PROTOCOL:"",PLANSTAGE_SESSION:session}
+    });
+    assert.equal(output.status,2);
+    assert.ok(!(output.stdout+output.stderr).includes(session));
+    const parsed=JSON.parse(output.stdout);
+    assert.equal(parsed.status,result.status);
+    assert.deepEqual(parsed.reasons,result.reasons);
+  }
+  assert.equal((await client.preview({action:"activate",...input,archiveFacts:{required:false}})).status,"BLOCKED");
+  assert.deepEqual(snapshot(root),before);
+  ready(await api.preview({action:"activate",...input}));
+});
+
 test("Общая версия API связывает проверку, приёмку и закрытие. Повтор и восстановление возвращают один протокол",async t=>{
   const {request,id,unit,open,put,path,original}=await catalog(t);
   const result="a".repeat(64);
@@ -300,6 +333,13 @@ test("Отзыв прав после "+operation+" защищает файлы �
     const status=ready(await api.read({action:"status",id:input.id}));
     assert.deepEqual(status.nextActions,["apply"]);
     assert.match(status.retryHint,/operationId.*digest/);
+    if(n===0 && operation==="activate") {
+      const brief=coreOutput(root,{action:"status",id},["--brief"]);
+      assert.ok(brief.includes(operationId));
+      assert.match(brief,/activate.*pending/);
+      assert.match(brief,/Далее: apply/);
+      assert.ok(!brief.includes(digest));
+    }
     if(operation!=="register") assert.equal(status.pending[0].action,input.action);
     if(operation==="register") for(const action of ["status","history"]) {
       const [row]=ready(await api.read({action,id})).pending;
@@ -414,7 +454,7 @@ test("R20 add-catalog через CLI и API, два сеанса, подтвер
   await compare({action:"status",id});
   await compare({action:"catalog"});
   const before=snapshot(root);
-  for(const field of ["finishFacts","actor","session","workspace","evidence","publication","projectBinding"]) {
+  for(const field of ["finishFacts","archiveFacts","actor","session","workspace","evidence","publication","projectBinding"]) {
     const forged={...request,[field]:{session}};
     const fromApi=await api.preview(forged);
     const fromCli=cli(forged,"--preview",1,other,false);
@@ -617,4 +657,60 @@ test("UX-03. Чтение черновика и устаревшая редак�
   assert.deepEqual((await client({status:false}).preview(verify)).nextActions,[]);
   assert.deepEqual(snapshot(root),after);
   assert.deepEqual(ready(await api.read({id,action:"next"})).stamp,active.stamp);
+});
+
+function coreOutput(root,{action,...input},flags,code=0,denyStatus=false) {
+  const command=denyStatus?["--input-type=module","-e",`
+    import {runCLI} from ${JSON.stringify(pathToFileURL(bin).href)};
+    await runCLI(process.argv.slice(1),{core:{observe:()=>({permissions:{status:false}})}});
+  `]:[bin];
+  const output=spawnSync(process.execPath,[...command,"core",action,...flags],{
+    cwd:root,input:JSON.stringify(input),encoding:"utf8",
+    env:{PATH:process.env.PATH,HOME:root,GIT_CONFIG_NOSYSTEM:"1",GIT_ALLOW_PROTOCOL:"",PLANSTAGE_SESSION:"a".repeat(64)}
+  });
+  assert.equal(output.status,code,(output.stderr+output.stdout).slice(0,400));
+  return output.stdout;
+}
+
+test("core --brief показывает решение без материалов и сохраняет форматы JSON",async t=>{
+  const {request,root,id}=await catalog(t);
+  const status={action:"status",id};
+  const {operationId,digest}=ready(JSON.parse(coreOutput(root,request,["--json"])));
+  const apply={...request,operationId,digest};
+  const before=snapshot(root);
+  assert.equal(JSON.parse(coreOutput(root,apply,["--apply","--brief","--json"],2)).status,"UNKNOWN");
+  assert.deepEqual(snapshot(root),before);
+  assert.match(coreOutput(root,apply,["--apply","--brief","--brief"],2),/UNKNOWN/);
+  assert.match(coreOutput(root,{action:"list"},["--brief"],2),/UNKNOWN/);
+  assert.match(coreOutput(root,request,["--brief"]),/предпросмотр/);
+  assert.deepEqual(snapshot(root),before);
+  const attached=coreOutput(root,apply,["--brief","--apply"]);
+  assert.match(attached,/READY.*add-catalog/s);
+  assert.match(attached,/Далее: planstage core status/);
+  const restricted=coreOutput(root,apply,["--apply","--brief"],0,true);
+  assert.match(restricted,/^attach: READY · add-catalog/);
+  assert.match(restricted,/status: BLOCKED · PERMISSION_DENIED/);
+  assert.doesNotMatch(restricted,/planstage core status|draft|continue/);
+  const full=coreOutput(root,status,[]);
+  const data=ready(JSON.parse(full));
+  assert.equal(full,JSON.stringify(data,null,2)+"\n");
+  assert.equal(coreOutput(root,status,["--json"]),JSON.stringify(data)+"\n");
+  assert.equal(coreOutput(root,status,["--brief"]),
+    "READY · add-catalog · draft\nНезавершённые операции: нет\nПрепятствие: нет\nДалее: continue\n");
+  const denied=coreOutput(root,{...status,actor:"private-token"},["--brief"],1);
+  assert.match(denied,/BLOCKED/);
+  assert.match(denied,/Препятствие: INVALID_REQUEST · .+/);
+  assert.doesNotMatch(denied,/private-token|add-catalog|continue/);
+});
+
+test("Успешное чтение --brief показывает препятствие к допуску",async t=>{
+  const {request,root,id,api}=await catalog(t);
+  const draft=await call(api,request);
+  const {stamp:expected}=await call(api,{action:"activate",id,expected:draft.stamp});
+  const plan={actions:["activate"],type:"architecture",source:"user",required:true};
+  await call(api,{action:"revise",id,expected,graph:{settings:{review:{plan}}}});
+  const status={action:"status",id};
+  const {scope}=ready(JSON.parse(coreOutput(root,status,["--json"])));
+  assert.notEqual(scope.admission.status,"READY");
+  assert.ok(coreOutput(root,status,["--brief"]).includes("Препятствие: "+scope.admission.reasons[0].code));
 });

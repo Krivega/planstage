@@ -19,14 +19,27 @@ const one=(...values)=>v=>values.includes(v);
 const list=(test,min=0,key=digest)=>(rows,p)=>{
   if(!Array.isArray(rows)||rows.length<min) return false;
   rows.forEach((v,i)=>need(test(v,p+"["+i+"]"),p+"["+i+"]"));
-  return new Set(rows.map(v=>key(v))).size===rows.length;
+  const seen=new Map();
+  for(const [index,row] of rows.entries()) {
+    const id=key(row);
+    if(seen.has(id)) {
+      if(p.endsWith(".units") && record(row))
+        need(false,`${p}[${index}].id повторяет ${p}[${seen.get(id)}].id`);
+      return false;
+    }
+    seen.set(id,index);
+  }
+  return true;
 };
 const fields=(shape,required=[])=>(value,p)=>{
   if(!record(value)) return false;
   for(const name of required) need(Object.hasOwn(value,name),p+"."+name);
   for(const [name,v] of Object.entries(value)){
+    need(Object.hasOwn(shape,name),name==="coordination"
+      ? p+" — coordination настраивается только в проекте"
+      : p+" — неизвестное поле");
     const key=p+"."+name;
-    need(Object.hasOwn(shape,name)&&shape[name](v,key),key);
+    need(shape[name](v,key),key);
   }
   return true;
 };
@@ -111,7 +124,12 @@ export function validateSavedGraph(graph) {
   validateModes(graph.settings);
   for(const u of graph.units) need(u.kind!=="task"||!u.title,"units.title");
   const edges=new Map(graph.units.map(u=>[u.id,[...(u.parent?[u.parent]:[]),...(u.dependsOn??[]).map(d=>d.id??d)]]));
-  for(const refs of edges.values()) need(refs.every(id=>edges.has(id)),"units.dependsOn");
+  for(const [index,unit] of graph.units.entries()) {
+    const path=`graph.units[${index}]`;
+    need(!unit.parent||edges.has(unit.parent),path+".parent — родитель не найден");
+    for(const [i,dep] of (unit.dependsOn??[]).entries())
+      need(edges.has(dep.id??dep),`${path}.dependsOn[${i}]${record(dep)?".id":""} — цель зависимости не найдена`);
+  }
   need(!cycles(edges).length,"units.dependsOn","DEPENDENCY_CYCLE");
   for(const row of graph.checks??[]) need(!row.unit||edges.has(row.unit),"checks.unit");
   if(graph.settings.delivery.strategy==="none")

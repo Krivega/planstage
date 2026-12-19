@@ -173,7 +173,8 @@ async function reserve(options,input,operationId,fingerprint) {
     if(result.reasons[0]?.code!=="REGISTRATION_MISSING") unwrap(result);
   }
   const {preview,snapshot}=unwrap(await buildPreview(options,input,operationId));
-  requireChange(preview.digest===fingerprint,"STALE_CHANGE");
+  requireChange(preview.digest===fingerprint,"STALE_CHANGE",
+    "Данные изменились. Повторите просмотр и сверьте изменения перед применением.");
   const {expected,binding,intent,before,after}=preview;
   const ref=unwrap(await state.saveSnapshot(snapshot));
   verifyCurrent(options,binding,unwrap(await state.snapshot(ref)),"before");

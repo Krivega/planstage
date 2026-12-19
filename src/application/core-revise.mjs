@@ -9,6 +9,7 @@ import {coreEvent,snapshotEntries} from "../kernel/revisions.mjs";
 import {readBoundProject,readStageGraph,policyProof} from "../kernel/project.mjs";
 import {resolveSettings} from "../kernel/settings.mjs";
 import {bindTasks} from "../kernel/document.mjs";
+import {archivePolicyMessage} from "../kernel/planning/sync.mjs";
 import {revisionHistory,revisionReadiness} from "../kernel/lifecycle.mjs";
 import {reviewRevision,revisionAdmission} from "../kernel/decision/review.mjs";
 import {withVerifiedBinding,trackVerified} from "./core-root.mjs";
@@ -84,7 +85,7 @@ async function currentRevision(options,input,binding) {
 
 function archivePolicy(options) {
   const value=options.archiveFacts?.required;
-  if(typeof value!=="boolean") unwrap(failure("ARCHIVE_POLICY","UNKNOWN"));
+  if(typeof value!=="boolean") unwrap(failure("ARCHIVE_POLICY","UNKNOWN",archivePolicyMessage));
   return value;
 }
 

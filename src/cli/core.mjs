@@ -3,7 +3,7 @@ import { userInfo } from "node:os";
 import { parseArgs } from "node:util";
 import { createPlanStageCore, transientSession } from "../application/core.mjs";
 import { createCoreClient } from "../application/core-client.mjs";
-import { operationCatalog } from "../application/core-catalog.mjs";
+import { invalidInput, operationCatalog } from "../application/core-catalog.mjs";
 import { installation, refusal } from "../application/installation.js";
 import { digest, failure } from "../kernel/hash.mjs";
 import { parseOptions, planHelp, runPlan } from "./plans.mjs";
@@ -19,6 +19,7 @@ export const coreHelp = [
   "planstage core " + commands("read") + " [--json] < input.json",
   "planstage core " + commands("change") + " [--preview | --apply] [--json] < input.json",
   "planstage core recover [--json] < input.json",
+  "Краткий ответ для core status и core attach доступен с --brief без --json.",
   "Список полей доступен через planstage core catalog --json. Передайте объект без action.",
   "По умолчанию выполняется просмотр. Для --apply добавьте к запросу operationId, digest и полученное confirmation.",
   sessionHelp,
@@ -38,22 +39,65 @@ export function client(root, options = {}) {
   return { ...options, actor, root };
 }
 
+// Только эти ошибки содержат безопасное описание входа. JSON.parse может раскрыть его фрагмент.
+class InvalidCall extends Error {}
+
+function formatBrief(result, status, preview, explanation) {
+  const view = status ?? result;
+  const phase = view.plan?.status ?? view.planStatus ?? (view.managed === false ? "не подключён" : undefined);
+  const title = [result.status, view.id ?? result.id, preview ? "предпросмотр" : phase].filter(Boolean).join(" · ");
+  const pending = view.pending?.map(({action,phase,operationId}) =>
+    [action,phase,operationId].filter(Boolean).join(" ")).join(", ");
+  const obstacle = view.reasons?.[0] ?? view.rules?.reasons?.[0] ?? view.scope?.admission?.reasons?.[0];
+  const code = /^[A-Z][A-Z0-9_]*$/.test(obstacle?.code) ? obstacle.code : obstacle ? "UNKNOWN" : "нет";
+  const failedRead = status && status.status !== "READY";
+  const next = status?.status === "READY" && phase === "draft" && !pending ?
+    "planstage core status" : view.nextActions?.[0];
+  return [
+    failedRead ? "attach: " + title : title,
+    "Незавершённые операции: " + (pending || (view.pending ? "нет" : "—")),
+    failedRead ? "status: " + status.status + " · " + code :
+      "Препятствие: " + code + (explanation ? " · " + explanation : ""),
+    "Далее: " + (next ?? "—")
+  ].join("\n");
+}
+
 export async function runCore(root, args, json, options) {
+  const brief = args.includes("--brief");
+  if (brief) args = args.toSpliced(args.indexOf("--brief"), 1);
   const [action = "list", mode] = args;
-  if (args.length === 1 && ["--help", "-h"].includes(action)) {
-    const help = coreHelp.join("\n");
+  const route = operations.find(op => op.id === action);
+  const isHelp = arg => ["--help", "-h"].includes(arg);
+  const canBrief = ["status","attach"].includes(action);
+  if (!brief && (args.length === 1 && isHelp(action) || args.length === 2 && route && isHelp(mode))) {
+    const help = route ? [
+      `planstage core ${route.id}${route.kind === "change" ? " [--preview | --apply]" : ""} [${canBrief ? "--brief | " : ""}--json] < input.json`,
+      "Поля JSON без action (? означает необязательное поле)",
+      ...route.parameters.map(p => p.name === "operationId" && p.when === "apply"
+        ? "operationId (обязательно для --apply, необязательно для --preview)"
+        : p.name + (p.required ? "" : "?") + (p.when ? " (для --apply)" : "")),
+      "Общая справка — planstage core --help."
+    ].join("\n") : coreHelp.join("\n");
     console.log(json ? JSON.stringify({help}) : help);
+    process.exitCode = 0;
     return;
   }
-  let result;
+  let result, status, explanation;
   try {
-    const route = operations.find(op => op.id === action);
-    if (!route || args.length > 2 || mode !== undefined &&
-        (route.kind !== "change" || !["--preview", "--apply"].includes(mode))) throw Error();
+    if (!route) throw new InvalidCall("Неизвестная команда Core. Список команд — planstage core --help.");
+    if (brief && (!canBrief || json || args.includes("--brief")))
+      throw new InvalidCall("Используйте --brief один раз с core status или core attach без --json.");
+    if (args.length > 2) throw new InvalidCall(`Лишние аргументы. См. planstage core ${action} --help.`);
+    if (mode !== undefined && (route.kind !== "change" || !["--preview", "--apply"].includes(mode)))
+      throw new InvalidCall(route.kind === "change" ? `Для ${action} выберите режим --preview или --apply.` :
+        `Команда ${action} не принимает параметр режима. Запустите её без дополнительных аргументов.`);
     const raw = process.stdin.isTTY ? "" : readFileSync(0, "utf8").trim();
-    const input = raw ? JSON.parse(raw) : {};
-    if (!input || typeof input !== "object" || Array.isArray(input) ||
-        route.kind !== "recovery" && Object.hasOwn(input,"action") && input.action !== action) throw Error();
+    let input;
+    try { input = raw ? JSON.parse(raw) : {}; }
+    catch { throw new InvalidCall("Не удалось разобрать JSON. Проверьте синтаксис входных данных."); }
+    if (!input || typeof input !== "object" || Array.isArray(input)) throw new InvalidCall("На входе ожидается объект JSON.");
+    if (route.kind !== "recovery" && Object.hasOwn(input,"action") && input.action !== action)
+      throw new InvalidCall(`Поле action не совпадает с командой ${action}. Уберите action из JSON.`);
     const context = {...client(root, options), [transientSession]:sessionHelp};
     const session = context.actor || context.identify || context.extensions?.provider("identity");
     // У одноразовой команды нет таймера. Для ухода сеанс обязателен,
@@ -66,15 +110,26 @@ export async function runCore(root, args, json, options) {
       else {
         const method = mode === "--apply" ? "apply" : "preview";
         result = await api[method]({...input, action});
+        // Успех attach не доказывает право на status и текущую фазу при повторе.
+        if (brief && action === "attach" && method === "apply" && result.status === "READY")
+          status = await api.read({action:"status",id:input.id});
         if (action === "release" && result.nextActions?.includes("resumeLease"))
           result = {...result,nextActions:["release"],retryHint:"Повторите release --apply с прежним запросом в том же сеансе."};
       }
+      // Показываем только пояснение местного валидатора, даже если провайдер вернул тот же код.
+      if (brief && result.reasons?.[0]?.code === "INVALID_REQUEST") {
+        const method = route.kind === "read" ? "read" : mode === "--apply" ? "apply" : "preview";
+        explanation = invalidInput(method,{...input,action})?.reasons[0]?.message;
+      }
     } finally { api.close?.(); }
   } catch (error) {
-    const message = error.message === sessionHelp ? sessionHelp : "Проверьте параметры команды и JSON через planstage core --help.";
+    const message = error instanceof InvalidCall || error?.message === sessionHelp ? error.message :
+      "Проверьте параметры команды и JSON через planstage core --help.";
+    explanation = message;
     result = {...failure("INVALID_CALL","UNKNOWN",message),nextActions:[]};
   }
-  console.log(JSON.stringify(result, null, json ? 0 : 2));
+  console.log(brief && !json ? formatBrief(result,status,action === "attach" && mode !== "--apply",explanation) :
+    JSON.stringify(result, null, json ? 0 : 2));
   if (!json && result.status === "UNKNOWN" && result.reasons.some(reason =>
       ["CRITERION_REQUIRED","ARCHIVE_POLICY","PUBLICATION_UNAVAILABLE","PUBLICATION_IMPACT","POLICY_UNCONFIRMED"].includes(reason.code)))
     console.error(trustHelp);

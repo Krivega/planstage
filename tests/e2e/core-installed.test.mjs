@@ -4,7 +4,7 @@ import {catalog,ready,call,snapshot} from "../helpers/core-public.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {delimiter,join,dirname} from "node:path";
-import {execFileSync} from "node:child_process";
+import {execFileSync,spawnSync} from "node:child_process";
 import {symlinkSync,cpSync,existsSync,mkdirSync,readFileSync,readdirSync,realpathSync,renameSync,rmSync,unlinkSync,writeFileSync} from "node:fs";
 import {pathToFileURL} from "node:url";
 import {bin,emptyProject,manifest,legacyProject} from "../helpers/packed.mjs";
@@ -531,6 +531,8 @@ test("UX-02. doctor и list отличают доступный каталог �
   await check([],"openspec");
   mkdirSync(join(cwd,"openspec/specs"));
   await check(["create"]);
+  rmSync(join(cwd,"openspec"),{recursive:true});
+  await check([],"openspec");
 });
 
 test("UX-02. Для привязанного хранилища нужны настройки OpenSpec в самом хранилище",async t=>{
@@ -563,4 +565,86 @@ test("UX-02. Для привязанного хранилища нужны на�
   await check(false);
   writeFileSync(join(store,"openspec/config.yaml"),"schema: spec-driven\n");
   await check(true);
+  rmSync(join(store,"openspec"),{recursive:true});
+  for(const action of ["doctor","list"]) assert.notEqual((await api.read({action})).status,"READY");
+});
+
+test("UX-02. Без локального OpenSpec каталог показывает зарегистрированный план для восстановления",async t=>{
+  const {root,api,id,request,open}=await catalog(t);
+  await call(api,request);
+  rmSync(join(root,"openspec"),{recursive:true});
+  const restricted=open({observe:r=>({permissions:{read:r.id!==id}})});
+  const before=snapshot(root);
+  for(const action of ["doctor","list"]) {
+    const result=ready(await api.read({action}));
+    assert.equal(result.setup.reasons[0].code,"OPENSPEC_ROOT_MISSING");
+    assert.deepEqual(result.nextActions,["status"]);
+    assert.deepEqual(result.plans.map(row=>[row.id,row.present,row.needsRecovery]),[[id,false,true]]);
+    const hidden=ready(await restricted.read({action}));
+    assert.deepEqual(hidden.plans,[]);
+    assert.deepEqual(hidden.nextActions,[]);
+  }
+  assert.deepEqual(snapshot(root),before);
+  symlinkSync(emptyProject().cwd,join(root,"openspec"),"dir");
+  for(const action of ["doctor","list"]) assert.notEqual((await api.read({action})).status,"READY");
+  unlinkSync(join(root,"openspec"));
+  mkdirSync(join(root,".openspec-store"));
+  for(const action of ["doctor","list"]) {
+    const denied=await api.read({action});
+    assert.equal(denied.status,"BLOCKED");
+    assert.equal(denied.reasons[0].code,"OPENSPEC_BINDING");
+  }
+});
+
+test("UX-04 CLI различает справку и ошибки без раскрытия входа",()=>{
+  const {cwd}=emptyProject();
+  const token="a".repeat(64);
+  function invoke(args,input,status) {
+    const result=spawnSync(process.execPath,[bin,"core",...args,"--json"],
+      {cwd,encoding:"utf8",input,env:{...process.env,PLANSTAGE_SESSION:token}});
+    assert.doesNotMatch(result.stdout+result.stderr,/PRIVATE|a{64}/);
+    assert.equal(result.status,status,result.stdout+result.stderr);
+    return JSON.parse(result.stdout);
+  }
+  for(const [args,input,pattern] of [
+    [["staus"],"{}",/Неизвестная команда/],
+    [["status","--preview"],"{}",/режим/i],
+    [["status"],'{"PRIVATE":',/разобрать JSON/],
+    [["status"],'{"action":"PRIVATE"}',/action.*status/],
+    [["status"],"[]",/объект/]
+  ]) {
+    const reply=invoke(args,input,2);
+    assert.equal(reply.status,"UNKNOWN");
+    assert.equal(reply.reasons[0].code,"INVALID_CALL");
+    assert.match(reply.reasons[0].message,pattern);
+  }
+  for(const [args,input,pattern] of [
+    [["status"],{},/Отсутствуют поля.*id/],
+    [["status"],{slug:"PRIVATE",PRIVATE:token},/Отсутствуют поля.*id.*Лишние поля.*slug/],
+    [["attach","--apply"],{id:"item"},/operationId.*digest/],
+    [["attach","--preview"],{id:"item",digest:token},/Лишние поля.*digest/],
+    [["recover"],{id:"PRIVATE"},/expected.*operationId.*digest.*Лишние поля.*id/]
+  ]) {
+    const reply=invoke(args,JSON.stringify(input),1);
+    assert.equal(reply.status,"BLOCKED");
+    assert.equal(reply.reasons[0].code,"INVALID_REQUEST");
+    assert.match(reply.reasons[0].message,pattern);
+  }
+  const help=invoke(["attach","--help"],"PRIVATE",0).help;
+  assert.match(help,/operationId \(обязательно для --apply, необязательно для --preview\)/);
+  assert.match(invoke(["withdraw","-h"],"PRIVATE",0).help,/\noperationId\n/);
+  assert.match(help,/core attach.*--preview.*--apply[\s\S]*\nid\ngraph\?\n/);
+});
+
+test("runCLI сбрасывает код ошибки при успешном core attach --help",()=>{
+  const {cwd}=emptyProject();
+  const result=spawnSync(process.execPath,["--input-type=module","-e",`
+    import assert from "node:assert/strict";
+    import {runCLI} from ${JSON.stringify(pathToFileURL(bin).href)};
+    await runCLI(["core","staus"]);
+    assert.equal(process.exitCode,2);
+    await runCLI(["core","attach","--help"]);
+  `],{cwd,encoding:"utf8"});
+  assert.equal(result.status,0,result.stderr+result.stdout);
+  assert.match(result.stdout,/planstage core attach/);
 });

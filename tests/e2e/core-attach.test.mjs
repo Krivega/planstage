@@ -826,3 +826,39 @@ for(const scope of [{kind:"plan",id:"other"},{kind:"task",id:"missing"}])
     assert.deepEqual(result.effective.settings.acceptance,{mode:"manual",scope:settings.acceptance.scope});
     assert.equal(result.stamp.revision,2);
   });
+
+test("UX-04 attach показывает индекс ошибки и требует сверки после изменения задач",async t=>{
+  const {options,put,dir}=setup(t);
+  const [stage,task,last]=graph.units;
+  for(const [unit,pattern] of [
+    [task,/units\[2\]\.id.*повтор.*units\[1\]/i],
+    [{...last,dependsOn:["T-03"]},/units\[2\]\.dependsOn\[0\].*не найден/i],
+    [{...last,dependsOn:[{id:"T-03"}]},/units\[2\]\.dependsOn\[0\]\.id.*не найден/i]
+  ]) {
+    const result=await prepareChange(options,{...attach,graph:{units:[stage,task,unit]}});
+    assert.equal(result.reasons[0].code,"INVALID_SETTINGS");
+    assert.match(result.reasons[0].message,pattern);
+  }
+  const view=await preview(options);
+  put("tasks.md",spec.replace("API","PRIVATE"));
+  const before=files(dir);
+  const reply=await confirm(options,attach,view);
+  assert.equal(reply.reasons[0].code,"STALE_CHANGE");
+  assert.match(reply.reasons[0].message,/повторите просмотр.*сверьте/i);
+  assert.doesNotMatch(reply.reasons[0].message,/PRIVATE/);
+  assert.deepEqual(files(dir),before);
+});
+
+test("UX-04 attach скрывает неизвестные ключи графа на любой глубине",async t=>{
+  const {options}=setup(t);
+  for(const [patch,parent] of [
+    [{PRIVATE:true},"request"],
+    [{units:[{...graph.units[0],PRIVATE:"PRIVATE"}]},"request.units[0]"]
+  ]) {
+    const reply=await prepareChange(options,{...attach,graph:patch});
+    assert.equal(reply.status,"BLOCKED");
+    assert.equal(reply.reasons[0].code,"INVALID_SETTINGS");
+    assert.doesNotMatch(JSON.stringify(reply),/PRIVATE/);
+    assert.equal(reply.reasons[0].message,parent+" — неизвестное поле");
+  }
+});

@@ -89,7 +89,7 @@ async function list(options,input) {
   const names=new Set();
   let hasOpenSpec=false;
   if(state||stat(safe(root,"openspec"))) {
-    const {store,storeId}=await verifiedStore(options);
+    const {store,storeId}=await verifiedStore(options,{allowMissingLocal:true});
     if(options.projectBinding&&options.projectBinding.store!==store) return failure("PROJECT_BINDING");
     const hasConfig=["config.yaml","config.yml"].some(name=>stat(safe(store,"openspec/"+name))?.isFile());
     hasOpenSpec=hasConfig || !storeId && ["changes","specs"].some(name=>stat(safe(store,"openspec/"+name))?.isDirectory());

@@ -104,10 +104,10 @@ test("N21 N23 N24 route reset only in requests, direct and intermediate routes",
 test("N02 N17 N26 closed project and graph fields, dependencies and duplicate IDs",()=>{
   const delta={id:"D",area:"catalog",operation:"ADDED",rule:"R",name:"Query",sync:"done"};
   for(const [result,path] of [
-    [resolveSettings({...project,constraints:{allowedSchemas:[]}}),"project.constraints.allowedSchemas"],
-    [resolveSettings({...project,sync:"done"}),"project.sync"],
-    [resolve({},{sync:"done"}),"request.settings.sync"],
-    [resolveSettings(project,undefined,{requirements:[delta]}),"request.requirements[0].sync"]]) {
+    [resolveSettings({...project,constraints:{allowedSchemas:[]}}),"project.constraints — неизвестное поле"],
+    [resolveSettings({...project,sync:"done"}),"project — неизвестное поле"],
+    [resolve({},{sync:"done"}),"request.settings — неизвестное поле"],
+    [resolveSettings(project,undefined,{requirements:[delta]}),"request.requirements[0] — неизвестное поле"]]) {
     blocked(result,"INVALID_SETTINGS");
     assert.equal(result.reasons[0].message,path);
   }

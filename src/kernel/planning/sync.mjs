@@ -51,8 +51,11 @@ export function verifySpecs(id,deltas,before,after) {
   return specs;
 }
 
+export const archivePolicyMessage="Доверенное приложение проекта должно подтвердить, обязателен ли просмотр архива. " +
+  "JSON из терминала содержит запрос пользователя и не служит подтверждением правила проекта.";
+
 export function checkArchived(plan,choice,archived,archivedAs,facts,cancellation) {
-  requireSpec(typeof choice.archiveRequired==="boolean" && typeof facts?.required==="boolean","ARCHIVE_POLICY",{},"UNKNOWN");
+  requireSpec(typeof choice.archiveRequired==="boolean" && typeof facts?.required==="boolean","ARCHIVE_POLICY",{message:archivePolicyMessage},"UNKNOWN");
   const required=choice.archiveRequired || facts.required;
   const skips={},reasons=[];
   for(const row of archived) {

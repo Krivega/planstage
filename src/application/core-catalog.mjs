@@ -59,6 +59,8 @@ const checks={
   subject:s=>record(s)&&Object.keys(s).length===2&&string(s.id)&&["plan","task","stage","group","requirement"].includes(s.kind),
   request:v=>!invalidInput("preview",v),query:s=>typeof s==="string",mode:s=>modes.includes(s)
 };
+// Незнакомый ключ может содержать закрытые данные.
+const publicFields=new Set(["slug","action",...operationCatalog().flatMap(op=>op.inputs)]);
 export function invalidInput(method,input) {
   const kind=method==="read"?"read":method==="recover"?"recovery":"change";
   const bad=failure("INVALID_REQUEST","BLOCKED",method==="recover"?
@@ -75,12 +77,23 @@ export function invalidInput(method,input) {
   }
   const action=method==="recover"?"recover":input.action;
   const op=operationCatalog().find(o=>o.kind===kind&&o.id===action);
-  if(!op||input.expected&&input.id&&input.expected.id!==input.id) return bad;
+  if(!op) return bad;
   const parameters=op.parameters.filter(p=>!p.when||method==="apply"||p.name==="operationId");
-  if(parameters.some(p=>p.required&&(!p.when||method==="apply")&&!Object.hasOwn(input,p.name))) return bad;
+  const missing=parameters.filter(p=>p.required&&(!p.when||method==="apply")&&!Object.hasOwn(input,p.name));
+  const extra=new Set(),invalid=[];
   for(const [key,value] of Object.entries(input)) {
     if(key==="action"&&kind!=="recovery") continue;
-    if(!parameters.some(p=>p.name===key)||!(checks[key]??string)(value)) return bad;
+    if(!parameters.some(p=>p.name===key)) extra.add(publicFields.has(key)?key:"неизвестное поле");
+    else if(!(checks[key]??string)(value)) invalid.push(key);
+  }
+  const issues=[];
+  if(missing.length) issues.push("Отсутствуют поля — "+missing.map(p=>p.name).join(", ")+".");
+  if(extra.size) issues.push("Лишние поля — "+[...extra].join(", ")+".");
+  if(invalid.length) issues.push("Проверьте значения полей "+invalid.join(", ")+".");
+  if(input.expected&&input.id&&input.expected.id!==input.id) issues.push("expected.id и id должны совпадать.");
+  if(issues.length) {
+    const mode=kind==="change"?" --"+method:"";
+    return failure("INVALID_REQUEST","BLOCKED",[`Команда ${op.id}${mode}.`,...issues,bad.reasons[0].message].join(" "));
   }
 }
 

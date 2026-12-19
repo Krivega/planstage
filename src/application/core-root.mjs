@@ -167,7 +167,7 @@ async function preparePresets(config,store,trust,temp,snapshot) {
   return presets;
 }
 
-export async function verifiedStore(options) {
+export async function verifiedStore(options,{allowMissingLocal=false}={}) {
   const trust=options.openSpec??{};
   const root=await directory(options.root);
   const store=trust.store?await directory(trust.store.path):root;
@@ -183,7 +183,8 @@ export async function verifiedStore(options) {
       if(pointer.store!==undefined) check(validPointer(pointer.store,trust.store) && pointer.presets===undefined,"Конфликт привязки хранилища.");
     }
   } else check(!await exists(join(root,".openspec-store")),"Не подтверждено хранилище.");
-  await directory(join(store,"openspec"));
+  const path=join(store,"openspec");
+  if(trust.store || !allowMissingLocal || await exists(path)) await directory(path);
   return {root,store,storeId};
 }
 
