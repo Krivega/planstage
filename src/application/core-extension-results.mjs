@@ -1,3 +1,4 @@
+import {migration,obsolete,checkMigration} from "../kernel/migration.mjs";
 import {analysisCurrent,scheduleChecks,verificationScope} from "../kernel/checks.mjs";
 import {coverageObligations} from "../kernel/decision/obligations.mjs";
 import {coverage} from "../kernel/planning/coverage.mjs";
@@ -10,7 +11,7 @@ import {configPath,extensionScope,observationFailure,seal} from "../kernel/proje
 import {validId} from "../kernel/document.mjs";
 import {actions,actionFor} from "../kernel/lifecycle.mjs";
 import {checkAccess} from "./core-access.mjs";
-import {acceptanceScope,decisionPolicyDigest,evidenceInputs,hash,own,scopeIds,text,validApprovalFields,validTime} from "../kernel/decision/common.mjs";
+import {acceptanceScope,decisionPolicyDigest,evidenceInputs,hash,own,scopeIds,text,validTime} from "../kernel/decision/common.mjs";
 import {observeCheck,publicationFields} from "../kernel/decision/clients.mjs";
 import {digest,failure,intentOf} from "../kernel/hash.mjs";
 import {transact} from "../kernel/store.mjs";
@@ -23,19 +24,6 @@ const record=value=>value!==null&&typeof value==="object"&&!Array.isArray(value)
 const views=new Set(["overview","work","checks","acceptance","history","requirements","review","delivery"]);
 const current=(r,s)=>text(r?.id)&&text(r.source)&&r.project===s.project&&r.plan===s.plan.id&&
   r.revision===s.revision&&r.generation===s.generation&&r.policyDigest===s.policyDigest;
-function vote(r,s) {
-  if(!current(r,s)||!["external","github","gitlab","agent"].includes(r.source)||
-    typeof r.authorized!=="boolean"||!["approved","rejected"].includes(r.decision)||!validApprovalFields(r)) return false;
-  const scope=r.scope??r.subject;
-  if(r.scope&&typeof r.subject==="object"&&digest(r.scope)!==digest(r.subject)) return false;
-  if(r.scope&&typeof r.subject==="string"&&r.subject!==(scope.kind==="plan"?"plan":scope.id)) return false;
-  if(acceptanceScope(s.plan,scope)) return true;
-  if(s.kind!=="review"||!validId(scope?.id)) return false;
-  if(scope.kind==="document") return Object.hasOwn(s.plan.documents,scope.id);
-  return scope.kind==="section"&&Object.values(s.plan.documents)
-    .filter(doc=>Object.hasOwn(doc.sections??{},scope.id)).length===1;
-}
-
 function sourceValue(method,v,s) {
   if(!validId(s.source)||!text(s.actor?.id)) return;
   const revision=n=>version(n)||text(n);
@@ -97,13 +85,8 @@ function projectValue(kind,method,v,s) {
       break;
     case "identity":
       if(text(v.actor?.id)&&v.actor.project===s.project&&["local","external","github","gitlab"].includes(v.actor.source)&&
-         (v.actor.source==="local"||v.actor.authorized===true&&v.actor.revoked===false&&
+         (v.actor.source==="local"||v.actor.revoked===false&&
            validTime(v.actor.expiresAt)&&Date.parse(v.actor.expiresAt)>Date.now())) return {actor:v.actor};
-      break;
-    case "coordination":
-      if(record(v.permissions)&&Object.keys(v.permissions).length&&
-        Object.entries(v.permissions).every(([key,allowed])=>validId(key)&&typeof allowed==="boolean"))
-        return {permissions:v.permissions};
       break;
     case "registry": {
       const r=v.registry;
@@ -137,12 +120,6 @@ function projectValue(kind,method,v,s) {
       if(method==="parse"&&typeof s.output==="string"&&record(v.report)&&typeof v.report.passed==="boolean"&&
           text(v.report.observed)) return {report:v.report,id:v.id,key:v.key,operationId:v.operationId};
       break;
-    case "review":
-      if(list(v.reviews,r=>vote(r,s))) return {reviews:v.reviews};
-      break;
-    case "acceptance":
-      if(list(v.acceptances,r=>vote(r,s))) return {acceptances:v.acceptances};
-      break;
     case "storage":
       if(version(v.version)) return {version:v.version};
       break;
@@ -166,6 +143,13 @@ function projectValue(kind,method,v,s) {
  * @returns {import("../kernel/extension-types.js").ResolvedExtension<K>} */
 export function resolveExtensionResult(kind,capability,response,scope) {
   try {
+    if(kind==="coordination") return obsolete("coordination.authorize",true);
+    if(kind==="review" && capability==="assess") return obsolete("review.assess");
+    if(kind==="acceptance") return obsolete("acceptance.assess");
+    if(kind==="identity") {
+      const legacy=migration({actor:response?.value?.actor});
+      if(legacy) return legacy;
+    }
     const {scopeDigest:provided,...request}=scope;
     if(!Object.hasOwn(capabilities,kind)||!capabilities[kind].includes(capability)||
       !text(scope.project)||scope.kind!==kind||scope.capability!==capability||!text(scope.version)||
@@ -185,6 +169,8 @@ async function obtain(extensions,kind,request,method) {
   const scope={...request,authority:extensions.authorityFor(null,{providers:[kind]}).digest,invocation:"provider",provider:provider.id,kind,capability,version:provider.version};
   const result=await extensions.invoke(provider.id,capability,{...scope,scopeDigest:digest(scope)});
   if(!extensions.inspect(provider.id).enabled) return failure("EXTENSION_UNAVAILABLE","UNKNOWN");
+  if(kind==="identity" && result.status==="BLOCKED" && result.reasons?.[0]?.code==="CORE_ACCESS_MIGRATION_REQUIRED")
+    return result;
   return resolveExtensionResult(kind,capability,result,scope);
 }
 
@@ -282,22 +268,11 @@ export function connectProviders(options) {
     if(options.identify||options.actor) throw Error("IDENTITY_CONFLICT");
     connected.identify=async({project,id,action,operationId})=>{
       const result=await obtain(extensions,"identity",{project,id,action,operationId});
+      if(result.reasons?.[0]?.code==="CORE_ACCESS_MIGRATION_REQUIRED") checkMigration(result);
       if(result.status==="BLOCKED") throw Error("IDENTITY_INVALID");
       return result.value?.actor;
     };
   }
-  if(extensions.provider("coordination")) connected.observe=async scope=>{
-    const response=observe?await observe(structuredClone(scope)):{};
-    if(observationFailure(response,"ACCESS_UNAVAILABLE",scope)) return response;
-    const original=structuredClone(response);
-    const facts=original.facts??original;
-    const result=await obtain(extensions,"coordination",subject(scope));
-    if(result.status!=="READY") return result;
-    const permissions={...facts.permissions};
-    for(const [key,allowed] of Object.entries(result.value.permissions))
-      if(!Object.hasOwn(permissions,key)||!allowed) permissions[key]=allowed;
-    return {...original,facts:{...facts,permissions}};
-  };
   if(extensions.provider("registry")) {
     if(options.registry) throw Error("REGISTRY_CONFLICT");
     const write=async(method,request)=>{
@@ -404,7 +379,7 @@ function checkInput(plan,options,check,scope) {
   const local={environment:"local",platform:process.platform+"/"+process.arch};
   const targets=own(facts.targets,check.id)??runner?.targets??[local];
   const base={check:check.id,type:check.type,targets,...scope};
-  if(!text(actor?.id)||actor.revoked||actor.authorized===false||actor.project!=null&&actor.project!==stamp.project||
+  if(!text(actor?.id)||actor.revoked||actor.project!=null&&actor.project!==stamp.project||
     actor.expiresAt!=null&&!(Date.parse(actor.expiresAt)>Date.parse(plan.now))||!text(runner?.version)||runner.revoked||
     runner.ttl!==undefined&&!version(runner.ttl)||!list(targets,t=>text(t?.environment)&&text(t.platform))||!targets.length)
     return base;

@@ -1,3 +1,4 @@
+import {migration,obsolete,savedMigration,policyMigration} from "../migration.mjs";
 import { scenarios } from '../planning/sources.mjs'
 import { deltaRevision } from '../planning/preparation.mjs'
 import { reservation } from './reservation.mjs'
@@ -12,7 +13,7 @@ import { requiredWork, approvalTime, decisionPolicyDigest, acceptanceScope, same
 import { verifyImplementation } from '../checks.mjs'
 import { acceptanceContext, checkObligations, resultObligations } from './obligations.mjs'
 import { deliveryDecision, deliveryParts, bindParts, verifyParts, collectParts, dependencyDeliveries } from './delivery.mjs'
-import { acceptanceRules, outcomeVotes, checkReviews, quorum } from './review.mjs'
+import { acceptanceRules, checkReviews, quorum } from './review.mjs'
 
 export { acceptanceRules }
 
@@ -319,7 +320,7 @@ function outcomeWork(plan,subject,need) {
 
 function extraConditions(plan,evidence,action,target,need) {
   const {obligations,settings}=plan.effective
-  const required=new Set(obligations.acceptance)
+  const required=new Set()
   const reusable=new Set()
   if (action==='complete') for (const key of obligations.complete) {
     const extra=obligations.sources['complete.'+key]?.every(origin=>origin==='settings.complete.require')
@@ -361,26 +362,15 @@ function extraConditions(plan,evidence,action,target,need) {
   return {required,controls}
 }
 
-function approvalSubjects(graph,subject,ids) {
-  const scope=graph.settings.acceptance.scope
-  if (!scope) return [subject]
-  if (typeof scope==='object') {
-    const selected=acceptanceScope(graph,scope)
-    if (!selected || subject.kind!=='plan' && !sameScope(selected,subject)) return []
-    return [selected]
-  }
-  if (subject.kind!=='plan') return scope===subject.kind?[subject]:[]
-  if (scope==='plan') return [subject]
-  const rows=scope==='requirement'?graph.requirements:graph.units.filter(u=>u.kind===scope && ids.has(u.id))
-  return (rows??[]).map(row=>({kind:scope,id:row.id}))
-}
-
 /** @param {import('../types.js').OutcomePlan} plan
  * @param {import('../types.js').Observation[]} evidence
- * @param {'accept'|'complete'} action
+ * @param {'complete'} action
  * @returns {import('../types.js').CoreResult} */
 export function evaluateOutcome(plan,evidence,action) {
-  if (!['accept','complete'].includes(action)) return failure('INVALID_ACTION')
+  const legacy=migration(plan)??migration({evidence})??savedMigration(plan)??policyMigration(plan?.settings,"settings",true)
+  if(legacy) return legacy
+  if(action==="accept") return obsolete("action.accept")
+  if(action!=="complete") return failure("INVALID_ACTION")
   if (!Array.isArray(evidence) || !plan.facts) return failure('EVIDENCE_UNKNOWN','UNKNOWN')
   const graph={...plan.effective.graph,id:plan.stamp.id}
   const subject=acceptanceScope(graph,action==='complete'?'plan':plan.subject??'plan')
@@ -419,14 +409,10 @@ export function evaluateOutcome(plan,evidence,action) {
     reasons.push({...reason,status:reason.status??checks.status})
   }
   if (required.has('checks') && !report?.required.some(applies)) need(undefined,'CHECK_REQUIRED')
-  const scope=approvalSubjects(graph,subject,ids)
-  if (!scope.length) need(false,'ACCEPTANCE_SUBJECT')
-  const {votes,reasons:issues}=outcomeVotes(plan,evidence,action,scope,relevant,required.has('review'))
-  reasons.push(...issues)
+  const scope=[subject], votes=[]
   const status=reasons.some(r=>r.status==='BLOCKED')?'BLOCKED':reasons.length?'UNKNOWN':'READY'
   const basis={target,subject,scope,votes,controls,dependencies:dependencies.value,deliveries:delivery.status==='READY'?delivery.value:[],
     checks:report?.confirmed.filter(row=>applies(row.check)),results:[...ids]}
-  const automatic=status==='READY' && graph.settings.acceptance.mode==='automatic'
   return {version:1,status,reasons,coverage:report,subject,target,
-    ...(status==='READY' && {basis}),...(automatic && {automatic:{target,subject}})}
+    ...(status==='READY' && {basis})}
 }

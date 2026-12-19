@@ -34,29 +34,23 @@ function newChange(root,home,args) {
   assert.match(reply.stdout+reply.stderr,/add-catalog/);
   return parse(read(root,path+".openspec.yaml"));
 }
-const reviews=()=>({authors:["alice"],authorsComplete:true,reviewsComplete:true,reviews:[]});
-const voice=(target,principal)=>({target,principal,id:principal,source:"user",type:"architecture",
-  decision:"approved",authorized:true,independent:true,at:new Date().toISOString()});
-
-test("C01 shop допускает три работы, сохраняет обязательное ревью при автоматической приёмке",async t=>{
+test("C01 shop допускает три работы после явной замены прежней политики",async t=>{
   const config=example(1);
+  const old=await catalog(t,config);
+  old.options.projectBinding.project="shop";
+  rejection(await old.open().preview(old.request),"CORE_POLICY_MIGRATION_REQUIRED");
+  delete config.defaults.acceptance;
+  delete config.constraints.review;
   const {request,root,put,open,options}=await catalog(t,config);
   options.projectBinding.project="shop";
-  const revisionFacts=reviews();
+  const revisionFacts={};
   const api=open({revisionFacts});
   const units=["A","B","C","D"].map(id=>({id,kind:"stage",criterion:"Готово",paths:["src/"+id]}));
   put(path+"tasks.md","## 1. Каталог\n"+units.map((u,i)=>"- [ ] 1."+(i+1)+" "+u.id+" Работа").join("\n"));
   request.graph.units=units;
-  assert.equal(ready(await api.preview(request)).effective.settings.acceptance.mode,"manual");
-  request.graph.settings={acceptance:{mode:"automatic"}};
   const attached=await call(api,request);
-  assert.equal(attached.effective.settings.acceptance.mode,"automatic");
-  const activate={id,action:"activate",expected:attached.stamp};
-  const {scope,operationId,digest}=ready(await api.preview(activate));
-  const confirm=()=>api.apply({...activate,operationId,digest});
-  rejection(await confirm(),"QUORUM_MISSING");
-  revisionFacts.reviews=[voice(scope.target,"bob")];
-  const {stamp:expected}=ready(await confirm());
+  assert.equal(attached.effective.settings.acceptance,undefined);
+  const {stamp:expected}=await call(api,{id,action:"activate",expected:attached.stamp});
   for(const unit of ["A","B","C","D"]) {
     const client=open({revisionFacts,actor:{id:"alice",session:unit,workspace:unit}});
     const input={action:"claim",id,unit,expected};
@@ -68,26 +62,13 @@ test("C01 shop допускает три работы, сохраняет обя
   assert.equal(parse(read(root,".planstage/core.yaml")).coordination.leaseSeconds,1800);
 });
 
-test("C08 ослабление settings.review.plan требует обоих прежних независимых голосов",async t=>{
-  const {request,open}=await catalog(t);
-  const revisionFacts=reviews(),api=open({revisionFacts});
+test("C08 Прежний кворум требует перехода даже при уменьшении до одного голоса",async t=>{
+  const {request,api}=await catalog(t);
   Object.assign(request.graph,example(8));
-  const attached=await call(api,request);
-  const activation={id,action:"activate",expected:attached.stamp};
-  const view=ready(await api.preview(activation));
-  revisionFacts.reviews=["bob","carol"].map(name=>voice(view.scope.target,name));
-  const active=ready(await api.apply({...activation,operationId:view.operationId,digest:view.digest}));
-  const graph=example(8);
-  graph.settings.review.plan.quorum=1;
-  const revise={action:"revise",id,expected:active.stamp,graph};
-  const {operationId,digest,scope}=ready(await api.preview(revise));
-  const apply=()=>api.apply({...revise,operationId,digest});
-  revisionFacts.reviews=["bob","alice"].map(name=>voice(scope.target,name));
-  rejection(await apply(),"QUORUM_MISSING");
-  revisionFacts.reviews[1]={...voice(scope.target,"carol"),source:"github"};
-  rejection(await apply(),"QUORUM_MISSING");
-  revisionFacts.reviews[1]=voice(scope.target,"carol");
-  assert.equal(ready(await apply()).stamp.revision,active.stamp.revision+1);
+  for(const quorum of [2,1]){
+    request.graph.settings.review.plan.quorum=quorum;
+    rejection(await api.preview(request),"CORE_POLICY_MIGRATION_REQUIRED");
+  }
 });
 
 async function apiDelivery(confirmed) {
@@ -109,7 +90,7 @@ test("C10 C11 C14 этапы из tasks.md, резервы files и допуск
   const draft=await call(api,request);
   assert.equal(read(root,path+"tasks.md"),example(11));
   const {stamp}=await call(api,{id,action:"activate",expected:draft.stamp});
-  const revised=await call(api,{id,action:"revise",expected:stamp,graph:{settings:{acceptance:{mode:"automatic"}}}});
+  const revised=await call(api,{id,action:"revise",expected:stamp,graph:{settings:{checks:{policy:"strict"}}}});
   assert.equal(revised.stamp.revision,stamp.revision+1);
   const state=ready(await api.read({id,action:"status"}));
   assert.deepEqual(state.waits.edges.map(e=>[e.from.revision,e.to.revision]),[[revised.stamp.revision,revised.stamp.revision]]);
@@ -262,7 +243,7 @@ test("A1 C05 C06 C07 C17 от add-catalog и решения A-02 до публи
   }}};
   const {observations}=await call(open({proofs,runners,outcomeFacts:facts}),{action:"verify",id,expected:active.stamp});
   const confirmed=observations=>open({proofs,runners,finishFacts:{criteria,observations},evidence:observations,
-    outcomeFacts:facts,publication:{authorize:(_,route)=>route.mode==="local",assess:()=>facts}});
+    outcomeFacts:facts,publication:{assess:()=>facts}});
   const client=confirmed(observations);
   let expected=active.stamp;
   for(const unit of ["T-01","T-02","T-03"]) {
@@ -291,6 +272,9 @@ test("C02 C06 C07 после finish API справка доступна сраз
   const {request,put,open,root}=await catalog(t);
   put(path+"tasks.md",example(6));
   Object.assign(request.graph,example(2),example(7));
+  rejection(await open().preview(request),"CORE_POLICY_MIGRATION_REQUIRED");
+  delete request.graph.settings.acceptance;
+  delete request.graph.settings.review;
   const runners={"C-01":{version:"1",run:()=>({
     complete:true,passed:true,observed:read(root,"src/api/items.ts"),selected:1,executed:1,failed:0,skipped:0
   })}};

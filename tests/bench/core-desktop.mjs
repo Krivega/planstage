@@ -74,7 +74,7 @@ try {
     }
   };
   const open=(actor="local")=>createCoreClient({root,actor:{id:actor,session,workspace:"one"},desktop,archiveFacts:{required:true},
-    observe:({actor})=>({permissions:{begin:actor.id==="local"}})});
+    observe:({actor,action})=>({status:action==="begin"&&actor.id!=="local"?"BLOCKED":"READY"})});
   const api=open();
   async function change(input) {
     const {operationId,digest}=await api.preview(input);
@@ -123,9 +123,9 @@ try {
   const original=cli("status",{id}).stamp;
   const refusal=await open("other").tools(request);
   assert.equal(refusal.status,"BLOCKED");
-  assert.ok(refusal.reasons.some(r=>r.code==="PERMISSION_DENIED"));
+  assert.ok(refusal.reasons.some(r=>r.code==="ACCESS_UNAVAILABLE"));
   assert.equal((await open("other").read({...scope,action:"evaluate"})).status,"BLOCKED");
-  record("ST-01","desktop",refusal.status,{expected:"BLOCKED",actorRole:"other",reasons:["PERMISSION_DENIED"]});
+  record("ST-01","desktop",refusal.status,{expected:"BLOCKED",actorRole:"other",reasons:["ACCESS_UNAVAILABLE"]});
   const {digest,operationId}=view;
   const confirmed={...request,mode:"apply",operationId,digest};
   assert.notEqual((await open("other").tools(confirmed)).status,"READY");

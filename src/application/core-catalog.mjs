@@ -8,10 +8,10 @@ const reads={
   checks:["id"],delivery:["id"],next:["id","unit?"],context:["id","unit?"],continue:["id"],compare:["id"],evaluate:["request"]
 };
 const changes={
-  policy:["expectedVersion"],create:draft,propose:draft,attach:["id","graph?"],"prepare-graph":[...plan,"graph"],
-  activate:[...plan,"graph?"],revise:[...plan,"graph?","mapping?","exclusions?"],
+  policy:["expectedVersion"],create:draft,propose:draft,attach:["id","graph?"],"prepare-graph":[...plan,"graph","replaceLegacySettings?"],
+  activate:[...plan,"graph?"],revise:[...plan,"graph?","mapping?","exclusions?","replaceLegacySettings?"],
   claim:step,release:step,renew:step,begin:step,finish:step,progress:step,
-  verify:[...plan,"mode?","focus?"],accept:[...plan,"subject?"],complete:plan,archive:plan,
+  verify:[...plan,"mode?","focus?"],complete:plan,archive:plan,
   cancel:[...plan,"reason"],supersede:[...plan,"reason","replacement"],withdraw:[...plan,"originalDigest"]
 };
 const modes=["focused","affected","stage","full","final"];
@@ -54,7 +54,7 @@ function plain(v) {
 const checks={
   expectedVersion:positive,expected:stamp,id:name,replacement:name,generation:positive,digest:hash,originalDigest:hash,
   operationId:s=>string(s)&&/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,160}$/.test(s),
-  graph:record,mapping:m=>record(m)&&Object.values(m).every(v=>Array.isArray(v)&&v.every(string)),
+  graph:record,replaceLegacySettings:value=>value===true,mapping:m=>record(m)&&Object.values(m).every(v=>Array.isArray(v)&&v.every(string)),
   exclusions:m=>record(m)&&Object.values(m).every(string),confirmation:record,
   subject:s=>record(s)&&Object.keys(s).length===2&&string(s.id)&&["plan","task","stage","group","requirement"].includes(s.kind),
   request:v=>!invalidInput("preview",v),query:s=>typeof s==="string",mode:s=>modes.includes(s)

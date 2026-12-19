@@ -29,7 +29,7 @@ export async function service({createPlanStageCore},file,scenario) {
       return true
     }}
   const open=(id,revoked)=>createPlanStageCore({...options,archiveFacts:{required:true},source,actor:{id,session:id,workspace:id},
-    observe:()=>revoked?{permissions:{read:false}}:{}})
+    observe:()=>revoked?{status:"BLOCKED"}:{}})
   if(first) {
     const units=['A','B'].map((id,i)=>({id,kind:'stage',criterion:'Works',
       paths:[i===0?'src/a':scenario==='path'?'src/a/file':'src/b']}))

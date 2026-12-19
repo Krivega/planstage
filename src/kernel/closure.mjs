@@ -1,6 +1,7 @@
+import {migration,policyMigration,savedMigration,obsolete,priorRules} from "./migration.mjs";
 import {randomUUID} from "node:crypto";
 import {activeSnapshot,activeWork} from "../application/core-actions.mjs";
-import {authorizeOutcome,clientOutcome,outcomeSnapshot} from "../application/core-access.mjs";
+import {clientOutcome,outcomeSnapshot} from "../application/core-access.mjs";
 import {archiveSource,partialArchive,prepareArchive,savedArchiveSource,specsDigest} from "../application/core-archive.mjs";
 import {bindingInputs,changeFiles,requireChange,verifyCurrent} from "../application/core-change-files.mjs";
 import {coveragePlan} from "../application/core-extension-results.mjs";
@@ -9,7 +10,7 @@ import {finishOrigin} from "../application/core-workspace.mjs";
 import {verifiedStore,withVerifiedBinding} from "../application/core-root.mjs";
 import {lockedChange} from "../storage/transactions.mjs";
 import {observePublication,publicationBinding,publicationEffects,publicationRoute} from "./clients.mjs";
-import {revisionAdmission} from "./decision/review.mjs";
+
 import {workIdentity} from "./decision/authority.mjs";
 import {preservedDeliveries} from "./decision/basis.mjs";
 import {evaluateOutcome} from "./decision/decide.mjs";
@@ -36,6 +37,8 @@ const guard=run=>()=>{
 };
 
 function access(options,expected,policy,identity,action="complete") {
+  const legacy=migration(options);
+  if(legacy) unwrap(legacy);
   const {root,projectBinding,actor,identitySource,identityServer}=options;
   requireChange(projectBinding?.project===expected.project && (projectBinding.storeId??"main")===expected.store,
     "INVALID_BINDING");
@@ -48,20 +51,18 @@ function access(options,expected,policy,identity,action="complete") {
   return who;
 }
 
-async function authorize(options,request,route,stopping=false) {
-  const {publication}=options;
-  if(!publication?.authorize || !stopping && route.mode==="git" && (!publication.publish || !publication.observe))
-    unwrap(failure("PUBLICATION_UNAVAILABLE","UNKNOWN"));
-  const allowed=await publication.authorize(...structuredClone([request,route,options.actor]));
-  if(allowed!==true) unwrap(failure("PUBLICATION_DENIED",allowed===false?"BLOCKED":"UNKNOWN"));
+function checkPublication(options,route) {
+  const legacy=migration(options);
+  if(legacy) unwrap(legacy);
+  if(route.mode!=="local" && typeof options.publication?.observe!=="function") unwrap(failure("PUBLICATION_UNAVAILABLE","UNKNOWN"));
 }
 
 // Только переносимые поля. Обработчики, полномочия, текущее время,
 // подтверждения и данные о вершинах заново предоставляет вызывающая сторона.
 function savedPlan({plan,choice}) {
-  const {stamp,effective,status,tasks,progress,results,stale,waits,prepared,deltas,intentTarget,recordedChecks}=plan;
+  const {stamp,effective,status,tasks,progress,results,stale,waits,prepared,deltas,recordedChecks}=plan;
   return {...effective.graph,stamp,effective,status,tasks,progress,results,stale,waits,prepared,deltas,
-    recordedChecks,intentTarget,intentScope:plan.intentScope,freshRun:plan.freshRun,blocked:plan.facts.stale,links:choice.links,archiveRequired:choice.archiveRequired};
+    recordedChecks,freshRun:plan.freshRun,blocked:plan.facts.stale,links:choice.links,archiveRequired:choice.archiveRequired};
 }
 
 // Разрешение пропустить пункт может исчезнуть без изменения файлов.
@@ -72,13 +73,14 @@ function verifyArchivePolicy(options,{plan,bundle}) {
 }
 
 function publicationSnapshot(options,work,request,bundle,publication,initial,files) {
-  const assessed=options.publication?.assess?.(...structuredClone([request,bundle,publication,files]));
+  if(publication?.head && !options.publication?.assess) unwrap(failure("PUBLICATION_IMPACT","UNKNOWN"));
+  const assessed=options.publication?.assess
+    ? options.publication.assess?.(...structuredClone([request,bundle,publication,files]))
+    : {result:options.outcomeFacts?.result??digest(work.plan.results),build:options.outcomeFacts?.build};
   if(!assessed?.result || typeof assessed.result!=="string") unwrap(failure("PUBLICATION_IMPACT","UNKNOWN"));
   const {result,build}=assessed;
   const snapshot=outcomeSnapshot(work,options);
   snapshot.now=(options.now?.()??new Date()).toISOString();
-  if(!snapshot.intentScope) unwrap(failure("REVISION_SNAPSHOT","UNKNOWN"));
-  unwrap(revisionAdmission(snapshot.intentScope,options.revisionFacts,snapshot.now,snapshot.stamp.id));
   snapshot.facts={...snapshot.facts,result,build};
   if(publication?.head) {
     const {target,head}=publication;
@@ -110,7 +112,6 @@ async function inspectActive(options,request,proposed,closure,prepared,action="c
     const {plan,binding,snapshot}=work;
     if(cancelled) {
       plan.identity=access(options,expected,snapshot.choice.policy,undefined,action);
-      unwrap(await authorizeOutcome(options,{stamp:expected},action));
       const view=unwrap(await options.state.registry(plan.identity).read());
       requireChange(!view.pending && !view.entries.some(e=>e.expected.id===expected.id &&
         e.expected.generation===expected.generation),"ACTIVE_RESERVATION");
@@ -118,6 +119,9 @@ async function inspectActive(options,request,proposed,closure,prepared,action="c
     const {bundle,after}=prepared??unwrap(await prepareArchive(binding,expected,options,closure,cancelled));
     if(proposed) requireChange(same(bundle,proposed),"STALE_PREVIEW");
     const route=unwrap(publicationRoute(options,plan.settings.delivery));
+    checkPublication(options,route);
+    if(!cancelled && route.mode!=="local" && typeof options.publication.assess!=="function")
+      unwrap(failure("PUBLICATION_IMPACT","UNKNOWN"));
     const input=()=>decisionInputs(options,work,request,bundle,undefined,undefined,after);
     const initial=cancelled?undefined:admitted(await clientOutcome(options,input(),options.evidence??[],"complete"));
     const policy=snapshot.choice.policy;
@@ -161,7 +165,7 @@ async function start(options,request,bundle,action) {
   const {choice,before,after:trial,binding,hash,verify}=await inspectActive(options,request,bundle,undefined,undefined,action);
   requireChange(request.digest===hash,"STALE_PREVIEW");
   const {route,identity,policy}=choice;
-  await authorize(options,request,route);
+  checkPublication(options,route);
   const original={before,after:encode(trial),choice};
   const checksum=digest(original);
   const external=route.mode==="git";
@@ -178,18 +182,13 @@ async function start(options,request,bundle,action) {
   requireChange(same(bundle,prepared.bundle) && same(original.after,after),"ARCHIVE_CHANGED");
   const active=await inspectActive(options,request,bundle,row,prepared,action);
   requireChange(active.hash===hash,"STALE_PREVIEW");
-  await authorize(options,request,route);
+  checkPublication(options,route);
   const saved={before,after,choice:{bundle,...(!external && {archiveIds:archiveIdentities(binding.store,bundle),
     origin:finishOrigin(binding,identity.workspace)})}};
   const stage=external?"waiting":"writing";
   const checked=guard(active.verify);
   const progress=unwrap(await state.progressClosure(request,undefined,{stage,prepared:saved},checked));
-  if(external) {
-    unwrap(checked());
-    const sent=unwrap(await options.publication.publish(...structuredClone([request,bundle,route,prepared.after])));
-    unwrap(await state.progressClosure(request,progress,{stage,reference:sent.reference},
-      guard(()=>access(options,request.expected,policy,identity,action))));
-  } else {
+  if(!external) {
     await lockedChange(options.root,async lock=>{
       const publication={origin:request,reference:request.operationId,effects:publicationEffects(bundle),
         complete:true,integrated:true,activeAbsent:true,diffVerified:true};
@@ -221,9 +220,11 @@ function checkPublished(options,choice,store,publication,checkAccess) {
 // опубликованный результат. Сведения клиента не подменяют замысел и прогресс.
 async function publishedOutcome(options,request,identity,choice,current,publication) {
   const {plan,bundle,initial}=choice;
+  const previous=policyMigration(plan.settings,"settings",true);
+  if(previous) unwrap(previous);
   const {expected}=request;
   const view=unwrap(await options.state.registry(identity).read());
-  // Новая проверка не меняет stamp и строку complete. Для приёмки
+  // Новая проверка не меняет stamp и строку complete. Для закрытия
   // события и версия условной записи должны относиться к одному снимку.
   requireChange(view.projectVersion===current.projectVersion,"STALE_PROJECT");
   const leases=view.entries.filter(e=>e.expected.id===expected.id && e.expected.generation===expected.generation);
@@ -269,9 +270,13 @@ export async function publishedWork(options,expected,action) {
   return {...work,publication:binding,check,refresh};
 }
 
-async function confirmedChoice(state,row,{expected,operationId,digest:hash}) {
-  const {choice}=unwrap(await state.snapshot(row.request.effect.snapshot));
+export async function confirmedChoice(state,row,{expected,operationId,digest:hash},snapshot) {
+  const {choice}=snapshot??unwrap(await state.snapshot(row.request.effect.snapshot));
   requireChange(digest({choice,operationId})===hash && same(choice.plan.stamp,expected),"SNAPSHOT_MISMATCH");
+  const legacy=savedMigration(choice.plan)??policyMigration(choice.plan.settings,"saved.settings",true);
+  if(legacy) unwrap(legacy);
+  if(choice.plan.intentScope?.groups?.length || choice.initial?.basis?.votes?.length)
+    unwrap(obsolete("saved.intentScope.groups"));
   return choice;
 }
 
@@ -336,7 +341,7 @@ async function finalize(options,request,row,identity) {
           same(initial.basis.subject,current.basis.subject),"PUBLICATION_RESULT");
         requireChange(preservedDeliveries(initial.basis,current.basis,route,publication,plan.settings.delivery),
           "DELIVERY_ORIGIN");
-        await authorize(options,request,route);
+        checkPublication(options,route);
         const verify=()=>{
           requireChange(same(current,admitted(evaluateOutcome(input(),options.evidence??[],action))),"STALE_PREVIEW");
           return inspect();
@@ -358,7 +363,6 @@ async function finalize(options,request,row,identity) {
   requireChange(same(current.stamp,expected) && current.status===plan.status,"STALE_REVISION");
   if(action==="archive") {
     if(!local) requireChange(same(publication,unwrap(await observe())),"PUBLICATION_HEAD");
-    unwrap(await authorizeOutcome(options,{stamp:expected},action));
     const proof={operationId:request.operationId,digest:request.digest,status:"READY",
       sha256:digest(publication),reconciledBy:identity};
     unwrap(await state.commit(row.request,row.events,proof,guard(checkFiles)));
@@ -371,7 +375,7 @@ async function finalize(options,request,row,identity) {
   const changed=initial.basis.target!==final.basis.target;
   const reassessment=changed?snapshot.reassessment:undefined;
   if(changed) requireChange(reassessment?.target===final.basis.target && reassessment.verified===true &&
-    /^[0-9a-f]{64}$/.test(reassessment.sha256),"PUBLICATION_RESULT");
+    /^[0-9a-f]{64}$/.test(reassessment.sha256),"PUBLICATION_RESULT",final.basis.target);
   requireChange(preservedDeliveries(initial.basis,final.basis,route,publication,plan.settings.delivery),
     "DELIVERY_ORIGIN");
   if(!local) requireChange(same(publication,unwrap(await observe())),"PUBLICATION_HEAD");
@@ -410,7 +414,6 @@ function advance(input,proposed,options,action) {
     const bundle=structuredClone(proposed);
     const {policyHash}=unwrap(await state.project());
     const identity=access(options,expected,policyHash,undefined,action);
-    unwrap(await authorizeOutcome(options,{stamp:expected},action));
     const found=await state.operation(request);
     let row;
     if(found.status==="READY") {
@@ -430,6 +433,7 @@ function advance(input,proposed,options,action) {
       row=await start(options,request,bundle,action);
     }
     if(row.phase==="done") {
+      await confirmedChoice(state,row,request);
       access(options,expected,policyHash,identity,action);
       return row.result;
     }
@@ -444,11 +448,12 @@ async function cancellation(options,input,operationId,confirmed) {
   requireChange(["cancel","supersede"].includes(action),"INVALID_CANCELLATION");
   const {policyHash}=unwrap(await state.project());
   const identity=access(options,expected,policyHash,undefined,action);
-  unwrap(await authorizeOutcome(options,{stamp:expected},action));
   if(confirmed) {
     const found=await state.operation({expected,operationId,digest:confirmed});
     if(found.status==="READY") {
       const row=found.value;
+      const previous=await priorRules(state,expected);
+      if(previous) unwrap(previous);
       requireChange(row.phase==="done" && row.events[0].managed && row.events[0].type===action &&
         row.events[0].reason===reason && row.events[0].replacement?.id===replacement,"OPERATION_CONFLICT");
       access(options,expected,policyHash,identity,action);
@@ -508,12 +513,14 @@ export function withdrawClosure(input,options) {
     const action=row.events[0].type;
     requireChange(["complete","archive"].includes(action) && row.events[0].closure,"OPERATION_CONFLICT");
     const identity=access(options,expected,policyHash,undefined,action);
-    unwrap(await authorizeOutcome(options,{stamp:expected},action));
     if(row.phase==="done") {
+      await confirmedChoice(state,row,request);
       access(options,expected,policyHash,identity,action);
       return row.result;
     }
-    const {choice,before}=unwrap(await state.snapshot(row.request.effect.snapshot));
+    const snapshot=unwrap(await state.snapshot(row.request.effect.snapshot));
+    const choice=await confirmedChoice(state,row,request,snapshot);
+    const {before}=snapshot;
     const {route,bundle,plan}=choice;
     const check=()=>{
       access(options,expected,policyHash,identity,action);
@@ -533,7 +540,7 @@ export function withdrawClosure(input,options) {
         guard(()=>partialArchive(binding,bundle,prepared))());
       if(partial.status==="READY") return finalize(options,request,row,identity);
     }
-    await authorize(options,request,route,true);
+    checkPublication(options,route);
     check();
     const evidence=unwrap(await withdrawalProof(options,request,choice,row.closure,identity));
     if(evidence.published) return finalize(options,request,row,identity);
@@ -542,7 +549,6 @@ export function withdrawClosure(input,options) {
       const prefix="openspec/changes/"+expected.id+"/";
       const source=Object.fromEntries(Object.entries(before).filter(([path])=>path.startsWith(prefix))
         .map(([path,data])=>[path.slice(prefix.length),data]));
-      unwrap(await authorizeOutcome(options,{stamp:expected},action));
       const verify=guard(()=>{
         check();
         requireChange(bindingInputs(binding)===bundle.controls &&

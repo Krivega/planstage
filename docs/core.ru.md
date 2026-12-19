@@ -38,7 +38,7 @@ planstage create --slug search --name "Поиск" --issue CAT-1 --json
 | Подготовка | `propose` или `create` для нового change, `attach` для существующего, затем `continue` и при необходимости `prepare-graph` |
 | Согласование | `activate`, `compare`, `revise` |
 | Исполнение | `next`, `claim` при необходимости, `context`, `begin`, `renew`, `finish`, `release`, повторное чтение очереди |
-| Подтверждение | `checks`, `verify`, `delivery`, `accept` |
+| Подтверждение | `checks`, `verify`, `delivery` |
 | Завершение | `complete` для публикации архива и спецификаций, `receipt` для протокола, `history` для событий |
 | Восстановление | `status.pending` и `nextActions`, затем исходный `apply` при `retryHint` либо `recover` по журналу |
 

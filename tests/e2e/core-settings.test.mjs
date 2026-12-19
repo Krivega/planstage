@@ -23,45 +23,44 @@ const check={id:"test",type:"unit"};
 test("N06 N09 defaults are frozen in drafts, changes replace atomic rules and lists",()=>{
   const base=ready(resolve({},{}));
   const {execution,checks,delivery,acceptance}=base.settings;
-  assert.deepEqual([base.type,execution.dependency,checks.policy,delivery.strategy,acceptance.mode],
-    ["feature","done","explicit","none","none"]);
+  assert.deepEqual([base.type,execution.dependency,checks.policy,delivery.strategy,acceptance],
+    ["feature","done","explicit","none",undefined]);
   const defaults={type:"bugfix",execution:{size:{task:hard(500)}},checks:{exactBuild:true},
-    review:{plan:{...rule,quorum:2}},delivery:stage,acceptance:{mode:"manual",require:["checks"]},
+    delivery:stage,
     complete:{enabled:true,require:["checks"]}};
-  const draft=ready(resolve(defaults,{execution:{dependency:"delivered"},review:{plan:rule},checks:{exactBuild:false},
-    acceptance:{require:[]},complete:{enabled:false}}));
+  const draft=ready(resolve(defaults,{execution:{dependency:"delivered"},checks:{exactBuild:false},
+    complete:{enabled:false,require:[]}}));
   assert.equal(draft.sources["settings.execution.size.task.limit"],"defaults");
   assert.equal(draft.sources["settings.execution.dependency"],"author");
-  assert.deepEqual(draft.settings.review.plan,rule);
+  blocked(resolve({review:{plan:rule}},{}),"CORE_POLICY_MIGRATION_REQUIRED");
   assert.equal(draft.settings.execution.size.task.limit,500);
   assert.equal(draft.settings.checks.exactBuild,false);
-  assert.deepEqual(draft.settings.acceptance.require,[]);
+  assert.deepEqual(draft.settings.complete.require,[]);
   assert.equal(draft.settings.complete.enabled,false);
-  defaults.acceptance.mode="automatic";
+  defaults.checks.policy="strict";
   const effective=ready(resolveSettings({...project,defaults},draft.graph,{}));
-  assert.equal(effective.settings.acceptance.mode,"manual");
+  assert.equal(effective.settings.checks.policy,"explicit");
   assert.equal(effective.type,"bugfix");
-  assert.equal(ready(resolve(defaults,{})).settings.acceptance.mode,"automatic");
-  const reset=ready(resolve({...defaults,acceptance:{mode:"combined",approvals:[{sources:["user"]}]}},
-    {acceptance:{mode:"manual"},delivery:{strategy:"none"},execution:{size:{task:hard(0)}}}));
+  assert.equal(ready(resolve(defaults,{})).settings.checks.policy,"strict");
+  const reset=ready(resolve(defaults,{delivery:{strategy:"none"},execution:{size:{task:hard(0)}}}));
   assert.deepEqual(reset.settings.delivery,{strategy:"none"});
-  assert.deepEqual(reset.settings.acceptance,{mode:"manual"});
+  assert.equal(reset.settings.acceptance,undefined);
   assert.equal(reset.settings.execution.size.task.limit,0);
 });
 
 test("N02 N08 project and client obligations are cumulative even with false, off or []",()=>{
-  const constraints={allowedTypes:["feature"],execution:{size:{task:hard(500)}},review:{plan:rule},
-    checks:{rules:[{...check,ttl:10,resources:["cpu"]}]},acceptance:{require:["delivery"]},complete:{require:["release"]}};
+  const constraints={allowedTypes:["feature"],execution:{size:{task:hard(500)}},
+    checks:{rules:[{...check,ttl:10,resources:["cpu"]}]},complete:{require:["release","delivery"]}};
   const client={allowedTypes:["feature","bugfix"],execution:{size:{task:hard(600)}},
-    review:{groups:[{rules:[rule]}],rules:[rule]},complete:{require:["deployment"]}};
+    complete:{require:["deployment"]}};
   const config={...project,constraints};
-  const patch={settings:{execution:{size:{task:{mode:"off"}}},acceptance:{require:[]},delivery:stage,
-    complete:{enabled:false,require:[]},review:{plan:{required:false}}},
+  const patch={settings:{execution:{size:{task:{mode:"off"}}},delivery:stage,
+    complete:{enabled:false,require:[]}},
     checks:[{...check,ttl:0,required:false,resources:["net"]}]};
   const result=ready(resolveSettings(config,undefined,patch,client));
-  assert.deepEqual(result.obligations.review.map(r=>r.source),["project","client","plan"]);
-  assert.deepEqual(result.obligations.complete,["release","deployment"]);
-  assert.deepEqual(result.obligations.acceptance,["delivery"]);
+  assert.deepEqual(result.obligations.review,[]);
+  assert.deepEqual(result.obligations.complete,["release","delivery","deployment"]);
+  assert.deepEqual(result.obligations.acceptance,[]);
   const [merged]=result.obligations.checks;
   assert.equal(merged.required,true);
   assert.equal(merged.ttl,0);
@@ -76,12 +75,12 @@ test("N02 N08 project and client obligations are cumulative even with false, off
   blocked(resolveSettings(config,result.graph,{checks:[{...check,type:"manual"}]}),"CHECK_CONFLICT");
   const conflict=resolveSettings(config,result.graph,{settings:{delivery:{strategy:"none"}}});
   blocked(conflict);
-  assert.match(conflict.reasons[0].message,/constraints.acceptance.require.*settings.delivery.strategy/);
+  assert.match(conflict.reasons[0].message,/constraints.complete.require.*settings.delivery.strategy/);
 });
 
 test("N21 N23 N24 route reset only in requests, direct and intermediate routes",()=>{
   const epic={epic:"feature/x",stageTarget:"feature/x",epicMerge:"mr",integrationRequired:true};
-  const direct={...stage,targets:[{id:"stable",required:true}],workflow:{requireSuccessfulCI:true},jobs:["test"]};
+  const direct={...stage,targets:[{id:"stable",required:true}]};
   const delivery={...direct,...epic};
   const saved=ready(resolve({delivery},{delivery:{target:"main"}})).graph;
   assert.deepEqual(saved.settings.delivery,delivery);
@@ -178,8 +177,7 @@ test("declarations load from guarded YAML, require checks, reject cycles, missin
 });
 
 test("strict and explicit check policies, review groups, warning and custom limits",()=>{
-  const settings={execution:{size:{task:{mode:"warn",limit:0},stage:{mode:"custom"}}},
-    review:{groups:[{minimum:1,rules:[rule]}]}};
+  const settings={execution:{size:{task:{mode:"warn",limit:0},stage:{mode:"custom"}}}};
   const patch={checks:[{...check,scenarios:[{delta:"D",scenario:"reset"}],required:false}],settings};
   const initial=ready(resolveSettings({...project,coordination:{registry:"shared"}},undefined,patch));
   assert.deepEqual(initial.coordination,{registry:"shared",exclusivity:"task",leaseSeconds:1800});
@@ -188,8 +186,8 @@ test("strict and explicit check policies, review groups, warning and custom limi
   assert.deepEqual(ready(measureSize(initial,"task")).warnings,["SIZE_UNKNOWN"]);
   assert.equal(measureSize(initial,"stage").status,"UNKNOWN");
   blocked(measureSize(initial,"stage",0,false));
-  const next=ready(resolveSettings(project,initial.graph,{settings:{review:{groups:[]},checks:{policy:"strict"}}}));
-  assert.deepEqual(next.settings.review.groups,[]);
+  const next=ready(resolveSettings(project,initial.graph,{settings:{checks:{policy:"strict"}}}));
+  blocked(resolve({},{review:{groups:[]}}),"CORE_POLICY_MIGRATION_REQUIRED");
   assert.equal(next.obligations.checks[0].required,true);
   assert.deepEqual(next.obligations.checks[0].scenarios,patch.checks[0].scenarios);
 });
@@ -204,19 +202,12 @@ test("setup preview is read-only and stale confirmations fail before creating fi
   assert.equal(readProjectConfig(root,{}).status,"UNKNOWN");
 });
 
-test("acceptance.scope replaces scalar defaults and saved scope with an object",()=>{
-  const config={...project,defaults:{acceptance:{mode:"manual",scope:"plan"}}};
-  const units=[{id:"T-01",kind:"task",criterion:"test"}];
-  const saved=ready(resolveSettings(config,undefined,{units})).graph;
-  const scope={kind:"task",id:"T-01"};
-  for(const graph of [undefined,saved]){
-    const result=ready(resolveSettings(config,graph,{units,settings:{acceptance:{scope}}}));
-    assert.deepEqual(result.settings.acceptance,{mode:"manual",scope});
-    assert.equal(result.sources["settings.acceptance.scope"],undefined);
-    assert.equal(result.sources["settings.acceptance.scope.kind"],"author");
-    assert.equal(result.sources["settings.acceptance.scope.id"],"author");
+test("Прежние требования нельзя скрыть переопределением плана",()=>{
+  for(const settings of [{acceptance:{mode:"none"}},{acceptance:{scope:"task"}},
+    {review:{plan:{required:true,source:"user"}}},{delivery:{jobs:["ci"]}}]){
+    blocked(resolve(settings,{}),"CORE_POLICY_MIGRATION_REQUIRED");
+    blocked(resolve({},settings),"CORE_POLICY_MIGRATION_REQUIRED");
   }
-  assert.equal(saved.settings.acceptance.scope,"plan");
 });
 
 test("missing absence check preserves UNKNOWN and its reason",()=>{
@@ -278,16 +269,9 @@ test("F2 область соответствует графу",async()=>{
     requirements:[{id:"D1",area:"api",name:"Query",rule:"query",operation:"ADDED"}]};
   const checkScope=scope=>resolveSettings(project,undefined,{...graph,settings:{acceptance:{mode:"manual",scope}}});
   for(const scope of [task,{kind:"requirement",id:"D1"},{kind:"plan",id:"plan"},
-    "task","stage","group","requirement","plan"]) ready(checkScope(scope));
-  for(const scope of [{kind:"task",id:"missing"},{kind:"bogus",id:"S-1"},{kind:"task",id:"S-1"},
-    {kind:"requirement",id:"T-01"}]){
-    const result=checkScope(scope);
-    blocked(result,"INVALID_SETTINGS");
-    assert.equal(result.reasons[0].message,"settings.acceptance.scope");
-  }
+    "task","stage","group","requirement","plan",{kind:"task",id:"missing"}])
+    blocked(checkScope(scope),"CORE_POLICY_MIGRATION_REQUIRED");
   // retired существует в истории решений, в stages.yaml задача выводится удалением.
   assert.equal(acceptanceScope({units:[{...task,retired:true}]},task),undefined);
-  const retired=resolveSettings(project,ready(checkScope(task)).graph,{units:graph.units.slice(0,1)});
-  blocked(retired,"INVALID_SETTINGS");
-  assert.equal(retired.reasons[0].message,"settings.acceptance.scope");
+  assert.equal(acceptanceScope(graph,{kind:"task",id:"S-1"}),undefined);
 });

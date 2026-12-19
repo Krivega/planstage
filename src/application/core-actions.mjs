@@ -2,7 +2,7 @@ export {operationCatalog} from "./core-catalog.mjs";
 import {digest,failure} from "../kernel/hash.mjs";
 import {randomUUID} from "node:crypto";
 import {safe} from "../config/roots.mjs";
-import {accessFor,outcomeSnapshot} from "./core-access.mjs";
+import {accessFor} from "./core-access.mjs";
 import {continuationContext} from "./core-continuation.mjs";
 import {coveragePlan} from "./core-extension-results.mjs";
 import {workCoverage} from "../kernel/planning/coverage.mjs";
@@ -10,10 +10,10 @@ import {sha256} from "../kernel/hash.mjs";
 import {latestVerification} from "../kernel/events.mjs";
 import {coreEvent} from "../kernel/revisions.mjs";
 import {readBoundProject,policyProof} from "../kernel/project.mjs";
-import {resolveSettings,writtenFinishSettings} from "../kernel/settings.mjs";
+import {resolveSettings} from "../kernel/settings.mjs";
 import {bindTasks} from "../kernel/document.mjs";
 import {workIdentity,finishIdentity,holdsLease} from "../kernel/decision/authority.mjs";
-import {activeScope,beginAdmissions,finishReviews} from "../kernel/decision/review.mjs";
+import {migration,savedMigration,obsolete} from "../kernel/migration.mjs";
 import {selectWork,nextReserved,resumeContext} from "../kernel/context.mjs";
 import {inspectAttempts,releasedLease,localDisposition,relevantAttempts,recoveryBasis,verificationKeys} from "../kernel/recovery.mjs";
 import {withVerifiedBinding,trackVerified} from "./core-root.mjs";
@@ -85,11 +85,8 @@ function checkActive(options,plan,choice) {
   plan.now=workClock(options);
   const identity=unwrap(workIdentity(options.actor,plan,plan.workAction));
   if(!same(identity,plan.identity)) unwrap(failure("IDENTITY_CHANGED"));
-  const {groups,target,admission}=activeScope(choice,plan.effective,plan.stamp,options.revisionFacts,plan.now);
-  if(admission.status!=="READY") unwrap(admission);
-  plan.intentScope={groups,target};
-  plan.intentTarget=target;
-  plan.beginReviews=beginAdmissions(plan,choice,options.revisionFacts);
+  const legacy=migration(options)??savedMigration(choice);
+  if(legacy) unwrap(legacy);
   const unsynced=plan.unsynced();
   const blocked=new Set([...plan.stale,...unsynced]);
   function propagate(id) {
@@ -131,7 +128,7 @@ async function blockedWork(options,stamp,draft) {
 export async function activeSnapshot(options,input,context,recovery,purpose="begin",closure,resuming=false) {
   // Назначение определяет вызывающая операция, не поле команды.
   const archive=purpose==="archive",cancel=["cancel","supersede"].includes(purpose);
-  requireChange(archive || cancel || ["begin","accept","complete","verify","claim","delivery"].includes(purpose),"INVALID_ACTION");
+  requireChange(archive || cancel || ["begin","complete","verify","claim","delivery"].includes(purpose),"INVALID_ACTION");
   const workAction=recovery?"recover":purpose;
   const {binding,change,schemaHash}=context;
   const {state,projectBinding}=options,{expected}=input;
@@ -157,12 +154,10 @@ export async function activeSnapshot(options,input,context,recovery,purpose="beg
   const active=events.findLast(event=>event.type==="activate"||event.type==="revise" || (archive||cancel) && event.type==="prepare");
   if(!active?.snapshot) unwrap(failure("REVISION_SNAPSHOT","UNKNOWN"));
   const choice=reviewedChoice(unwrap(await state.snapshot(active.snapshot)));
+  const priorPolicy=savedMigration(choice);
+  if(priorPolicy) unwrap(priorPolicy);
   const {graph}=choice.effective;
-  // Только полностью записанный finish допускает старую ссылку. Даже для
-  // одной недостающей отметки нужен граф, пригодный для новой записи.
-  const effective=unwrap(recovery?.disposition==="after"
-    ? writtenFinishSettings(project,graph,options.policy?.constraints)
-    : resolveSettings(project,graph,{},options.policy?.constraints,stamp.id));
+  const effective=unwrap(resolveSettings(project,graph,{},options.policy?.constraints,stamp.id));
   const proof=bindingProof(binding,schemaHash);
   requireChange(same(proof,choice.proof),"OPENSPEC_CHANGED");
   const files=changeFiles(change);
@@ -478,34 +473,17 @@ function finishFiles(work) {
   return {saved:{before:snapshot.before,after:encoded,choice},manifest:snapshotEntries({before,after}),marks};
 }
 
-function reviewedFinish(options,work,result,author=finishIdentity(work.plan.identity,options.actor)) {
-  const {unit}=work.plan;
-  // Берём известных авторов уже подтверждённых результатов из журнала,
-  // в том числе если при восстановлении работает другой участник.
-  const snapshot=outcomeSnapshot(work,options,undefined,author);
-  const {facts}=snapshot;
-  facts.result??=result;
-  snapshot.results={...snapshot.results,[unit]:result};
-  const reviews=unwrap(finishReviews(snapshot,options.evidence??[],unit));
-  // В одной группе альтернативы могут относиться и к замыслу, и к
-  // результату. Сохраняем основание независимо от победившего голоса.
-  const reviewBasis=reviews.length?digest({unit,result:facts.result,build:facts.build,
-    obligations:snapshot.effective.obligations}):undefined;
-  return {reviews,reviewBasis};
-}
-
 function observeFinish(options,work,operationId) {
   const {plan,events,view,choice,snapshot}=work;
   checkActive(options,plan,choice);
   const {unit,stamp:expected}=plan;
-  if(options.actor.actions && !options.actor.actions.includes("finish")) unwrap(failure("ACTION_DENIED"));
   const sizes=finishMeasurements(options,work);
   const decision=unwrap(finishDecision(plan,events,view.entries,plan.finishFacts,sizes,
     lease=>idleStage(options,lease,view)));
   const mark=taskMark(plan.tasks.find(row=>row.unitId===unit));
   const result=unitFingerprint(work.binding,plan,unit);
   const body={expected,operationId,unit,actor:digest(options.actor),controls:snapshot.choice.controls,
-    origin:plan.origin,mark,result,...reviewedFinish(options,work,result),...decision,
+    origin:plan.origin,mark,result,...decision,
     checkProofs:acceptedChecks(plan,[unit,...decision.doneUnits])};
   return {...body,digest:digest(body)};
 }
@@ -545,7 +523,7 @@ async function persistFinish(options,work,preview,files,lock,confirmed) {
     ...(releaseLease && view.coordination.registry==="shared" && {separateRelease:true}),
     effect:{external:false,origin,snapshot,identities,...files.manifest}};
   const event=coreEvent(request,"finish",plan.identity.actor,{unit,identity:finishIdentity(plan.identity,options.actor),origin,mark,begin,lease,
-    pending:preview.pending,warnings:preview.warnings,resolvedAttempts,doneUnits,measurements,checks,reviews:preview.reviews,reviewBasis:preview.reviewBasis,checkProofs:preview.checkProofs,result:preview.result});
+    pending:preview.pending,warnings:preview.warnings,resolvedAttempts,doneUnits,measurements,checks,checkProofs:preview.checkProofs,result:preview.result});
   const verify=phase=>{
     try {
       lock.check();
@@ -654,7 +632,6 @@ function progressReview(options,work,operationId) {
   const {stamp:expected,unit,identity}=plan;
   verifyCurrent(options,binding,snapshot,"before");
   checkActive(options,plan,choice);
-  requireChange(!options.actor.actions || options.actor.actions.includes("verify"),"ACTION_DENIED");
   requireChange(!plan.stale.length && !plan.facts.unsynced.length,"PROGRESS_CHANGED");
   const {doneUnits,pending}=compositeProgress(plan,plan.finishFacts);
   requireChange(doneUnits.includes(unit),"STAGE_PENDING");
@@ -753,12 +730,7 @@ export async function recoverFinish(options,row,identity,authorize) {
         current(phase);
         checkActive(options,plan,work.choice);
         requireChange(event.result===unitFingerprint(binding,plan,unit),"RESULT_CHANGED");
-        // Исходный голос мог быть отозван или дополнен. Перед подтверждением
-        // закрепляем отдельно действующий кворум за тот же результат.
-        const {reviews,reviewBasis}=reviewedFinish(options,work,event.result,event.identity);
-        requireChange(event.reviewBasis===reviewBasis,"RESULT_CHANGED");
-        if(proof.reconciledReviews) requireChange(same(reviews,proof.reconciledReviews),"APPROVAL_CHANGED");
-        else if(reviews.length) proof.reconciledReviews=reviews;
+        if(event.reviewBasis || event.reviews?.length || proof.reconciledReviews?.length) unwrap(obsolete("finish.reviews"));
         const decision=unwrap(assessFinish(plan,plan.finishFacts,finishMeasurements(options,work),
           lease=>idleStage(options,lease,view),attempt,original));
         for(const field of ["doneUnits","checks","measurements","resolvedAttempts"])

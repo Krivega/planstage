@@ -400,21 +400,17 @@ test("C16. Открытие занятого связанного чата за�
 const planningRequest={tool:"desktop",mode:"preview",thread:"bound",intent:"plan",id:"alarm",
   candidate:{goal:"Предупредить через 60 секунд"}};
 async function planningDesktop(t,onPlan) {
-  const vote={id:"bob",subject:"plan",source:"user",authorized:true,type:"architecture",
-    decision:"approved",independent:true,generation:1};
+  const observation={};
   const fixture=await currentDesktop(t,async({plan})=>{
     if(plan.id!=="alarm") return {};
     await onPlan?.(fixture.state);
-    return {authors:["alice"],reviews:[vote]};
+    return observation;
   });
   fixture.state.canPlan=true;
   fixture.state.intent="implement";
   const bind=await fixture.core.tools(bindRequest);
   assert.equal((await fixture.core.tools(confirmBinding(bind))).status,"READY");
-  const candidate=await fixture.core.tools(planningRequest);
-  assert.equal(candidate.reasons[0].code,"APPROVAL_STALE");
-  Object.assign(vote,{revision:candidate.designDigest,policyDigest:candidate.policyDigest});
-  return {...fixture,vote};
+  return {...fixture,observation};
 }
 const confirmPlanning=({operationId,digest,designDigest,textDigest})=>({...planningRequest,operationId,digest,mode:"apply",
   acceptDesktopPermissions:true,acceptDesign:designDigest,acceptText:textDigest});
@@ -428,7 +424,7 @@ test("C16. Связанный план создаётся один раз с п�
   assert.equal(preview.status,"READY",JSON.stringify(preview.reasons));
   assert.equal(preview.permissions,"desktop-current");
   assert.match(preview.text,/Предупредить через 60 секунд/);
-  assert.equal(preview.independentReview.id,"bob");
+  assert.equal(preview.independentReview,undefined);
   assert.deepEqual(await plans(),["add-catalog"]);
   const request=confirmPlanning(preview);
   for(const key of ["acceptDesktopPermissions","acceptDesign","acceptText"]) {
@@ -448,12 +444,8 @@ test("C16. Связанный план создаётся один раз с п�
 });
 
 for(const [reason,alter] of [
-  ["Самопроверка",({vote})=>vote.id="alice"],
-  ["Тот же участник",({vote})=>vote.principal="alice"],
-  ["Отзыв",({vote})=>vote.revoked=true],
-  ["Обязательное замечание",({vote})=>vote.remarks=[{id:"R",required:true,resolved:false}]],
-  ["Неподтверждённое ревью агента",({vote})=>vote.source="agent"],
-  ["Истечение решения",({vote})=>vote.expiresAt="2000-01-01T00:00:00Z"],
+  ["Прежний голос",({observation})=>observation.reviews=[{source:"user",decision:"approved"}]],
+  ["Источник недоступен",({observation})=>observation.status="UNKNOWN"],
   ["Смена прав",({state})=>delete state.permissions],
   ["Очередь",({state})=>state.queue.push({id:"one",clientUserMessageId:"two"})],
   ["Изменение кандидата",(_,input)=>input.candidate={...input.candidate,goal:"90s"}],
@@ -503,7 +495,7 @@ test("C16. Занятость при последнем подтверждени
 
 test("C16. Отзыв доступа во время последнего чтения ходов исключает отправку",async t=>{
   let allow=true;
-  const {core,state,desktop}=await currentDesktop(t,()=>({permissions:{desktop:allow}}));
+  const {core,state,desktop}=await currentDesktop(t,()=>({status:allow?"READY":"BLOCKED"}));
   const {digest,operationId}=await core.tools(desktopRequest);
   assert.ok(digest);
   const turns=desktop.turns;
@@ -516,7 +508,7 @@ test("C16. Отзыв доступа во время последнего чте
   assert.equal(allow,false);
   allow=true;
   assert.equal(state.enqueueCalls,0);
-  assert.equal(result.reasons[0].code,"PERMISSION_DENIED");
+  assert.equal(result.reasons[0].code,"ACCESS_UNAVAILABLE");
   assert.deepEqual((await core.tools({tool:"desktop",mode:"pending"})).pending,[]);
 });
 
@@ -544,7 +536,7 @@ for(const fault of ["queue","permissions"]) test("C16. Изменение при
 
 for(const fault of ["same","changed","revoked","invalid"])
   test("C16. Новый просмотр отозвал прежнее подтверждение · "+fault,async t=>{
-    const {core,root,connect,vote}=await planningDesktop(t);
+    const {core,root,connect,observation}=await planningDesktop(t);
     const files=()=>readdirSync(root,{recursive:true}).sort().map(path=>
       [path,path.includes(".") && /\.(md|yaml|json)$/.test(path)?readFileSync(join(root,path),"base64"):null]);
     const before=files();
@@ -552,11 +544,11 @@ for(const fault of ["same","changed","revoked","invalid"])
     assert.equal(first.status,"READY");
     const again={...planningRequest,operationId:first.operationId};
     if(fault==="changed") again.candidate={...again.candidate,goal:"Изменено"};
-    if(fault==="revoked") vote.revoked=true;
+    if(fault==="revoked") observation.status="BLOCKED";
     if(fault==="invalid") delete again.candidate;
     const second=await connect().tools(again);
-    assert.equal(second.status==="READY",fault==="same");
-    delete vote.revoked;
+    assert.equal(second.status==="READY",["same","changed"].includes(fault));
+    delete observation.status;
     assert.deepEqual(files(),before);
     const stale=await core.tools(confirmPlanning(first));
     assert.deepEqual((await core.read()).plans.map(plan=>plan.id),["add-catalog"]);
@@ -625,7 +617,7 @@ function anotherProcess(t,root,vote) {
       queue:async()=>({data:[],nextCursor:null}),
       turns:async()=>({data:[{id:"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",status:"completed",completedAt:1}],nextCursor:null})};
     const core=createCoreClient({root,actor:{id:"alice",session:"a",workspace:"one"},
-      desktop,observe:({plan})=>plan.id==="alarm"?{authors:["alice"],reviews:[vote]}:{}});
+      desktop});
     process.on("message",async input=>process.send(await (input.tool?core.tools(input):core.recoverDesktop(input))));
   `;
   const child=spawn(process.execPath,["--input-type=module","-e",script,JSON.stringify([root,vote])],
@@ -680,7 +672,7 @@ test("C16. Условная перепривязка не перезаписыв
 
 test("C16. Для привязки чата нужны право записи, полномочия Desktop и подтверждение",async t=>{
   const permissions={desktop:true,write:true};
-  const {core,state}=await currentDesktop(t,()=>({permissions}));
+  const {core,state}=await currentDesktop(t,()=>({status:permissions.desktop&&permissions.write?"READY":"BLOCKED"}));
   state.canPlan=true;
   const first=await core.tools(bindRequest);
   assert.equal(first.status,"READY");
@@ -792,7 +784,7 @@ for(const current of [true,false]) for(const missing of ["queue","turns","both",
 
 for(const permission of ["desktop","begin","unchanged"]) test("ARCH-10r. Полномочия при последнем чтении ходов "+permission,async t=>{
   let allow=true,reads=0;
-  const {core,state,desktop,root}=await currentDesktop(t,()=>({permissions:{[permission]:allow}}));
+  const {core,state,desktop,root}=await currentDesktop(t,({action})=>({status:action!==permission||allow?"READY":"BLOCKED"}));
   const {digest,operationId}=await core.tools(desktopRequest);
   assert.ok(digest);
   const bytes=()=>readFileSync(join(root,"openspec/changes/add-catalog/tasks.md"));
@@ -809,7 +801,7 @@ for(const permission of ["desktop","begin","unchanged"]) test("ARCH-10r. Пол�
   allow=true;
   assert.deepEqual((await core.tools({tool:"desktop",mode:"pending"})).pending,[]);
   if(permission==="unchanged") assert.equal(result.status,"READY");
-  else assert.equal(result.reasons[0].code,"PERMISSION_DENIED");
+  else assert.equal(result.reasons[0].code,"ACCESS_UNAVAILABLE");
 });
 
 for(const mode of ["missing","collision","pending"]) test("C16. Восстановление propose · "+mode,async t=>{
@@ -846,7 +838,7 @@ test("R11 R12 R20 R33. Выбор, рабочий сеанс и потеря п�
   const options=client("first");
   const registry=state.registry;
   let lost=false,down=false,transitions=0,renew=true;
-  options.observe=()=>({permissions:{renew}});
+  options.observe=({action})=>({status:action!=="renew"||renew?"READY":"BLOCKED"});
   options.state={...state,registry(identity){
     const original=registry(identity);
     return {...original,transition:async input=>{
@@ -905,15 +897,15 @@ test("R11 R12 R20 R33. Выбор, рабочий сеанс и потеря п�
 
 });
 
-for(const code of ["PERMISSION_DENIED","THREAD_NOT_IDLE","STALE_PREVIEW"]) test("Перед отправкой повторно проверяются права, чат и срок · "+code,async t=>{
+for(const code of ["ACCESS_UNAVAILABLE","THREAD_NOT_IDLE","STALE_PREVIEW"]) test("Перед отправкой повторно проверяются права, чат и срок · "+code,async t=>{
   let granted=true,count=0;
-  const observe=()=>({permissions:{read:true,begin:granted,implement:granted}});
+  const observe=({action})=>({status:action!=="begin"||granted?"READY":"BLOCKED"});
   const {core,state,desktop}=await desktopProject(t,observe);
   const {operationId,digest,expiresAt}=await core.tools(desktopRequest);
   assert.ok(digest);
   desktop.confirmIntent=async()=>{
     if(++count===3) {
-      if(code==="PERMISSION_DENIED") granted=false;
+      if(code==="ACCESS_UNAVAILABLE") granted=false;
       if(code==="THREAD_NOT_IDLE") state.type="active";
       if(code==="STALE_PREVIEW") t.mock.method(Date,"now",()=>Date.parse(expiresAt)+1);
     }
@@ -1237,12 +1229,12 @@ test("R23 R33. Таймер ждёт треть срока, без активн�
 
 test("C16. До записи проверяется право Desktop на конкретную редакцию",async t=>{
   let allow=true;
-  const {core,state}=await desktopProject(t,({action,stamp})=>({permissions:{desktop:allow||action!=="desktop"||!stamp}}));
+  const {core,state}=await desktopProject(t,({action,stamp})=>({status:allow||action!=="desktop"||!stamp?"READY":"BLOCKED"}));
   const {digest,operationId}=ready(await core.tools(desktopRequest));
   allow=false;
   const result=await core.tools({...desktopRequest,mode:"apply",digest,operationId});
   assert.equal(state.enqueueCalls,0);
-  assert.equal(result.reasons[0].code,"PERMISSION_DENIED");
+  assert.equal(result.reasons[0].code,"ACCESS_UNAVAILABLE");
 });
 
 test("C16. Для отправки нужен воспроизводимый сеанс",async t=>{

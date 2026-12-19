@@ -38,7 +38,7 @@ test("B08. Групповой опрос привязан к ключу, пре�
     ["нет права чтения",({key})=>({[key]:{facts:{permissions:{read:false}}}}),"BLOCKED"],
     ["отказ и неизвестность",({key})=>({[key]:{status:"BLOCKED",facts:{permissions:null}}}),"BLOCKED"],
     ...[false,null,[],"allow"].map(permissions=>["права "+JSON.stringify(permissions),
-      ({key})=>({[key]:{facts:{permissions}}}),"UNKNOWN"])
+      ({key})=>({[key]:{facts:{permissions}}}),"BLOCKED"])
   ]) await t.test(name,async()=>{
     let observed;
     const client=open({observeMany:async({revision,requests,actor})=>{
@@ -48,7 +48,7 @@ test("B08. Групповой опрос привязан к ключу, пре�
     for(const reply of [await client.preview(begin),await client.read({action:"evaluate",request:begin}),await client.apply(command)]) {
       refusal(reply,status);
       if(name==="отказ и неизвестность")
-        assert.deepEqual(reply.reasons.map(r=>r.status),["BLOCKED","UNKNOWN"]);
+        assert.equal(reply.reasons[0].code,"CORE_ACCESS_MIGRATION_REQUIRED");
     }
     assert.deepEqual(observed.actor,options.actor);
     assert.equal(observed.requests[0].action,"begin");
@@ -100,11 +100,11 @@ test("C15. Отзыв доступа к проекту во время опис�
     let revoked=false;
     const client=open({observe:request=>{
       if(request.id===id) revoked=true;
-      return {permissions:{read:request.id!==undefined||!revoked}};
+      return {status:request.id!==undefined||!revoked?"READY":"BLOCKED"};
     }});
     const result=await client.read({action});
     assert.ok(revoked);
-    refusal(result,"BLOCKED","PERMISSION_DENIED");
+    refusal(result,"BLOCKED","ACCESS_UNAVAILABLE");
     assert.doesNotMatch(JSON.stringify(result),/secret|previous|add-catalog/);
   });
 });
@@ -114,16 +114,16 @@ test("C15. Отказ чтения записи скрывает все прое
   const command=await confirm(api,begin);
   ready(await api.apply(command));
   put("docs/plans/"+id+".md","Старый план");
-  const denied=open({actor:{...options.actor,session:"other"},observe:r=>({permissions:{read:r.id!==id}})});
+  const denied=open({actor:{...options.actor,session:"other"},observe:r=>({status:r.id!==id?"READY":"BLOCKED"})});
   for(const action of ["list","doctor","explore"]) {
     const reply=ready(await denied.read({action}));
     assert.doesNotMatch(JSON.stringify(reply),/add-catalog|Реализовать API/);
   }
   for(const action of ["status","checks","next","context","compare","continue","history","receipt","registry","delivery"])
-    await t.test(action,async()=>refusal(await denied.read({action,id}),"BLOCKED","PERMISSION_DENIED"));
-  refusal(await denied.apply(command),"BLOCKED","PERMISSION_DENIED");
+    await t.test(action,async()=>refusal(await denied.read({action,id}),"BLOCKED","ACCESS_UNAVAILABLE"));
+  refusal(await denied.apply(command),"BLOCKED","ACCESS_UNAVAILABLE");
   const {operationId,digest,expected}=command;
-  refusal(await denied.recover({operationId,digest,expected}),"BLOCKED","PERMISSION_DENIED");
+  refusal(await denied.recover({operationId,digest,expected}),"BLOCKED","ACCESS_UNAVAILABLE");
   assert.equal(ready(await api.read({action:"history",id})).events.filter(e=>e.type==="begin").length,1);
 });
 
@@ -191,7 +191,7 @@ test("Без Git. Поиск, активация, проверка, закрыт
   renameSync(join(root,".git"),join(temporaryProject(t).root,"preserved-git"));
   put("openspec/specs/store/spec.md","# Обзор\n\n## Каталог\nОписание каталога\n");
   const result="a".repeat(64);
-  const api=open({area:"store",outcomeFacts:{result},publication:{authorize:()=>true,assess:()=>({result})}});
+  const api=open({area:"store",outcomeFacts:{result},publication:{assess:()=>({result})}});
   const found=ready(await api.read({action:"explore",query:"Описание"}));
   assert.equal(found.items.length,1);
   assert.match(found.items[0].text,/Описание каталога/);
@@ -211,8 +211,8 @@ test("Без Git. Поиск, активация, проверка, закрыт
 test("N29 N30 N32. Изменение критерия видно после пересмотра. Одобрения старой редакции не разрешают новую",async t=>{
   const {request,id,open,unit,path,put,root}=await catalog(t);
   const review={type:"architecture",source:"user",quorum:2,independent:true,actions:["activate"]};
-  request.graph.settings={review:{rules:[review]}};
-  const facts={authors:["alice"],authorsComplete:true,reviews:[],reviewsComplete:true};
+  refusal(await open().preview({...request,graph:{...request.graph,settings:{review:{rules:[review]}}}}),"BLOCKED","CORE_POLICY_MIGRATION_REQUIRED");
+  const facts={authors:["alice"],authorsComplete:true};
   const api=open({revisionFacts:facts});
   const draft=await call(api,request);
   const activate={id,action:"activate",expected:draft.stamp};
@@ -222,14 +222,15 @@ test("N29 N30 N32. Изменение критерия видно после п�
     authorized:true,source:"user",independent:true,decision:"approved",at:"2025-01-01T10:00:00Z"});
   facts.reviews=[approve("bob"),approve("alice")];
   assert.equal((await api.apply(command)).status,"BLOCKED");
-  facts.reviews=[approve("bob"),approve("carol")];
+  delete facts.reviews;
   const {stamp:expected}=ready(await api.apply(command));
   const proposal={id,action:"revise",expected,graph:{units:[{...request.graph.units[0],criterion:"Returns 200"}]}};
   const next=ready(await api.preview(proposal));
   assert.notEqual(next.scope.target,view.scope.target);
   const revision={...proposal,digest:next.digest,operationId:next.operationId};
-  assert.equal((await api.apply(revision)).status,"BLOCKED");
   facts.reviews=["bob","carol"].map(id=>approve(id,next.scope.target));
+  refusal(await api.apply(revision),"BLOCKED","CORE_POLICY_MIGRATION_REQUIRED");
+  delete facts.reviews;
   const file=path+"design.md",text=readFileSync(join(root,file),"utf8");
   put(file,text+"\nNew proposal");
   const changed=snapshot(join(root,path));
@@ -243,7 +244,7 @@ test("N29 N30 N32. Изменение критерия видно после п�
   assert.equal(comparison.plan.units[0].criterion,"Returns 200");
   assert.equal(comparison.scope.target,next.scope.target);
   assert.equal((await api.preview({action:"begin",id,unit,expected})).status,"BLOCKED");
-  facts.reviews[0].revoked=true;
+  facts.reviews=[{...approve("bob"),revoked:true}];
   assert.equal((await api.preview({action:"begin",id,unit,expected:updated.stamp})).status,"BLOCKED");
 });
 
@@ -331,6 +332,12 @@ test("C17 N25. Каждая привязка расширения проверя
     assert.throws(()=>pkg.createExtensions({modules:[{...mod,apiVersion:2}]}));
     const extensions=pkg.createExtensions({modules:[mod],bindings:[{id:"trusted",action:"attach",capability}]});
     const client=open({extensions});
+    if(["coordination","acceptance","review"].includes(kind)){
+      refusal(await client.preview(request),"BLOCKED",kind==="coordination"?"CORE_ACCESS_MIGRATION_REQUIRED":"CORE_POLICY_MIGRATION_REQUIRED");
+      assert.equal(calls,0);
+      assert.deepEqual(snapshot(root),before);
+      return;
+    }
     refusal(await client.preview(request),"BLOCKED","EXTENSION_DECISION");
     assert.equal(calls,1);
     const preview=extensions.disable("trusted");
@@ -348,9 +355,9 @@ test("C17. Обязательное расширение, зависимость
   let enabled=true;
   const registry=version=>pkg.createExtensions({modules:[
     {kind:"report",id:"dependency",version,apiVersion:1,capabilities:["summarize"],invoke:()=>({status:"READY"})},
-    {kind:"review",id:"guard",version:"1",apiVersion:1,dependencies:["dependency"],capabilities:["assess"],
+    {kind:"analyzer",id:"guard",version:"1",apiVersion:1,dependencies:["dependency"],capabilities:["analyze"],
       invoke:()=>({status:enabled?"READY":"BLOCKED"})}
-  ],bindings:[{id:"guard",action:"attach",capability:"assess"}]});
+  ],bindings:[{id:"guard",action:"attach",capability:"analyze"}]});
   const extensions=registry("1");
   const api=open({extensions,projectBinding});
   const command=await confirm(api,request);
@@ -409,46 +416,13 @@ test("Обязательный обработчик с внешним эффек
   assert.equal(calls,0);
 });
 
-test("B04. Три формы предмета плана передают один ID в identify, observe, bindings и authorize",async t=>{
-  const {request,id,unit,open,options,pkg}=await catalog(t);
-  const scope={kind:"plan",id};
-  let deny;
-  const seen=[];
-  const denied=(method,input)=>{
-    if(input.action!=="accept") return false;
-    seen.push([method,input.subject]);
-    return deny===method && input.subject?.kind==="plan" && input.subject.id===id;
-  };
-  const extensions=pkg.createExtensions({modules:[{kind:"acceptance",id:"decision",version:"1",apiVersion:1,
-    capabilities:["assess"],invoke:(_,r)=>({status:denied("binding",r)?"BLOCKED":"READY"})}],
-    bindings:[{id:"decision",action:"accept",capability:"assess"}]});
-  const api=open({extensions,outcomeFacts:{result:"a".repeat(64)},
-    identify:r=>({...options.actor,revoked:denied("identify",r)}),
-    observe:r=>({permissions:{accept:!denied("observe",r)}}),
-    authorize:r=>!denied("authorize",r)});
-  const draft=await call(api,request);
-  const active=await call(api,{id,action:"activate",expected:draft.stamp});
-  const {stamp:expected}=await call(api,{id,unit,action:"finish",expected:active.stamp});
-  const input={id,action:"accept",expected};
-  const command=await confirm(api,input);
-  for(const method of ["identify","observe","binding","authorize"]) await t.test(method,async()=>{
-    deny=method;
-    for(const patch of [{},{subject:{kind:"plan",id:"plan"}},{subject:scope}]) {
-      seen.length=0;
-      const preview=await api.preview({...input,...patch});
-      assert.equal(preview.status,"BLOCKED");
-      assert.equal(seen.at(-1)[0],method);
-      for(const [,actual] of seen) assert.deepEqual(actual,scope);
-      const apply=await api.apply({...command,...patch});
-      assert.equal(apply.status,"BLOCKED");
-      assert.deepEqual(apply.reasons,preview.reasons);
-      assert.deepEqual(ready(await api.read({id,action:"history"})).stamp,expected);
-    }
-  });
-  deny="authorize";
-  const stage={kind:"stage",id:unit};
-  assert.deepEqual(ready(await api.preview({...input,subject:stage})).decision.subject,stage);
-  assert.equal((await api.preview({...input,subject:{kind:"plan",id:"wrong"}})).status,"BLOCKED");
+test("B04. Прежняя приёмка блокируется до вызова источников",async t=>{
+  const {open,id}=await catalog(t);
+  let calls=0;
+  const api=open({identify:()=>{calls++},observe:()=>{calls++}});
+  for(const subject of [undefined,"plan",{kind:"plan",id}])
+    refusal(await api.preview({action:"accept",id,subject}),"BLOCKED","CORE_POLICY_MIGRATION_REQUIRED");
+  assert.equal(calls,0);
 });
 
 test("C17. Отключение привязки или её зависимости в последнем опросе перед записью finish",async t=>{
@@ -541,7 +515,7 @@ for(const operation of ["begin","claim"]) test("R11 N25. Автоматичес�
   const {stamp:expected}=await call(api,{id,action:"activate",expected:draft.stamp});
   const prior=ready(await api.read({action:"history",id}));
   for(const [name,denial,want,code] of [
-    ["права",{permissions:{[operation]:false}},"BLOCKED","PERMISSION_DENIED"],
+    ["отказ",{status:"BLOCKED"},"BLOCKED","ACCESS_UNAVAILABLE"],
     ["блокировка",{workFacts:{blocked:["A"]}},"BLOCKED","UNIT_BLOCKED"],
     ["неопределённость",{status:"UNKNOWN"},"UNKNOWN","ACCESS_UNAVAILABLE"]
   ]) await t.test(name,async()=>{

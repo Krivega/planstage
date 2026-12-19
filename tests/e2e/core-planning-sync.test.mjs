@@ -49,7 +49,7 @@ test("P20 P23 P33. Во внешнем store только complete меняет 
   const runners={C:{version:"v1",targets:[web],run:()=>{runs++;return report(cases);}}};
   const open=(observations=[],patch={})=>createPlanStageCore({...o,runners,
     finishFacts:{criteria:{T:true,S:true},observations},outcomeFacts:{result},evidence:observations,
-    publication:{authorize:()=>true,assess:()=>({result})},...patch});
+    publication:{assess:()=>({result})},...patch});
   const api=open();
   const active=await call(api,request);
   verifyFiles();
@@ -72,21 +72,13 @@ test("P20 P23 P33. Во внешнем store только complete меняет 
     const check=await verify(rows);
     assert.equal(check.status,status,JSON.stringify(check));
     assert.equal(check.observations.length,1);
-    assert.notEqual((await open(check.observations).preview({...step,action:"accept"})).status,"READY");
+    assert.notEqual((await open(check.observations).preview({...step,action:"complete"})).status,"READY");
   });
   const {observations}=ready(await verify([modified,removed]));
   const confirmed=open(observations);
   const finished=await call(confirmed,{...step,action:"finish",unit:"T"});
   verifyFiles();
-  const accept={id,expected:finished.stamp,action:"accept"};
-  for(const subject of [{kind:"requirement",id:"D1"},{kind:"requirement",id:"D2"},{kind:"task",id:"T"}]) {
-    const preview=ready(await confirmed.preview({...accept,subject}));
-    assert.deepEqual(preview.decision.basis.subject,subject);
-    assert.equal(preview.decision.basis.checks.length,subject.kind==="task"?0:2,subject.id);
-  }
-  const accepted=await call(confirmed,accept);
-  verifyFiles();
-  const complete={action:"complete",id,expected:accepted.stamp};
+  const complete={action:"complete",id,expected:finished.stamp};
   const {digest,operationId,bundle}=ready(await confirmed.preview(complete));
   const command={...complete,digest,operationId};
   assert.deepEqual(bundle.specs,[{area:"api",status:"validated"},{area:"old",status:"removed"}]);
@@ -101,7 +93,7 @@ test("P20 P23 P33. Во внешнем store только complete меняет 
     ["неизвестен статус",open(observations,{authorize:()=>undefined})],
     ["нет проверки",api],["изменён отчёт",open(corrupt)],
     ["другая редакция результата",open(observations,{outcomeFacts:{result:"e".repeat(64)},
-      publication:{authorize:()=>true,assess:()=>({result:"e".repeat(64)})}})]
+      publication:{assess:()=>({result:"e".repeat(64)})}})]
   ]) await t.test(name,async()=>{
     const response=await client.apply(command);
     assert.notEqual(response.status,"READY");
@@ -141,8 +133,10 @@ test("P32 P35 R29. Потеря ответа публикации. Другой 
   const base="a".repeat(40),merge="b".repeat(40),head="c".repeat(40),id=stamp.id;
   let calls=0,published,patch;
   const publication={
-    authorize:()=>true,assess:()=>({result}),
-    publish(origin,{before,after},route) {
+    assess:()=>({result}),
+    observe(origin,{before,after}) {
+      if(published) return {status:"READY",value:{...published,...patch}};
+      const route={target:"main",base};
       calls++;
       const paths=[...new Set([...before,...after].map(e=>e.path))].sort();
       const effects=paths.map(path=>({path,before:before.find(e=>e.path===path)?.sha256??null,
@@ -151,7 +145,6 @@ test("P32 P35 R29. Потеря ответа публикации. Другой 
         integrated:true,reviewed:true,complete:true,diffVerified:true,activeAbsent:true};
       throw Error("Ответ утрачен");
     },
-    observe:()=>({status:"READY",value:{...published,...patch}})
   };
   const open=(o,revision,extra={})=>createPlanStageCore({...o,projectBinding:{...o.projectBinding,branch:"main"},
     outcomeFacts:{result,targetHeads:{main:revision}},publication,...extra});
@@ -182,7 +175,6 @@ test("P32 P35 R29. Потеря ответа публикации. Другой 
     ["нет удаления",{effects:published.effects.filter(e=>e.after!==null)},"UNKNOWN"],
     ["сохранена активная копия",{activeAbsent:false},"UNKNOWN"],
     ["нет подтверждения",{complete:false},"UNKNOWN"],["другая разница",{diffVerified:false},"BLOCKED"],
-    ["ревью отклонено",{reviewed:false},"BLOCKED"],["неизвестно ревью",{reviewed:undefined},"UNKNOWN"]
   ]) await t.test(name,async()=>{
     patch=fields;
     const recovery=await other.recover(key);
@@ -244,8 +236,8 @@ test("P42. TypeScript-потребитель передаёт ключ публ�
 });
 
 for(const [manual,requireFresh] of [[false,false],[true,false],[true,true]]) test("P42. После публикации "+(requireFresh?
-  "fresh требует нового запуска и ручной приёмки":manual?
-  "новая сборка требует новой приёмки":"изменившиеся входы требуют повторной проверки"),async()=>{
+  "fresh требует нового запуска":manual?
+  "новая сборка требует проверки результата":"изменившиеся входы требуют повторной проверки"),async()=>{
   const {createPlanStageCore}=await import(pathToFileURL(join(bin,"../../dist/index.js")));
   const cwd=mkdtempSync(join(temp,"p42-"));
   const {request,options}=copy(cwd,"openspec").prepare("ADDED");
@@ -254,7 +246,7 @@ for(const [manual,requireFresh] of [[false,false],[true,false],[true,true]]) tes
   request.graph=structuredClone(request.graph);
   delete request.graph.units[0].paths;
   if(requireFresh) request.graph.checks[0].fresh=true;
-  request.graph.settings={checks:{exactBuild:true},acceptance:{mode:manual?"manual":"none"}};
+  request.graph.settings={checks:{exactBuild:true}};
   const spec=join(cwd,"openspec/specs/session/spec.md");
   const builds=[];
   let fail=false;
@@ -276,10 +268,7 @@ for(const [manual,requireFresh] of [[false,false],[true,false],[true,true]]) tes
   const active=await call(api,{id,action:"activate",expected:draft.stamp});
   let {observations}=await call(api,{id,action:"verify",expected:active.stamp});
   const {stamp:expected}=await call(open(observations),{id,action:"finish",unit:"S",expected:active.stamp});
-  const accept={id,action:"accept",expected},verify={id,action:"verify",expected};
-  const vote=target=>({kind:"acceptance",type:"acceptance",subject:{kind:"plan",id},target,
-    decision:"approved",principal:"bob",source:"user",id:"bob",authorized:true,revoked:false,
-    complete:true,observedAt:new Date().toISOString()});
+  const accept={id,action:"complete",expected},verify={id,action:"verify",expected};
   const dir=join(cwd,"openspec/changes",id);
   if(!manual) {
     const archives=join(cwd,"openspec/changes/archive"),direct=join(archives,id);
@@ -294,7 +283,7 @@ for(const [manual,requireFresh] of [[false,false],[true,false],[true,true]]) tes
     assert.ok(prior.reasons.some(r=>r.code==="FRESH_REQUIRED"));
     observations=(await call(api,verify)).observations;
   }
-  const votes=manual?[vote((await open(observations).preview(accept)).target)]:[];
+  const votes=[];
   const confirmed=open(observations,votes);
   const complete={action:"complete",id,expected};
   const {operationId,digest,bundle}=ready(await confirmed.preview(complete));
@@ -332,35 +321,15 @@ for(const [manual,requireFresh] of [[false,false],[true,false],[true,true]]) tes
     const other=open([],[],{actor:{...options.actor,session:"other"}});
     const rejected=ready(await other.preview(verify));
     const failedKey={expected,operationId:rejected.operationId,digest:rejected.digest};
-    const {policyProof}=await import(pathToFileURL(join(bin,"../../dist/index.js")));
-    const {createStateClient}=await installedModule("kernel/revisions");
-    const state=createStateClient({root:options.root,project:expected.project,store:expected.store,
-      policyHash:policyProof(options,{version:4,project:expected.project})});
-    const votes=[vote((await open(fresh).preview(accept)).target)];
-    const approval=ready(await open(fresh,votes).preview(accept));
-    // Между чтением истории и версией реестра другой сеанс уже
-    // зарегистрировал отрицательный итог проверки той же публикации.
-    let failure;
-    const racing=open(fresh,votes,{state:{...state,inspect:async stamp=>{
-      const current=await state.inspect(stamp);
-      if(!failure) {
-        fail=true;
-        failure=await other.apply({...verify,...failedKey});
-        fail=false;
-      }
-      return current;
-    }}});
-    const staleApproval=await racing.apply({...accept,operationId:approval.operationId,digest:approval.digest});
+    fail=true;
+    const failure=await other.apply({...verify,...failedKey});
+    fail=false;
     assert.equal(failure.status,"BLOCKED");
-    assert.equal(staleApproval.status,"BLOCKED");
-    assert.equal(staleApproval.reasons[0].code,"STALE_PROJECT");
     assert.ok(!ready(await api.read({id,action:"history"})).events.some(e=>e.type==="accept"));
     const runs=builds.length;
     assert.deepEqual(await other.apply({...verify,...failedKey}),failure);
     assert.equal((await api.recover(failedKey)).status,"BLOCKED");
     assert.equal(builds.length,runs);
-    const old=await open(fresh).preview(accept);
-    assert.ok(old.reasons.some(r=>r.code==="FRESH_REQUIRED"));
     const stale=await open(fresh).recover(key);
     assert.ok(stale.reasons.some(r=>r.code==="FRESH_REQUIRED"));
     const latest=await call(open(failure.observations),verify);
@@ -371,43 +340,19 @@ for(const [manual,requireFresh] of [[false,false],[true,false],[true,true]]) tes
   const corrupt=structuredClone(fresh);
   corrupt[0].report.cases[0].observed="edited";
   assert.notEqual((await open(corrupt,votes).recover(key)).status,"READY");
-  let next=open(fresh),replay;
+  const next=open(fresh);
   if(manual) {
-    const refused=await open(fresh,votes).preview(accept);
-    assert.ok(refused.reasons.some(r=>r.code==="QUORUM_MISSING"),JSON.stringify(refused.reasons));
-    assert.notEqual(refused.target,votes[0].target);
-    next=open(fresh,[vote(refused.target)]);
-    const preview=ready(await next.preview(accept));
-    const keyAccept={expected,operationId:preview.operationId,digest:preview.digest};
-    const denied=open(fresh,[vote(refused.target)],{authorize:()=>false});
-    assert.equal((await denied.apply({...accept,...keyAccept})).status,"BLOCKED");
-    const accepted=ready(await next.apply({...accept,...keyAccept}));
-    replay=async()=>{
-      const repeat={...accept,...keyAccept};
-      assert.deepEqual(ready(await next.apply(repeat)),accepted);
-      assert.deepEqual(ready(await api.apply(repeat)),accepted);
-      assert.equal((await api.apply({...repeat,subject:{kind:"stage",id:"S"}})).reasons[0].code,"OPERATION_CONFLICT");
-      assert.equal((await api.apply({...repeat,digest:"e".repeat(64)})).reasons[0].code,"OPERATION_CONFLICT");
-      assert.equal((await open([],[],{actor:{...options.actor,id:"bob"}}).apply(repeat)).reasons[0].code,"OPERATION_CONFLICT");
-      assert.equal((await open([],[],{observe:()=>({permissions:{read:false}})}).apply(repeat)).status,"BLOCKED");
-    };
-    await replay();
-    assert.deepEqual(ready(await api.recover(keyAccept)).stamp,expected);
-    assert.deepEqual(accepted.stamp,expected);
-    assert.equal(accepted.decision.basis.target,refused.target);
-    assert.equal((await next.recover(key)).reasons[0].code,"PUBLICATION_RESULT");
-    reassessment={verified:true,target:refused.target,sha256:result};
-    assert.equal((await open(fresh,votes).recover(key)).status,"BLOCKED");
+    const refused=await next.recover(key);
+    assert.equal(refused.reasons[0].code,"PUBLICATION_RESULT");
+    reassessment={verified:true,target:refused.reasons[0].message,sha256:result};
   }
   const {receipt}=ready(await next.recover(status.pending[0]));
-  if(replay) await replay();
   assert.match(receipt.sha256,/^[a-f0-9]{64}$/);
   assert.deepEqual(ready(await api.recover(key)).receipt,receipt);
   assert.deepEqual(ready(await api.apply(command)).receipt,receipt);
   const history=ready(await api.read({id,action:"history"}));
   assert.deepEqual(history.pending,[]);
-  assert.equal(history.events.filter(e=>e.type==="accept").length,Number(manual));
-  if(manual) assert.equal(history.events.at(-2).publication.operationId,operationId);
+  assert.equal(history.events.filter(e=>e.type==="accept").length,0);
   assert.equal(history.events.filter(e=>e.type==="complete").length,1);
   assert.deepEqual(files(),identities);
   assert.deepEqual(snapshot(join(cwd,"openspec")),published);
@@ -441,13 +386,12 @@ for(const together of [true,false]) test(together?
     const facts={result,targetHeads:{main:head}};
     const client=(observations=[],extra=[])=>open({runners:{C:{version:"1",targets:[web],run:()=>report([modified])}},
       outcomeFacts:facts,finishFacts:{criteria:{A:true},observations},evidence:[...observations,...extra],
-      publication:{authorize:()=>true,assess:()=>facts}});
+      publication:{assess:()=>facts}});
     const core=client();
     const draft=await call(core,input);
     const active=await call(core,{id,action:"activate",expected:draft.stamp});
     const {observations}=await call(core,{id,action:"verify",expected:active.stamp});
     const done=await call(client(observations),{id,action:"finish",unit:"A",expected:active.stamp});
-    const first={id,action:"accept",subject:{kind:"stage",id:"A"},expected:done.stamp};
     const evidence=[];
     if(graph.settings) {
       const current=client(observations);
@@ -462,10 +406,7 @@ for(const together of [true,false]) test(together?
       assert.deepEqual(pending.reasons.map(row=>row.target),["B"]);
     }
     const confirmed=client(observations,evidence);
-    const accepted=await call(confirmed,first);
-    assert.deepEqual(accepted.decision.basis.subject,first.subject);
-    if(together) assert.deepEqual(accepted.decision.basis.deliveries.map(r=>r.id),["mr-71"]);
-    return {confirmed,complete:{id,action:"complete",expected:accepted.stamp}};
+    return {confirmed,complete:{id,action:"complete",expected:done.stamp}};
   }
   put(api,before);
   put(ui,before);

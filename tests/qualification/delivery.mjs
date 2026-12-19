@@ -18,7 +18,9 @@ const services = ['github', 'gitlab']
 function conditions({ source, policy }, scenario, strategy) {
   const { server, target, jobs, groups, parts, epic } = policy
   const delivery = strategy === 'manual' ? { strategy, provider: 'manual', target, server } :
-    { strategy, provider: source, server, target, jobs, exactHead: true }
+    { strategy, provider: source, server, target }
+  if (['source-ci','cancelled','retry','partial-jobs'].includes(scenario))
+    Object.assign(delivery,{jobs,exactHead:true})
   if (strategy === 'group') delivery.groups = groups
   if (strategy === 'incremental') delivery.parts = parts
   if (scenario === 'epic') Object.assign(delivery, { epic, stageTarget: epic, epicMerge: 'mr' })
@@ -126,6 +128,14 @@ export async function runDeliveryTrial(trial = {}) {
     }
     try {
       const rules = conditions(trial, scenario, strategy)
+      // Не засчитываем отказ от старой политики как успешную проверку CI или голосов.
+      if (rules.review || rules.delivery.jobs) {
+        const decision=api.corePlanning.resolveSettings({version:4,project},undefined,{settings:rules,units:[]})
+        if(decision.status!=='BLOCKED' || decision.reasons[0]?.code!=='CORE_POLICY_MIGRATION_REQUIRED')
+          throw Error('POLICY')
+        unavailable('CORE_POLICY_MIGRATION_REQUIRED')
+        continue
+      }
       const snapshot = structuredClone(await client.read({ project, scenario, actorRole, policy: structuredClone(rules) }))
       if (!snapshot?.identity || typeof snapshot.identity.authorized !== 'boolean' || snapshot.identity.server !== policy.server ||
           snapshot.identity.project !== project || snapshot.identity.source !== source ||

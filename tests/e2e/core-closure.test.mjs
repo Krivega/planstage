@@ -14,7 +14,7 @@ const A="a".repeat(40),B="b".repeat(40),C="c".repeat(40);
 const result=digest("result");
 const ok=value=>({status:"READY",value});
 const status=(reply,want)=>assert.equal(reply.status,want,JSON.stringify(reply.reasons));
-const direct={strategy:"stage",target:"main",provider:"git",exactHead:true,jobs:["test"]};
+const direct={strategy:"stage",target:"main",provider:"git"};
 const finish=async(o,expected,unit)=>ready(await applyFinish(o,ready(await prepareFinish(o,{expected,unit})))).stamp;
 const effects=({before,after})=>[...new Set([...before,...after].map(e=>e.path))].sort().map(path=>({
   path,before:before.find(e=>e.path===path)?.sha256??null,after:after.find(e=>e.path===path)?.sha256??null
@@ -34,7 +34,6 @@ async function example(t,{plain=false,delivery,extra=false,exclusivity}={}) {
   }
   const control={calls:0,head:A,publication:null,access:true};
   const publication={
-    authorize:()=>control.access,
     assess(_request,bundle,published,files) {
       if(!published) {
         for(const {path,sha256:hash} of bundle.after) assert.equal(sha256(files[path]),hash);
@@ -42,17 +41,16 @@ async function example(t,{plain=false,delivery,extra=false,exclusivity}={}) {
       }
       return {result,build:published?control.build:"first"};
     },
-    async publish(request,bundle,route,files){
-      control.calls++;
-      assert.equal(route.base,A);
-      assert.equal(route.target,delivery?.epicMerge==="none"?"feature":"main");
-      for(const {path,sha256:hash} of bundle.after) assert.equal(sha256(files[path]),hash);
-      control.publication={origin:request,target:route.target,base:A,merge:B,reference:"mr-71",
-        integrated:true,reviewed:true,complete:true,diffVerified:true,activeAbsent:true,effects:effects(bundle)};
-      if(control.lose) {control.head=B;throw Error("lost");}
-      return ok({reference:"mr-71"});
-    },
-    observe:async()=>ok({...control.publication,head:control.head,...control.patch})
+    async observe(request,bundle){
+      if(!control.publication) {
+        control.calls++;
+        control.publication={origin:request,target:delivery?.epicMerge==="none"?"feature":"main",
+          base:A,merge:B,reference:"mr-71",integrated:true,complete:true,diffVerified:true,
+          activeAbsent:true,effects:effects(bundle)};
+        if(control.lose) {control.head=B;throw Error("lost");}
+      }
+      return ok({...control.publication,head:control.head,...control.patch});
+    }
   };
   control.build="first";
   const config=o=>{
@@ -137,7 +135,7 @@ for(const exclusivity of [undefined,"task"]) test(exclusivity?
   assert.equal(control.calls,1);
 });
 
-test("N14 P33 P35 ожидание MR, частичная публикация, CI, происхождение и продвижение после B",async t=>{
+test("N14 P33 P35 ожидание MR, частичная публикация, происхождение и продвижение после B",async t=>{
   const {o,expected,control,state}=await example(t,{delivery:direct});
   const {request,bundle}=ready(await previewClosure(o,expected));
   const run=()=>advanceClosure(request,bundle,o);
@@ -152,7 +150,6 @@ test("N14 P33 P35 ожидание MR, частичная публикация, 
   const [link]=o.evidence;
   link.output=B;
   o.outcomeFacts.targetHeads.main=B;
-  status(await run(),"BLOCKED");
   link.jobs[0].revision=B;
   link.id=link.input=B;
   status(await run(),"BLOCKED");
@@ -175,7 +172,7 @@ test("N18 пропущены две необязательные задачи с
   const current=await finish(o,stamp,"C");
   o.archiveFacts={required:false,obligations:[],skips:{A:"optional",B:"optional"}};
   o.outcomeFacts={result};
-  o.publication={authorize:()=>true,assess:()=>({result})};
+  o.publication={assess:()=>({result})};
   const {request,bundle}=ready(await previewClosure(o,current));
   assert.deepEqual(bundle.skips,o.archiveFacts.skips);
   status(await advanceClosure(request,bundle,o),"READY");
@@ -233,10 +230,10 @@ test("P35 P42 локальная публикация, отдельное пра
   const {o,root,changeDir,control,expected,state}=await example(t,{plain:true});
   const {request,bundle}=ready(await previewClosure(o,expected));
   const run=()=>advanceClosure(request,bundle,o);
-  control.access=false;
+  o.publication.authorize=()=>false;
   status(await run(),"BLOCKED");
   assert.equal(ready(await state.inspect(expected)).pending.length,0);
-  control.access=true;
+  delete o.publication.authorize;
   control.build="second";
   status(await run(),"BLOCKED");
   assert.equal(existsSync(changeDir),false);
@@ -356,13 +353,14 @@ test("IV-1 N12 локальное продолжение требует преж
   assert.deepEqual(duplicate.receipt,completed.receipt);
 });
 
-test("IV-2 P38 обязательство появилось при последней авторизации публикации",async t=>{
+test("IV-2 P38 обязательство появилось при повторной оценке публикации",async t=>{
   const {o,control,expected}=await example(t,{extra:true});
   const {request,bundle}=ready(await previewClosure(o,expected));
   let attempts=0;
-  o.publication.authorize=()=>{
+  const assess=o.publication.assess;
+  o.publication.assess=(...args)=>{
     if(++attempts===2) o.archiveFacts.obligations=["U"];
-    return true;
+    return assess(...args);
   };
   const denied=await advanceClosure(request,bundle,o);
   status(denied,"BLOCKED");
@@ -426,4 +424,13 @@ test("IV-4 N12 второй ключ без исходного каталога 
   const duplicate=await advanceClosure(other,bundle,o);
   status(duplicate,"BLOCKED");
   assert.deepEqual(duplicate.receipt,closed.receipt);
+});
+
+test("01. Общая публикация требует отдельной оценки влияния",async t=>{
+  const {o,expected,control}=await example(t);
+  delete o.publication.assess;
+  const result=await previewClosure(o,expected);
+  status(result,"UNKNOWN");
+  assert.equal(result.reasons[0].code,"PUBLICATION_IMPACT");
+  assert.equal(control.calls,0);
 });

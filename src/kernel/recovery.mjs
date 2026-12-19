@@ -1,3 +1,4 @@
+import {migration} from "./migration.mjs";
 import {digest,failure,operationFingerprint} from "./hash.mjs";
 import {waitKey} from "./decision/links.mjs";
 import {pathsIntersect} from "./decision/reservation.mjs";
@@ -108,7 +109,9 @@ import {policyProof,readBoundProject} from "./project.mjs";
 // Удостоверение всегда принадлежит тому, кто выполняет сверку. События
 // исходной операции не служат удостоверением или подтверждением прав.
 export function recoveryAccess(options,expected,policyHash,unit,identity) {
-  const {root,projectBinding,actor,identitySource,identityServer,workFacts}=options;
+  const legacy=migration(options);
+  if(legacy) return legacy;
+  const {root,projectBinding,actor,identitySource,identityServer}=options;
   const who=workIdentity(actor,{stamp:expected,identitySource,server:identityServer,
     now:(options.now?.()??new Date()).toISOString()},"recover");
   if(who.status!=="READY") return who;
@@ -120,8 +123,6 @@ export function recoveryAccess(options,expected,policyHash,unit,identity) {
   if(config.status!=="READY") return config;
   if(policyHash!==policyProof(options,config.value) ||
     config.value.coordination?.registry==="shared" && !options.state.shared) return failure("POLICY_CHANGED");
-  if(unit && workFacts?.allowed && workFacts.allowed[unit]!==true)
-    return failure("ACTION_DENIED",workFacts.allowed[unit]===false?"BLOCKED":"UNKNOWN");
   return who;
 }
 
@@ -190,13 +191,13 @@ export function recoveryResult(result) {
     ...(receipt && {receipt:{id:receipt.id,sha256:receipt.sha256}})};
 }
 
-// stop устанавливает у поставщика долговременный запрет по ключу,
+// Клиент наблюдает установленный вне Core долговременный запрет по ключу,
 // включая ещё не принятые запросы. После него проверяются история и
 // фактическая цель. Отклонённый MR или пустой diff этого не доказывают.
 export async function withdrawalProof(options,request,choice,progress,identity) {
   const unknown=()=>failure("PUBLICATION_UNKNOWN","UNKNOWN");
   const {route,bundle}=choice;
-  const response=await options.publication?.stop?.(...structuredClone([request,bundle,route,progress?.reference]));
+  const response=await options.publication?.observeWithdrawal?.(...structuredClone([request,bundle,route,progress?.reference]));
   if(response?.status!=="READY") return response?.reasons?response:unknown();
   const {origin,target,base,head,reference,reason,sha256,stopped,absent,history,published}=response.value??{};
   if(!origin || typeof reason!=="string" || !reason.trim() || typeof sha256!=="string" ||

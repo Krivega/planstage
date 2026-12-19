@@ -227,7 +227,7 @@ async function prepared(t) {
   o.finishFacts.checks=ready(decision).checks;
   o.finishFacts.observations=o.evidence=observations;
   const expected=await finish(o,stamp,"T");
-  o.publication={authorize:()=>true,assess:()=>facts};
+  o.publication={assess:()=>facts};
   const {bundle,request:key}=ready(await previewClosure(o,expected));
   assert.equal(readFileSync(join(store,timer),"utf8"),title+block);
   assert.equal(readFileSync(join(store,obsolete),"utf8"),title+block);
@@ -347,7 +347,7 @@ test("P24 P26 complete переносит последнее правило вм
   o.finishFacts.checks=result.checks;
   o.finishFacts.observations=o.evidence=observations;
   const expected=await finish(o,stamp,"T");
-  o.publication={authorize:()=>true,assess:()=>facts};
+  o.publication={assess:()=>facts};
   const {bundle,request:key}=ready(await previewClosure(o,expected));
   const closed=await advanceClosure(key,bundle,o);
   assert.equal(closed.status,"READY",JSON.stringify(closed.reasons));

@@ -23,8 +23,7 @@ async function run(root) {
   const read=name=>readFileSync(join(root,name),"utf8");
   const attach={...JSON.parse(read("attach.json")),action:"attach"};
   const {id}=attach;
-  let record;
-  const api=connectDesign(root,()=>record);
+  const api=connectDesign(root);
   async function save(request,view) {
     const {operationId,digest,diff}=view;
     console.error(JSON.stringify({request,operationId,digest,diff},null,2));
@@ -32,20 +31,13 @@ async function run(root) {
     return ready(await api.apply({...request,operationId,digest}));
   }
   const draft=await save(attach,ready(await api.preview(attach)));
-  if(!draft) return {plan:null,approved:false};
+  if(!draft) return {plan:null};
   const activate={id,action:"activate",expected:draft.stamp};
   const design=read("openspec/changes/"+id+"/design.md");
-  const {scope}=ready(await api.preview(activate));
-  console.error(design,scope.target);
-  if(!await confirm("Сыграть роль независимого рецензента и согласовать решение?","согласовать"))
-    return {plan:"draft",approved:false};
-  // Только имитация внешнего решения во временном проекте.
-  record={target:scope.target,principal:"bob",id:"bob",source:"user",type:"architecture",
-    authorized:true,decision:"approved",independent:true,revoked:false,at:new Date().toISOString()};
   const view=ready(await api.preview(activate));
-  ready(view.scope.admission);
+  console.error(design,view.scope.target);
   await save(activate,view);
-  return {plan:ready(await api.read({action:"status",id})).plan.status,approved:true};
+  return {plan:ready(await api.read({action:"status",id})).plan.status};
 }
 
 const root=realpathSync(mkdtempSync(join(tmpdir(),"planstage-design-")));

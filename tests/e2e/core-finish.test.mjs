@@ -60,7 +60,7 @@ test("R02 R32 N25 прямой finish, запреты, критерий и пр�
   await verifyContract(a,stamp);
   const p=await preview(a,stamp);
   for(const actions of [["finish"],["begin"]])
-    fail(await applyFinish({...a,actor:{...a.actor,actions}},p),"BLOCKED","ACTION_DENIED");
+    fail(await applyFinish({...a,actor:{...a.actor,actions}},p),"BLOCKED","CORE_ACCESS_MIGRATION_REQUIRED");
   a.finishFacts.criteria["T-01"]=false;
   fail(await applyFinish(a,p),"BLOCKED","CRITERION_REQUIRED");
   a.finishFacts.criteria["T-01"]=true;
@@ -431,7 +431,9 @@ for(const mode of ["запрет клиента","отложенная свер�
   const {prepareBegin,applyBegin}=await installedModule("application/core-actions");
   if(mode==="запрет клиента") {
     a.workFacts={allowed:{"T-01":true,"T-02":false}};
-    fail(await prepareBegin(a,{expected,unit:"T-02"}),"BLOCKED","ACTION_DENIED");
+    fail(await prepareBegin(a,{expected,unit:"T-02"}),"BLOCKED","CORE_ACCESS_MIGRATION_REQUIRED");
+    a.workFacts={blocked:["T-02"]};
+    fail(await prepareBegin(a,{expected,unit:"T-02"}),"BLOCKED","UNIT_BLOCKED");
   } else {
     const status=mode==="отложенная сверка"?"UNKNOWN":"BLOCKED";
     a.inspectAttempt=row=>row.unit==="T-02"?{status}:

@@ -10,13 +10,14 @@ export async function waiting(t) {
   let sent=0,record;
   options.projectBinding.branch="main";
   options.outcomeFacts={result,targetHeads:{main:base}};
-  options.publication={authorize:()=>true,assess:()=>({result}),
-    publish(origin,bundle,route) {
-      sent++;
-      record={origin,reference:"mr-71",target:route.target,base,integrated:false};
+  options.publication={assess:()=>({result}),
+    observe(origin) {
+      if(!record) {
+        sent++;
+        record={origin,reference:"mr-71",target:"main",base,integrated:false};
+      }
       return {status:"READY",value:record};
-    },
-    observe:()=>({status:"READY",value:record})};
+    }};
   const api=createPlanStageCore(options);
   const {stamp:expected}=await call(api,{id,action:"finish",expected:stamp,unit:"T"});
   const input={action:"complete",id,expected};

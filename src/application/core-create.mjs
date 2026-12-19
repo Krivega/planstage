@@ -1,3 +1,4 @@
+import {savedMigration,replacementBase} from "../kernel/migration.mjs";
 import {randomUUID} from "node:crypto";
 import {writeFileSync} from "node:fs";
 import {join} from "node:path";
@@ -5,7 +6,6 @@ import {parse,stringify} from "yaml";
 import {safe,stat} from "../config/roots.mjs";
 import {proposeBindings} from "../kernel/planning/authoring.mjs";
 import {readBoundProject,readStageGraph} from "../kernel/project.mjs";
-import {acceptanceScope} from "../kernel/decision/common.mjs";
 import {resolveSettings} from "../kernel/settings.mjs";
 import {coreEvent,snapshotEntries} from "../kernel/revisions.mjs";
 import {trackVerified,withVerifiedBinding} from "./core-root.mjs";
@@ -98,19 +98,18 @@ async function buildPreview(options,input,operationId) {
     const archive=archivePath(options,binding);
     const files=changeFiles(change);
     const patch=graphPatch(input);
+    let replacedSettings;
     if(original) {
       requireChange(same(proof,original.choice.proof) &&
         files[".openspec.yaml"]?.toString("base64")===original.after[".openspec.yaml"],"OPENSPEC_CHANGED");
       requireChange(!files["stages.yaml"],"GRAPH_EXISTS");
       requireChange(!Object.hasOwn(patch,"type"),"SAVED_CHOICE");
-      if(Object.hasOwn(patch,"settings")) {
-        // У старого черновика без stages.yaml ещё нет пути через revise.
-        // Можно заменить лишь ошибочную ссылку, остальные настройки заморожены.
-        const prior=saved.settings.acceptance.scope;
-        const scope=patch.settings?.acceptance?.scope;
-        requireChange(prior && typeof prior==="object" && !acceptanceScope({...saved,id},prior) &&
-          scope && typeof scope==="object" && same(patch.settings,{acceptance:{scope}}),"SAVED_CHOICE");
-      }
+      const legacy=savedMigration(original.choice);
+      if(legacy) {
+        if(input.replaceLegacySettings!==true || !patch.settings) unwrap(legacy);
+        replacedSettings=saved.settings;
+        saved=replacementBase(saved);
+      } else requireChange(!input.replaceLegacySettings && !Object.hasOwn(patch,"settings"),"SAVED_CHOICE");
     }
     const before=create?{}:files;
     if(before["stages.yaml"]) saved=unwrap(readStageGraph(binding,{...projectBinding,id,
@@ -131,6 +130,7 @@ async function buildPreview(options,input,operationId) {
     const entries=snapshotEntries({before,after});
     const expected=original?input.expected:registration;
     const preview={input,binding,registration,expected,operationId,diff,effective,tasks,archive,intent,...entries};
+    if(replacedSettings) preview.replacedSettings=choice.replacedSettings=replacedSettings;
     const fingerprint=digest({choice,preview});
     return ok({preview:{...preview,digest:fingerprint},snapshot:{before,after,choice}});
   }));
@@ -201,6 +201,8 @@ export function applyChange(options,input) {
     const ref=row.snapshot??row.request.effect?.snapshot??row.request.snapshot;
     const snapshot=unwrap(await state.snapshot(ref));
     const {choice}=snapshot;
+    const legacy=savedMigration(choice);
+    if(legacy) unwrap(legacy);
     requireChange(same(choice.input,body) && (row.done||row.request.digest===fingerprint),"OPERATION_CONFLICT");
     const {id}=body;
     const plan=unwrap(await state.inspect(row.stamp));

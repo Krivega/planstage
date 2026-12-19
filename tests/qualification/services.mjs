@@ -88,7 +88,7 @@ async function race({adapter,scenario,fault,report}) {
     assert.equal(expect(await clients[1]('read',registry[1])).registry.version,1);
     assert.equal(await adapter.effects(),1);
     await fault('revoke',adapter);
-    const hidden=expect(await clients[0]('apply',winner),'BLOCKED','PERMISSION_DENIED');
+    const hidden=expect(await clients[0]('apply',winner),'BLOCKED','ACCESS_UNAVAILABLE');
     for(const key of ['registry','lease','operationId','stamp']) assert.equal(hidden[key],undefined);
   } finally {for(const child of workers) child.kill();}
 }

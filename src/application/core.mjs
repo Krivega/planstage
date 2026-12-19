@@ -1,3 +1,4 @@
+import {migration,obsolete,policyMigration,priorRules} from "../kernel/migration.mjs";
 import {randomUUID} from "node:crypto";
 import {userInfo} from "node:os";
 import {parse} from "yaml";
@@ -10,12 +11,11 @@ import {selectWork} from "../kernel/context.mjs";
 import {scopeIds} from "../kernel/decision/common.mjs";
 import {checkingLease} from "../kernel/decision/registry.mjs";
 import {holdsLease} from "../kernel/decision/authority.mjs";
-import {evaluateOutcome} from "../kernel/decision/acceptance.mjs";
-import {previewClosure,previewCancelledArchive,applyCancellation,previewCancellation,withdrawClosure} from "../kernel/closure.mjs";
+import {confirmedChoice,previewClosure,previewCancelledArchive,applyCancellation,previewCancellation,withdrawClosure} from "../kernel/closure.mjs";
 import {prepareChange,applyChange} from "./core-create.mjs";
 import {prepareRevision,applyRevision} from "./core-revise.mjs";
 import {prepareBegin,applyBegin,prepareFinish,applyFinish,prepareProgress,applyProgress} from "./core-actions.mjs";
-import {accessFor,authorizeOutcome,clientOutcome} from "./core-access.mjs";
+import {accessFor} from "./core-access.mjs";
 import {connectProviders,coverageExecution,coveragePlan,runCoverage} from "./core-extension-results.mjs";
 import {invalidInput,operationCatalog} from "./core-catalog.mjs";
 import {readCore,unsupported,ready,valueOf,withWork} from "./core-read.mjs";
@@ -36,6 +36,9 @@ const workActions=new Map([["begin",[prepareBegin,applyBegin]],["finish",[prepar
 // Без привязки от приложения доступен только простой локальный проект.
 // Требования к доверенной политике и внешним определениям не угадываем.
 export async function bind(options,input,method) {
+  const legacy=migration(options)??options.extensions?.migration??migration(input)??policyMigration(input.graph?.settings,"graph.settings")??
+    policyMigration(options.policy?.constraints,"policy.constraints");
+  if(legacy) return legacy;
   const {root,project,source,shared,openSpec}=options;
   const raw=read(root,configPath);
   let local;
@@ -134,6 +137,8 @@ async function lease(options,input,apply) {
   if(apply) {
     const prior=await options.state.outcome(expected,operationId,"lease");
     if(prior.status==="READY") {
+      const obsoleteRules=await priorRules(options.state,expected);
+      if(obsoleteRules) return obsoleteRules;
       const row=prior.value.lease;
       if(prior.value.digest!==input.digest||!holdsLease(row,identity)||row.action!==action||
         row.unit!==unit||!same(row.expected,expected)) return failure("OPERATION_CONFLICT");
@@ -187,6 +192,8 @@ async function workChange(options,input,apply) {
   // Совпадение ID запроса само по себе не подтверждает команду.
   const prior=await options.state.operation(requestKey(input));
   if(prior.status==="READY") {
+    const obsoleteRules=await priorRules(options.state,expected);
+    if(obsoleteRules) return obsoleteRules;
     const {phase,request,events,result,stamp}=prior.value;
     const event=events[0];
     const {digest:proof,...body}=confirmation??{};
@@ -228,52 +235,12 @@ async function withdraw(options,input,apply) {
   const request={expected,operationId,digest:originalDigest};
   const row=valueOf(await options.state.operation(request));
   if(!row.events[0].closure) return failure("OPERATION_CONFLICT");
-  const {choice}=valueOf(await options.state.snapshot(row.request.effect.snapshot));
+  const choice=await confirmedChoice(options.state,row,request);
   const view={expected,operationId,originalAction:row.events[0].type,route:choice.route,reference:row.closure?.reference};
   const hash=digest({request,view,actor:options.actor});
   if(!apply) return ready({...view,digest:hash});
   if(input.digest!==hash) return failure("STALE_PREVIEW");
   return withdrawClosure(request,options);
-}
-
-async function accept(options,input,apply) {
-  const {operationId,expected,subject}=input;
-  const fingerprint=(decision,publication)=>digest({operationId,expected,subject,decision,actor:options.actor,publication});
-  if(apply) {
-    const prior=await options.state.operation(requestKey(input));
-    if(prior.status==="READY") {
-      const {phase,events,request,stamp}=prior.value;
-      const event=events[0],decision=request.acceptance;
-      if(phase!=="done" || event.type!=="accept" || !decision ||
-        fingerprint(decision,event.publication)!==input.digest) return failure("OPERATION_CONFLICT");
-      const access=await authorizeOutcome(options,{stamp:expected,subject},"accept");
-      return access.status==="READY"?ready({stamp,decision}):access;
-    }
-    if(prior.reasons[0].code!=="OPERATION_NOT_FOUND") return prior;
-  }
-  return withWork(options,input,"accept",async work=>{
-    const plan=()=>coveragePlan({...work.outcome(),subject},options);
-    const result=await clientOutcome(options,plan(),options.evidence??[],"accept");
-    if(result.status!=="READY") return result;
-    // Повтор отдаёт ровно ту же переносимую форму решения из журнала.
-    const decision=JSON.parse(JSON.stringify(result));
-    const hash=fingerprint(decision,work.publication);
-    if(!apply) return ready({operationId,digest:hash,expected,decision});
-    if(input.digest!==hash) return failure("STALE_PREVIEW");
-    const request={...requestKey(input),projectVersion:work.view.projectVersion,acceptance:decision};
-    const event=coreEvent(request,"accept",options.actor.id,{basis:decision.basis,automatic:decision.automatic,
-      ...(work.publication && {publication:work.publication})});
-    if(work.refresh) await work.refresh();
-    const verify=()=>{
-      try {
-        work.check();
-        const current=evaluateOutcome(plan(),options.evidence??[],"accept");
-        if(current.status!=="READY") return current;
-        return fingerprint(current,work.publication)===hash?ready(true):failure("STALE_PREVIEW");
-      } catch(error) {return error.result??failure("ACCEPT_UNAVAILABLE","UNKNOWN");}
-    };
-    return ready({stamp:valueOf(await options.state.commit(request,[event],undefined,verify)),decision});
-  });
 }
 
 async function verify(options,input,apply) {
@@ -283,6 +250,8 @@ async function verify(options,input,apply) {
   if(apply) {
     const prior=await options.state.operation(requestKey(input));
     if(prior.status==="READY") {
+      const obsoleteRules=await priorRules(options.state,expected);
+      if(obsoleteRules) return obsoleteRules;
       const {phase,events,request}=prior.value;
       if(events[0].type!=="verify" || request.verification?.caller!==caller) return failure("OPERATION_CONFLICT");
       current=valueOf(await options.state.read(expected));
@@ -390,8 +359,10 @@ async function policyChange(options,input,apply) {
     for(const row of attempts) {
       const {expected,id,unit}=row;
       const access=await accessFor(options,{id:expected.id,action:"history",unit},"read",expected);
-      if(access.status!=="READY" || !same(actor,access.value.actor) ||
-        access.value.workFacts?.allowed && access.value.workFacts.allowed[unit]!==true) continue;
+      if(access.status!=="READY") return access;
+      if(!same(actor,access.value.actor)) return failure("IDENTITY_CHANGED");
+      const obsoleteRules=await priorRules(state,expected);
+      if(obsoleteRules) return obsoleteRules;
       const attempt=digest(row);
       allowed.add(attempt);
       const proof=confirm(row);
@@ -417,7 +388,6 @@ function change(options,input,apply) {
   if(["claim","renew","release"].includes(action)) return lease(options,input,apply);
   if(["complete","archive"].includes(action)) return publication(options,input,apply);
   if(action==="withdraw") return withdraw(options,input,apply);
-  if(action==="accept") return accept(options,input,apply);
   if(action==="verify") return verify(options,input,apply);
   if(action==="cancel"||action==="supersede")
     return apply?applyCancellation(input,options):previewCancellation(options,input,input.operationId);
@@ -433,6 +403,9 @@ export function createPlanStageCore(options) {
   const base={...options};
   async function invoke(method,raw) {
     try {
+      const legacy=migration(options)??migration(base)??migration(raw)??base.extensions?.migration;
+      if(legacy) return reply(legacy);
+      if(raw?.action==="accept") return reply(obsolete("action.accept"));
       const input=structuredClone(raw);
       if(method==="read"&&input&&input.action===undefined) input.action="list";
       const error=invalidInput(method,input);
@@ -474,6 +447,8 @@ import {advanceClosure,advanceCancelledArchive} from "../kernel/closure.mjs";
  */
 export async function reconcile(input,options) {
   try {
+    const legacy=migration(options);
+    if(legacy) return legacy;
     const {state}=options;
     const {expected,operationId,digest:fingerprint}=structuredClone(input);
     if(!expected || !operationId || !fingerprint) return failure("INVALID_REQUEST");
@@ -497,6 +472,11 @@ export async function reconcile(input,options) {
     }
     let row=found.value;
     const {unit,type}=row.events[0];
+    if(["review","accept","approve"].includes(type)) return obsolete("event."+type);
+    if(type!=="prepare") {
+      const previous=await priorRules(state,expected);
+      if(previous) return previous;
+    }
     const verify=()=>access(unit,who.value);
     const allowed=verify();
     if(allowed.status!=="READY") return allowed;

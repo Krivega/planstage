@@ -49,7 +49,7 @@ function fixture(t, respond) {
   return {api, request, notes, jobs, mr, date, git, commit, base, epic, head};
 }
 
-test("После squash CI исходной ветки не заменяет проверку нового SHA в Core", async t => {
+test("После squash GitLab сохраняет SHA задания, Core останавливает прежнее правило CI для обоих SHA", async t => {
   const {api,request,head} = fixture(t);
   const proof = await delivery.reviewedMerge(api,request);
   assert.equal(proof.input,request.merged);
@@ -62,9 +62,15 @@ test("После squash CI исходной ветки не заменяет п�
     source:"gitlab",server:api.project,author:"5",id:"mr-2",authorVerified:true,authorized:true,revoked:false,
     complete:true,observedAt:"2026-01-01T00:00:00Z",input:proof.head,output:proof.input,integrated:true,
     reachable:true,preserved:true,method:"squash",contentVerified:true,jobsComplete:true,jobs:proof.jobs};
-  const result = coreDecision.verifyParts([part],[row]);
-  assert.equal(result.status,"BLOCKED");
-  assert.equal(coreDecision.verifyParts([part],[{...row,jobs:[{name:"test",revision:proof.input,passed:true}]}]).status,"READY");
+  for(const revision of [head,proof.input]) {
+    const result = coreDecision.verifyParts([part],[{...row,jobs:[{name:"test",revision,passed:true}]}]);
+    assert.equal(result.status,"BLOCKED");
+    assert.equal(result.reasons[0].code,"CORE_POLICY_MIGRATION_REQUIRED");
+    assert.equal(result.reasons[0].message,"settings.delivery.jobs");
+  }
+  const route={...part,rule:{provider:"gitlab"}};
+  assert.equal(coreDecision.verifyParts([route],[row]).status,"READY");
+  assert.notEqual(coreDecision.verifyParts([route],[{...row,preserved:false}]).status,"READY");
 });
 
 test("Не принимаем собственный, устаревший, отозванный или поддельный approve", async t => {

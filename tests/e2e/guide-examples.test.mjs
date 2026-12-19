@@ -22,13 +22,13 @@ test("Правка из руководства сохраняет докумен
   const {stamp}=await call(api,input);
   const status=async()=>ready(await api.read({id,action:"status"}));
   const stale=request(await status());
-  await call(api,{id,action:"revise",expected:stamp,graph:{settings:{review:{mode:"impact"}}}});
+  await call(api,{id,action:"revise",expected:stamp,graph:{settings:{checks:{policy:"strict"}}}});
   const current=await status();
   assert.equal((await api.preview(stale)).reasons[0].code,"STALE_REVISION");
   assert.deepEqual((await status()).stamp,current.stamp);
   const revised=await call(api,request(current));
   const saved=await status();
-  assert.equal(saved.plan.settings.review.mode,"impact");
+  assert.equal(saved.plan.settings.checks.policy,"strict");
   assert.deepEqual(saved.plan.units[1],current.plan.units[1]);
   assert.match(saved.plan.units[0].criterion,/Чай/);
   assert.throws(()=>request(saved),/Чай/);
@@ -41,7 +41,7 @@ test("Правка из руководства сохраняет докумен
   assert.ok(preview.context);
 });
 
-test("Практикум с ручной приёмкой требует голоса и сохраняет протокол поколения",async t=>{
+test("Практикум без голосов сохраняет протокол поколения",async t=>{
   const config=parse(blocks("guide/configuration","yaml")[0]);
   const {id,path,put,open,api}=await catalog(t,config);
   put(path+"tasks.md","## 1. Каталог\n- [ ] 1.1 Добавить товар\n- [ ] 1.2 Проверить поиск\n");
@@ -52,33 +52,13 @@ test("Практикум с ручной приёмкой требует гол�
     assert.ok(reply.reasons.some(reason=>reason.code===code),JSON.stringify(reply.reasons));
   }
   denied(await api.preview({action:"begin",id,unit:"T-02",expected}),"BLOCKED","DEPENDENCY_PENDING");
-  const result="a".repeat(64);
-  const options={finishFacts:{criteria:{"T-01":true,"T-02":true}},outcomeFacts:{result,acceptancesComplete:true},
-    publication:{authorize:(_,route)=>route.mode==="local",assess:()=>({result,acceptancesComplete:true})}};
-  const client=open({...options,evidence:[]});
+  const client=open({finishFacts:{criteria:{"T-01":true,"T-02":true}}});
   for(const unit of ["T-01","T-02"]) {
     const begin=await call(client,{action:"begin",id,unit,expected});
     expected=(await call(client,{action:"finish",id,unit,expected:begin.stamp})).stamp;
   }
-  const input={action:"accept",id,expected};
-  const pending=await client.preview(input);
-  denied(pending,"BLOCKED","QUORUM_MISSING");
-  denied(await client.preview({action:"complete",id,expected}),"BLOCKED","QUORUM_MISSING");
-  const [record]=blocks("guide/verification","json");
-  const vote={...JSON.parse(record),target:pending.target,observedAt:new Date().toISOString()};
-  const incomplete=open({...options,outcomeFacts:{result},evidence:[vote]});
-  denied(await incomplete.preview(input),"UNKNOWN","APPROVAL_INCOMPLETE");
-  denied(await incomplete.preview({action:"complete",id,expected}),"UNKNOWN","APPROVAL_INCOMPLETE");
-  const authorized=open({...options,evidence:[vote]});
-  const accepted=await call(authorized,input);
-  const {receipt}=await call(authorized,{action:"complete",id,expected:accepted.stamp});
+  denied(await client.preview({action:"accept",id,expected}),"BLOCKED","CORE_POLICY_MIGRATION_REQUIRED");
+  const {receipt}=await call(client,{action:"complete",id,expected});
   assert.match(receipt.sha256,/^[a-f0-9]{64}$/);
   assert.deepEqual(ready(await api.read({action:"receipt",id,generation:1})).receipt,receipt);
-});
-
-
-test("Ручная приёмка в руководстве различает отдельный голос и полноту источника",()=>{
-  const text=readFileSync(join(temp,"node_modules/planstage/guide/verification.md"),"utf8");
-  for(const field of ["outcomeFacts.result","outcomeFacts.acceptancesComplete","APPROVAL_INCOMPLETE","QUORUM_MISSING"])
-    assert.ok(text.includes(field),field);
 });

@@ -397,13 +397,6 @@ export function revisionReadiness(candidate) {
   return {status:"READY",value:{waits:routes.value,parts:parts.value,warnings,coverage:expected.value}};
 }
 
-function resultRules(plan,id) {
-  const {review={}}=plan.graph.settings;
-  return [...review.rules??[],...(review.groups??[]).flatMap(g=>g.rules)].filter(r=>
-    r.required!==false && (!r.subject || r.subject.kind==="plan" || r.subject.id===id) &&
-    (r.type==="code" || r.actions?.some(a=>["accept","complete"].includes(a))));
-}
-
 // Исключение не создаёт преемника и не является фиктивным завершением.
 // Проверяем и прежних потребителей, даже если новое предложение уже
 // удалило все их ссылки на этот пункт.
@@ -447,15 +440,6 @@ export function revisionHistory(current,candidate,scope) {
       for(const part of parts) {
         if(!sources.has(part.id)) sources.set(part.id,[]);
         sources.get(part.id).push(id);
-        const rules=resultRules(candidate,part.id);
-        for(const rule of resultRules(current,id)) {
-          if(!rule.independent) continue;
-          const sources=rule.sources??[rule.source];
-          if(!rules.some(r=>r.independent && r.type===rule.type && (r.quorum??1)>=(rule.quorum??1) &&
-            (r.sources??[r.source]).every(source=>sources.includes(source)) &&
-            (!r.actions || (rule.actions??["accept","complete"]).every(a=>r.actions.includes(a)))))
-            return failure("SPLIT_REVIEW","BLOCKED",part.id);
-        }
         history.push({from:id,to:part.id,fromRevision:current.stamp.revision,toRevision:current.stamp.revision+1,
           before:from.paths??[],after:part.paths??[],criterion:from.criterion,nextCriterion:part.criterion});
       }

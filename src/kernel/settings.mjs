@@ -1,10 +1,10 @@
+import {migration,policyMigration,checkMigration} from "./migration.mjs";
 import {pathParts} from "../config/roots.mjs";
 import {validId} from "./document.mjs";
 import {cycles} from "./planning/common.mjs";
 import {checkTypes,planChecks} from "./checks.mjs";
 import {digest} from "./hash.mjs";
-import {acceptanceScope} from "./decision/common.mjs";
-import {reviewTypes,supportsReview} from "./decision/review-action.mjs";
+
 
 function need(ok,path,code="INVALID_SETTINGS") {
   if(!ok) throw Object.assign(Error(path),{code});
@@ -53,36 +53,25 @@ const hard=fields({mode:one("hard"),limit:count},["mode","limit"]);
 const size=(v,p)=>fields({mode:one("off","warn","hard","custom"),limit:count},
   ["warn","hard"].includes(v?.mode)?["mode","limit"]:["mode"])(v,p);
 const subject=fields({kind:validId,id:validId},["kind","id"]);
-const source=one("user","agent","gitlab","github","external");
-const vote={source,sources:list(source,1),independent:flag,quorum:positive};
-const hasSources=v=>Boolean(v.source)!==Boolean(v.sources);
-const reviewRule=(v,p)=>fields({...vote,required:flag,type:one(...reviewTypes),subject,
-  actions:list(action=>supportsReview(v.type,action),1)})(v,p);
-const rule=(v,p)=>reviewRule(v,p)&&(v.required===false||hasSources(v));
-const group=(v,p)=>fields({minimum:positive,rules:list(rule,1)},["rules"])(v,p)&&(v.minimum??1)<=v.rules.length;
-const review={plan:(v,p)=>reviewRule(v,p)&&(!v.required||hasSources(v)),rules:list(rule),groups:list(group)};
 const scenario=fields({delta:validId,scenario:validId},["delta","scenario"]);
 const checkShape={id:validId,type:one(...checkTypes),required:flag,unit:validId,files:list(path),resources:ids,
   scenarios:list((v,p)=>text(v)||scenario(v,p)),fresh:flag,ttl:count};
 const checks=rows(checkShape,["type"]);
-const requireList=list(one("implementation","checks","verification","planning","review","delivery","release","deployment"));
+const requireList=list(one("implementation","checks","verification","planning","delivery","release","deployment"));
 const requirements=fields({require:requireList});
 const constraints=fields({allowedTypes:list(workType),execution:fields({size:limits(hard)}),
-  checks:fields({rules:checks}),review:fields(review),acceptance:requirements,complete:requirements});
+  checks:fields({rules:checks}),complete:requirements});
 const route=["epic","stageTarget","epicMerge","integrationRequired"];
 const delivery={strategy:one("none","plan","stage","group","incremental","manual"),
   provider:one("git","gitlab","github","manual","external"),server:text,target:text,epic:text,stageTarget:text,
   epicMerge:one("mr","git","none"),integrationRequired:flag,targets:rows({id:text,required:flag}),
-  groups:list(list(validId,1),1),parts:list(validId,1),exactHead:flag,jobs:list(text),
-  workflow:fields({requireSuccessfulCI:flag})};
+  groups:list(list(validId,1),1),parts:list(validId,1)};
 const settings={
   execution:fields({dependency,size:limits(size)}),
   checks:fields({policy:one("explicit","adaptive","strict"),verifyImplementation:flag,exactBuild:flag}),
-  review:fields({...review,mode:one("full","impact","manual"),minimum:list(subject),required:flag}),
+  review:fields({mode:one("full")}),
   delivery:fields(delivery),
-  acceptance:fields({mode:one("none","manual","automatic","independent","agent","external","combined"),
-    require:requireList,scope:(v,p)=>one("plan","group","stage","task","requirement")(v)||subject(v,p),
-    approvals:list((v,p)=>fields(vote)(v,p)&&hasSources(v),1)}),
+  acceptance:fields({mode:one("none")}),
   complete:fields({enabled:flag,require:requireList,verifyBeforeReceipt:flag})
 };
 const projectShape=fields({version:one(4),project:validId,language:one("ru","en"),trustedPolicy:text,
@@ -105,23 +94,19 @@ const graphShape={version:one(6),type:workType,settings:fields(settings),checks,
     units:ids,checks:ids,absenceCheck:validId,toName:text},["area","operation","rule","name"])};
 
 export function validateProjectConfig(project) {
+  checkMigration(migration(project)??policyMigration(project?.defaults,"project.defaults")??
+    policyMigration(project?.constraints,"project.constraints"));
   need(projectShape(project,"project"),"project");
 }
 export function validateStageGraph(graph,planId) {
   validateSavedGraph(graph);
-  const {scope}=graph.settings.acceptance;
-  // Идентификатор change известен только после привязки к проекту.
-  if(record(scope) && !(scope.kind==="plan" && planId===undefined))
-    need(acceptanceScope({...graph,id:planId},scope),"settings.acceptance.scope");
 }
 
-// Прежняя редакция может содержать ошибочную ссылку. Проверяем её цель
-// после применения правок, сохраняя все структурные проверки до слияния.
 export function validateSavedGraph(graph) {
+  checkMigration(policyMigration(graph?.settings,"graph.settings",true));
   need(fields(graphShape,["version","type","settings","units"])(graph,"graph"),"graph");
-  need(graph.settings.execution?.dependency && graph.settings.checks?.policy && graph.settings.delivery?.strategy &&
-    graph.settings.acceptance?.mode,"graph.settings");
-  validateModes(graph.settings);
+  need(graph.settings.execution?.dependency && graph.settings.checks?.policy && graph.settings.delivery?.strategy,"graph.settings");
+  validateDeliverySettings(graph.settings.delivery);
   for(const u of graph.units) need(u.kind!=="task"||!u.title,"units.title");
   const edges=new Map(graph.units.map(u=>[u.id,[...(u.parent?[u.parent]:[]),...(u.dependsOn??[]).map(d=>d.id??d)]]));
   for(const [index,unit] of graph.units.entries()) {
@@ -135,10 +120,6 @@ export function validateSavedGraph(graph) {
   if(graph.settings.delivery.strategy==="none")
     for(const unit of graph.units) for(const dep of unit.dependsOn??[])
       need((dep.condition??graph.settings.execution.dependency)!=="delivered","units.dependsOn / settings.delivery.strategy");
-}
-function validateModes({delivery:d,acceptance:a}) {
-  need((a.mode==="combined")===!!a.approvals,"settings.acceptance.approvals");
-  validateDeliverySettings(d);
 }
 export function validateDeliverySettings(d) {
   need(fields(delivery,["strategy"])(d,"settings.delivery"),"settings.delivery");
@@ -160,8 +141,8 @@ export function validateDeliverySettings(d) {
 }
 
 const builtin={version:6,type:"feature",units:[],checks:[],requirements:[],settings:{
-  execution:{dependency:"done"},checks:{policy:"explicit"},review:{mode:"full"},
-  delivery:{strategy:"none"},acceptance:{mode:"none"},complete:{}}};
+  execution:{dependency:"done"},checks:{policy:"explicit"},
+  delivery:{strategy:"none"},complete:{}}};
 
 // Метки относятся к конечным полям. Вместе с заменяемым разделом снимаем все его прежние метки.
 function overlay(target,patch,sources,source,prefix="") {
@@ -176,8 +157,8 @@ function overlay(target,patch,sources,source,prefix="") {
       sources[key]=source;
       continue;
     }
-    const mode=key==="settings.delivery"?"strategy":key==="settings.acceptance"?"mode":undefined;
-    if(!record(target[name])||key==="settings.review.plan"||prefix==="settings.execution.size"||
+    const mode=key==="settings.delivery"?"strategy":undefined;
+    if(!record(target[name])||prefix==="settings.execution.size"||
       (mode && mode in value && value[mode]!==target[name][mode])){
       remove(key);
       target[name]={};
@@ -220,7 +201,6 @@ function obligationsFor(graph,layers,declared){
   for(const [source,layer] of layers){
     if(layer.allowedTypes) origin("allowedTypes",source);
     need(!layer.allowedTypes||layer.allowedTypes.includes(graph.type),source+".constraints.allowedTypes / type");
-    if(layer.review) obligations.review.push({source,review:layer.review});
     for(const [kind,value] of Object.entries(layer.execution?.size??{})){
       if(value.mode==="hard"){
         obligations.limits[kind]=Math.min(obligations.limits[kind]??Infinity,value.limit);
@@ -231,14 +211,12 @@ function obligationsFor(graph,layers,declared){
       origin("checks."+check.id,source);
       rules.push({...check,required:true});
     }
-    for(const key of ["acceptance","complete"]){
-      if(source==="plan"&&key==="complete"&&layer.complete?.enabled===false) continue;
-      for(const value of layer[key]?.require??[]){
-        const field=(source==="plan"?"settings":source+".constraints")+"."+key+".require";
-        need(value!=="delivery"||graph.settings.delivery.strategy!=="none",field+" / settings.delivery.strategy");
-        if(!obligations[key].includes(value)) obligations[key].push(value);
-        origin(key+"."+value,field);
-      }
+    if(source==="plan" && layer.complete?.enabled===false) continue;
+    for(const value of layer.complete?.require??[]){
+      const field=(source==="plan"?"settings":source+".constraints")+".complete.require";
+      need(value!=="delivery"||graph.settings.delivery.strategy!=="none",field+" / settings.delivery.strategy");
+      if(!obligations.complete.includes(value)) obligations.complete.push(value);
+      origin("complete."+value,field);
     }
   }
   // planChecks пока принимает строки. Кодируем пары без потери типа и неоднозначных разделителей.
@@ -275,14 +253,9 @@ export function resolveSettings(project,saved,patch={},client={},planId){
   return resolve(project,saved,patch,client,graph=>validateStageGraph(graph,planId));
 }
 
-// В старой редакции могла остаться ссылка на удалённый предмет приёмки.
-// Сверка готовой отметки finish не принимает план и не меняет его настройки.
-export function writtenFinishSettings(project,saved,client={}){
-  return resolve(project,saved,{},client,validateSavedGraph);
-}
-
 function resolve(project,saved,patch,client,validate){
   try{
+    checkMigration(policyMigration(patch?.settings,"graph.settings")??policyMigration(client,"client.constraints"));
     validateProjectConfig(project);
     need(constraints(client,"client.constraints"),"client.constraints");
     if(saved!==undefined) validateSavedGraph(saved);

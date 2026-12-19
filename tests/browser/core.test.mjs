@@ -74,7 +74,7 @@ test("P44. Обычный просмотр, разница attach и незав�
       await idle();
       await size(w,h);
     }
-    for(const name of ["Моя работа","Планы","Исполнение","Проверки","Приёмка","История","Требования","Ревью","Поставка","Каталог","Настройки","Диагностика","Обзор"]) {
+    for(const name of ["Моя работа","Планы","Исполнение","Проверки","Закрытие","История","Требования","Изменения","Поставка","Каталог","Настройки","Диагностика","Обзор"]) {
       await click(name,page.locator("nav"));
       assert.equal(await page.locator("h1").textContent(),name);
       await size(w,h);
@@ -148,32 +148,20 @@ test("P32. Ожидание публикации без повторной от�
   assert.equal(sent(),1);
 });
 
-test("N25. Отзыв голоса после активации виден в обзоре и ревью",async t=>{
-  const {open:connect,options,id,request}=await catalog(t);
-  let vote;
-  const review={policy:{constraints:{review:{rules:[{type:"architecture",source:"user",independent:true,actions:["activate"]}]}}},
-    observe:()=>({revisionFacts:{authors:["alice"],authorsComplete:true,reviewsComplete:true,reviews:vote?[vote]:[]}})};
-  const api=connect(review);
+test("N25. Обзор показывает редакцию без обязательного голосования",async t=>{
+  const {api,options,id,request}=await catalog(t);
   const {stamp}=await call(api,request);
-  const activate={action:"activate",id,expected:stamp};
-  const {scope}=ready(await api.preview(activate));
-  vote={target:scope.target,principal:"bob",id:"bob",type:"architecture",source:"user",authorized:true,
-    independent:true,decision:"approved",revoked:false,at:new Date().toISOString()};
-  await call(api,activate);
-  const {page,click}=await open(t,{...options,...review});
-  const axes=page.locator(".axes");
-  assert.match(await axes.innerText(),/Ревью\s*Разрешено/i);
-  vote={...vote,revoked:true};
-  await click("Обновить");
-  assert.match(await axes.innerText(),/Ревью\s*Заблокировано/i);
-  await click("Ревью",page.locator("nav"));
-  assert.match(await page.locator("section").innerText(),/Заблокировано\s*QUORUM_MISSING/);
+  await call(api,{action:"activate",id,expected:stamp});
+  const {page,click}=await open(t,options);
+  assert.match(await page.locator(".axes").innerText(),/Изменения\s*Разрешено/i);
+  await click("Изменения",page.locator("nav"));
+  assert.match(await page.locator("section").innerText(),/subjects/);
 });
 
 test("C06. Отзыв чтения между подключением и загрузкой скрывает ответ записи",async t=>{
   const {api,options,id,request}=await catalog(t);
   let hidden=false;
-  const {page,click,fill,form,apply}=await open(t,{...options,observe:({id:target})=>({permissions:{read:!(hidden&&target===id)}})});
+  const {page,click,fill,form,apply}=await open(t,{...options,observe:({id:target})=>({status:hidden&&target===id?"BLOCKED":"READY"})});
   await click("Подключить");
   await fill("Граф (JSON)",JSON.stringify(request.graph));
   await click("Просмотреть изменения",form);
@@ -191,7 +179,7 @@ test("C06. Отзыв чтения между подключением и заг
 test("C06. Правка до просмотра запрещает подтверждение. Отзыв чтения скрывает прежние данные и оставляет диагностику",async t=>{
   let hidden=false;
   const {options,request,put,path,original}=await catalog(t);
-  const {page,click,b,fill,form,apply}=await open(t,{...options,observe:()=>({permissions:{read:!hidden}})});
+  const {page,click,b,fill,form,apply}=await open(t,{...options,observe:()=>({status:hidden?"BLOCKED":"READY"})});
   await click("Подключить");
   await fill("Граф (JSON)",JSON.stringify(request.graph));
   put(path+"tasks.md",original.replace("Реализовать","Проверить"));
@@ -209,7 +197,7 @@ test("C06. Правка до просмотра запрещает подтве�
   await click("Обновить");
   assert.doesNotMatch(await page.locator("main").textContent(),/Реализовать API/);
   await click("Диагностика",page.locator("nav"));
-  assert.match(await page.locator("main").innerText(),/PERMISSION_DENIED/);
+  assert.match(await page.locator("main").innerText(),/ACCESS_UNAVAILABLE/);
 });
 
 test("C16. Без Desktop можно скопировать ограниченный контекст. Содержимое Markdown безопасно",async t=>{
@@ -273,17 +261,13 @@ test("B04 C19. Проверка, ревью, предмет приёмки, ко
   const active=await call(api,{id,action:"activate",expected:stamp});
   await call(api,{id,action:"finish",unit,expected:active.stamp});
   const {page,click,form,apply}=await open(t,{...options,outcomeFacts:{result},
-    publication:{authorize:()=>true,assess:()=>({result})}});
-  await click("Ревью",page.locator("nav"));
+    publication:{assess:()=>({result})}});
+  await click("Изменения",page.locator("nav"));
   assert.match(await page.locator("main").innerText(),/subjects/);
   await click("Проверки",page.locator("nav"));
   assert.match(await page.locator("main").innerText(),/excluded/);
-  await click("Приёмка",page.locator("nav"));
-  await click("Приёмка",page.locator("section"));
-  await click("Просмотреть изменения",form);
-  assert.match(await form.innerText(),/subject/);
-  await apply();
-  assert.equal(ready(await api.read({action:"history",id})).events.at(-1).type,"accept");
+  await click("Закрытие",page.locator("nav"));
+  assert.equal(ready(await api.read({action:"history",id})).events.at(-1).type,"finish");
   await click("Закрыть план");
   assert.match(await form.innerText(),/openspec\/changes\/archive\//);
   await apply();
@@ -297,7 +281,7 @@ test("B04 C19. Проверка, ревью, предмет приёмки, ко
   assert.doesNotMatch(text,/- \[ \] 1\.1 T-01/);
 });
 
-test("C16. Связанный черновик требует независимой проверки и отдельных согласий на текст, замысел и права",async t=>{
+test("C16. Связанный черновик требует отдельных согласий на текст, замысел и права",async t=>{
   const {root,options,pkg}=await catalog(t);
   const desktop={
     probe:()=>({canOpen:true,canPlan:true,canDiscuss:true,canImplement:true,permissions:"desktop-current",profileHash:"local"}),
@@ -305,9 +289,7 @@ test("C16. Связанный черновик требует независим
     queue:()=>({data:[],nextCursor:null}),
     turns:()=>({data:[{id:"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",status:"completed",completedAt:1}],nextCursor:null})
   };
-  const vote={id:"bob",subject:"plan",source:"user",authorized:true,type:"architecture",
-    decision:"approved",independent:true,generation:1};
-  const core={...options,desktop,observe:()=>({authors:["alice"],reviews:[vote]})};
+  const core={...options,desktop};
   const {page,click,b,field,fill,form,apply}=await open(t,core);
   const chat=async()=>{
     await click("Каталог",page.locator("nav"));
@@ -321,8 +303,7 @@ test("C16. Связанный черновик требует независим
   const api=pkg.createCoreClient(core);
   const id="second",candidate={goal:"Проверить синхронизацию"};
   const inspection=await api.tools({tool:"desktop",mode:"preview",thread:"bound",intent:"plan",candidate,id});
-  assert.equal(inspection.status,"BLOCKED");
-  Object.assign(vote,{revision:inspection.designDigest,policyDigest:inspection.policyDigest});
+  ready(inspection);
   await chat();
   await click("Создать из чата",form);
   await fill("ID изменения",id);
@@ -359,13 +340,13 @@ for(const action of ["attach","revise"]) test("C06. После отзыва пр
     const row=await state.inspect(key);
     if(intercept&&row.value?.pending.length) deny=true;
     return row;
-  }},observe:()=>({permissions:{[action]:!deny}})});
+  }},observe:({action:op})=>({status:deny&&op===action?"BLOCKED":"READY"})});
   await click(action==="attach"?"Подключить":"Изменить план");
-  const graph=action==="attach"?request.graph:{settings:{review:{mode:"impact"}}};
+  const graph=action==="attach"?request.graph:{settings:{checks:{policy:"strict"}}};
   await fill("Граф (JSON)",JSON.stringify(graph));
   await click("Просмотреть изменения",form);
   await click("Подтвердить",form);
-  assert.match(await form.innerText(),/PERMISSION_DENIED/);
+  assert.match(await form.innerText(),/ACCESS_UNAVAILABLE/);
   const [key]=ready(await api.read({id,action:"status"})).pending;
   intercept=deny=false;
   await page.reload();await idle();
@@ -469,14 +450,14 @@ test("C06. Переход на доступный план B при отзыве
     const row=await state.inspect(key);
     if(intercept&&key.id===id&&row.value?.pending.length) deny=true;
     return row;
-  }},observe:({id:target})=>({permissions:{read:!(deny&&target===id)}})});
+  }},observe:({id:target})=>({status:deny&&target===id?"BLOCKED":"READY"})});
   const select=async name=>{await field("Изменение").selectOption(name);await idle();};
   await select(id);
   await click("Подключить");
   await fill("Граф (JSON)",JSON.stringify(request.graph));
   await click("Просмотреть изменения",form);
   await click("Подтвердить",form);
-  assert.match(await form.innerText(),/PERMISSION_DENIED/);
+  assert.match(await form.innerText(),/ACCESS_UNAVAILABLE/);
   await click("Закрыть",form);
   assert.equal(await field("Изменение").inputValue(),other);
   const [key]=ready(await api.read({id,action:"status"})).pending;

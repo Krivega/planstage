@@ -2,8 +2,6 @@ import {realpathSync} from "node:fs";
 import {isAbsolute} from "node:path";
 import {randomUUID} from "node:crypto";
 import {read} from "../storage/transactions.mjs";
-import {outcome,publicApproval} from "../kernel/decision/common.mjs";
-import {quorum} from "../kernel/decision/review.mjs";
 import {bindingInputs,changeFiles} from "./core-change-files.mjs";
 import {accessFor} from "./core-access.mjs";
 import {bind,createPlanStageCore,sessionActor,sessionGuard} from "./core.mjs";
@@ -301,22 +299,6 @@ export async function desktopTool({root,actor,project,adapter,mode,input,read,au
   return {...result,nextActions:[...new Set([...(result.nextActions??[]),"context"])]};
 }
 
-function independentReview(context,design,version,expected) {
-  const {desktopFacts:facts,actor}=context;
-  const authors=facts.subjectAuthors?.plan??facts.authors;
-  if(!Array.isArray(authors)) return failure("AUTHORS_UNKNOWN","UNKNOWN");
-  const plan={project:expected.project,id:expected.id,generation:expected.lastGeneration+1,units:[]};
-  const input={plan,actor,action:"desktop",policy:context.config,now:new Date().toISOString(),
-    facts:{...facts,subjectRevisions:{plan:design},
-      subjectAuthors:{plan:[...authors,actor.id,actor.principal??actor.id]}}};
-  const decision=outcome(input);
-  const review={...decision,revision:design,matchesPolicy:value=>value===version};
-  quorum(input,review,{subject:"plan",type:"architecture",independent:true,
-    sources:["user","agent","external","gitlab","github"]},facts.reviews);
-  if(review.reasons.length) return decision.finish({revision:design,policyDigest:version});
-  return {...ok,...publicApproval(review.used.approvals[0])};
-}
-
 // Desktop подтверждает точный текст кандидата и политику. Единственный
 // путь регистрации изменения — тот же propose, что у остальных клиентов.
 function proposeFromChat(scope,input,authorize,api) {
@@ -339,23 +321,15 @@ function proposeFromChat(scope,input,authorize,api) {
       const designDigest=digest({input:preview.input,expected,schema:binding.fingerprint,intent:preview.intent});
       const policyDigest=config.authority;
       const command={...candidate,digest:preview.digest};
-      const review=async()=>{
-        const context=await authorize();
-        if(context.status!=="READY") return context;
-        const reviewed=independentReview(context.value,designDigest,policyDigest,expected);
-        return reviewed.status==="READY"?reviewed:{...reviewed,designDigest,policyDigest,text,textDigest:sha256(text)};
-      };
-      const independent=await review();
-      if(independent.status!=="READY") return independent;
-      const result={text,textDigest:sha256(text),designDigest,policyDigest,independentReview:independent,
+      const result={text,textDigest:sha256(text),designDigest,policyDigest,
         thread,intent,permissions:chat.permissions};
       if(mode==="apply" && consent(result).status!=="READY") return consent(result);
       async function recheck() {
-        const check=await review();
+        const check=await authorize();
         if(check.status!=="READY") return check;
         const latest=await planningThread(root,adapter,thread);
         if(latest.status!=="READY") return latest;
-        return current()&&digest(latest)===digest(chat)&&digest(check)===digest(independent)?ok:failure("STALE_PREVIEW");
+        return current()&&digest(latest)===digest(chat)?ok:failure("STALE_PREVIEW");
       }
       const checked=await recheck();
       if(checked.status!=="READY") return checked;
@@ -455,15 +429,14 @@ export function clientTools(base,transient=false) {
         // отправки в чат. При сохранённом намерении нельзя списать его
         // как отказ, пока Core не подтвердил точный результат.
         const stale=row.status==="READY"?unknown:failure("STALE_PREVIEW");
-        const {designDigest,policyDigest,independentReview:review}=entry.result;
+        const {policyDigest}=entry.result;
+        if(entry.result.independentReview) return failure("CORE_POLICY_MIGRATION_REQUIRED","BLOCKED","independentReview");
         if(!access.chat||config.authority!==policyDigest) return stale;
         const chat=await planningThread(root,adapter,thread);
         if(chat.status!=="READY") return unknown;
         const allowed=await permitted(entry);
         if(allowed.status!=="READY") return unknown;
-        const checked=independentReview(allowed.value,designDigest,policyDigest,access.expected);
-        if(digest(chat)!==digest(access.chat)||digest(planningSlot(scope,access).raw)!==access.slot||
-          checked.status!=="READY"||digest(checked)!==digest(review)) return stale;
+        if(digest(chat)!==digest(access.chat)||digest(planningSlot(scope,access).raw)!==access.slot) return stale;
         const repeated=await api.apply(command);
         return repeated.status==="READY"?{...ok,stamp:repeated.stamp}:row.status==="READY"?unknown:repeated;
       }

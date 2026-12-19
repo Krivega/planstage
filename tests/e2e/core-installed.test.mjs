@@ -213,12 +213,12 @@ test("P17 Исследование без дельт проходит от во�
   const {observations}=await call(api,{id,action:"verify",expected});
   assert.match(observations[0].report.cases[0].conclusion,/Decline implementation/);
   const confirmed=open({runners,outcomeFacts:facts,evidence:observations,finishFacts:{criteria:{[unit]:true},observations},
-    publication:{authorize:()=>true,assess:()=>facts}});
+    publication:{assess:()=>facts}});
   const done=await call(confirmed,finish);
-  const accepted=await call(confirmed,{id,action:"accept",expected:done.stamp});
-  const input={id,action:"complete",expected:accepted.stamp};
+  assert.equal((await confirmed.preview({id,action:"accept",expected:done.stamp})).status,"BLOCKED");
+  const input={id,action:"complete",expected:done.stamp};
   const missing=open({runners,outcomeFacts:facts,finishFacts:{criteria:{[unit]:true}},evidence:[],
-    publication:{authorize:()=>true,assess:()=>facts}});
+    publication:{assess:()=>facts}});
   const refused=await missing.preview(input);
   assert.equal(refused.status,"UNKNOWN",JSON.stringify(refused.reasons));
   assert.equal(refused.receipt,undefined);
@@ -251,8 +251,7 @@ function checkout(root,home) {
 
 test("A2 A3 A5 add-catalog в двух клонах, сверка попытки, done и delivered, приёмка и потеря ответа",async t=>{
   withoutGlobalOpenSpec(t);
-  const config={coordination:{registry:"shared",exclusivity:"task",limit:2},constraints:{
-    review:{plan:{required:true,type:"architecture",source:"user",independent:true,quorum:1,actions:["activate"]}}}};
+  const config={coordination:{registry:"shared",exclusivity:"task",limit:2}};
   const {request,id,path,root,put,options,pkg}=await catalog(t,config);
   const {localRevisionSource}=await installedModule("kernel/store");
   const {localGitEvidence}=await installedModule("kernel/decision/git");
@@ -272,20 +271,17 @@ test("A2 A3 A5 add-catalog в двух клонах, сверка попытки
   const unit=(id,condition)=>({id,kind:"task",parent:"Client",criterion:"Shows timeout",paths:["src/"+id],dependsOn:[{id:"API",condition}]});
   request.graph={units:[{id:"API",kind:"stage",criterion:"Returns timeout",paths:["src/API"]},
     {id:"Client",kind:"stage",criterion:"Catalog shown"},unit("UI","delivered"),unit("Docs","done")],
-    settings:{delivery:{strategy:"stage",provider:"git",target},acceptance:{mode:"manual"}},
+    settings:{delivery:{strategy:"stage",provider:"git",target}},
     requirements:[{id:"D",area:"catalog",name:"Timer",operation:"MODIFIED",rule:"timer",units:["API"],checks:["C"]}],
     checks:[{id:"C",unit:"API",required:true,type:"contract"}],preparation:{areas:[{area:"catalog"}],
       decisions:[{id:"D-timeout",choice:"60 seconds",reason:"Session duration",basis:[{section:"proposal.md#Why"}],
         affects:[{kind:"delta",id:"D"}]}]}};
-  const revisionFacts={authors:["alice"],authorsComplete:true,reviews:[],reviewsComplete:true};
+  const revisionFacts={authors:["alice"],authorsComplete:true};
   const api=pkg.createPlanStageCore({...options,source,revisionFacts});
   const attached=await call(api,request);
   const activation={id,action:"activate",expected:attached.stamp};
   const view=ready(await api.preview(activation));
   const activate=()=>api.apply({...activation,operationId:view.operationId,digest:view.digest});
-  assert.equal((await activate()).reasons[0].code,"QUORUM_MISSING");
-  revisionFacts.reviews.push({target:view.scope.target,id:"carol",principal:"carol",source:"user",type:"architecture",
-    decision:"approved",authorized:true,independent:true,at:new Date().toISOString()});
   const active=ready(await activate());
   repo.commit("Catalog plan");
   const targetHeads={[target]:repo.git("rev-parse","HEAD").trim()};
@@ -406,22 +402,14 @@ test("A2 A3 A5 add-catalog в двух клонах, сверка попытки
   assert.equal(apply.progress.complete,3);
   assert.equal((await openspec(["validate",id,"--type","change","--strict"])).items[0].valid,true);
 
-  let published,calls=0;
+  let published,files,calls=0;
   second.client.publication={
-    authorize:(_,route)=>route.mode==="git" && route.target===target,
-    assess:()=>outcomeFacts,
-    publish(origin,bundle,route,files) {
-      calls++;
-      assert.equal(route.base,clientCommit);
-      assert.equal(repo.read(spec),title+before);
-      for(const row of bundle.before) assert.equal(sha(repo.read(row.path)),row.sha256);
-      rmSync(join(root,path),{recursive:true});
-      for(const row of bundle.after) repo.put(row.path,files[row.path]);
-      const merge=repo.commit("Archive catalog");
-      published={origin,base:route.base,target,merge,reference:merge};
-      throw Error("Lost publication response");
+    assess(_request,_bundle,_publication,prepared) {
+      if(prepared) files=prepared;
+      return outcomeFacts;
     },
     observe() {
+      if(!published) return {status:"UNKNOWN"};
       const {merge,base}=published;
       const head=repo.git("rev-parse",target).trim();
       const names=repo.git("diff","--name-only","--no-renames",base,merge).trim().split("\n").sort();
@@ -432,26 +420,20 @@ test("A2 A3 A5 add-catalog в двух клонах, сверка попытки
         activeAbsent:!repo.git("ls-tree",head,"--",path),diffVerified:repo.git("rev-parse",merge+"^").trim()===base}};
     }
   };
-  const refused=await second.open().preview(act("complete",finished.stamp));
-  assert.equal(refused.status,"BLOCKED",JSON.stringify(refused.reasons));
-  assert.equal(refused.reasons[0].code,"QUORUM_MISSING");
   const noReceipt=async()=>assert.equal((await second.open().read({id,action:"receipt"})).reasons[0].code,"RECEIPT_MISSING");
   await noReceipt();
-  const accept=act("accept",finished.stamp);
-  const pending=await second.open().preview(accept);
-  votes.push({kind:"acceptance",type:"acceptance",subject:{kind:"plan",id},target:pending.target,
-    decision:"approved",principal:"carol",source:"user",id:"carol",authorized:true,revoked:false,
-    complete:true,observedAt:new Date().toISOString()});
-  await refresh();
-  ready(await second.open().preview(accept));
-  unchangedSpec();
-  const {stamp:expected}=await call(second.open(),accept);
-  unchangedSpec();
+  const expected=finished.stamp;
   const close=act("complete",expected);
   const {operationId,digest,bundle}=ready(await second.open().preview(close));
   const key={operationId,digest,expected};
   assert.equal((await second.open().apply({...close,...key})).status,"UNKNOWN");
-  assert.ok(published);
+  unchangedSpec();
+  for(const row of bundle.before) assert.equal(sha(repo.read(row.path)),row.sha256);
+  rmSync(join(root,path),{recursive:true});
+  for(const row of bundle.after) repo.put(row.path,files[row.path]);
+  const merge=repo.commit("Archive catalog");
+  published={origin:key,base:clientCommit,target,merge,reference:merge};
+  calls++;
   assert.equal(calls,1);
   repo.put("extra","Independent update");
   repo.commit("Advance branch");
@@ -573,7 +555,7 @@ test("UX-02. Без локального OpenSpec каталог показыв�
   const {root,api,id,request,open}=await catalog(t);
   await call(api,request);
   rmSync(join(root,"openspec"),{recursive:true});
-  const restricted=open({observe:r=>({permissions:{read:r.id!==id}})});
+  const restricted=open({observe:r=>({status:r.id!==id?"READY":"BLOCKED"})});
   const before=snapshot(root);
   for(const action of ["doctor","list"]) {
     const result=ready(await api.read({action}));

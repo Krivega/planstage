@@ -420,7 +420,7 @@ test('C13. Переопределение маршрута поставки пр
   for (const key of ['stageTarget', 'epic', 'epicMerge', 'integrationRequired', 'workflow']) {
     for (const value of [undefined, null, false]) {
       const core = open({ policy: { delivery: { [key]: value } } })
-      expect(await core.preview(request), 'BLOCKED', 'INVALID_POLICY')
+      expect(await core.preview(request), 'BLOCKED', key==='workflow'?'CORE_POLICY_MIGRATION_REQUIRED':'INVALID_POLICY')
     }
   }
   assert.deepEqual(snapshot(root), before)
@@ -1141,5 +1141,56 @@ test('C10. Отсрочку дают ответственному в преде�
     { generation: 2 }, { plan: 'other' }, { project: 'other' }, { condition: 'other' }, { expiresAt: now },
     { scope: { kind: 'plan', id: plan.id }, subject: 'A' }]) {
     assert.equal(check(patch).status, 'BLOCKED', JSON.stringify(patch))
+  }
+})
+
+test('Core 01. Старый допуск отклоняется до обращения к проекту, включая восстановление',async t=>{
+  const {open,request,options,pkg}=await catalog(t)
+  let calls=0
+  for(const [path,value] of [
+    ['authorize',false],['publication.authorize',()=>true],['actor.actions',[]],['actor.authorized',false],
+    ['policy.coordination.permissions',{}],['workFacts.allowed',{}],['workFacts.allowed.T',false],
+    ['facts.allowed',{}],['facts.permissions',[]]
+  ]) {
+    const extra={identify:()=>{calls++;return options.actor}}
+    const keys=path.split('.')
+    let obj=extra
+    for(const key of keys.slice(0,-1)) obj=obj[key]={}
+    obj[keys.at(-1)]=value
+    for(const result of [await open(extra).preview(request),await open(extra).recover({})]) {
+      expect(result,'BLOCKED','CORE_ACCESS_MIGRATION_REQUIRED')
+      assert.equal(result.reasons[0].message,path)
+    }
+  }
+  assert.equal(calls,0)
+  assert.ok(!ready(await open().read({action:'catalog'})).operations.some(r=>r.id==='accept'))
+  for(const settings of [{acceptance:{mode:'manual'}},{review:{plan:{quorum:1}}},{delivery:{jobs:['test']}},{delivery:{exactHead:false}}]){
+    const result=pkg.corePlanning.resolveSettings({version:4,project:'store'},undefined,{...request.graph,settings})
+    expect(result,'BLOCKED','CORE_POLICY_MIGRATION_REQUIRED')
+  }
+})
+
+test('Core 01. Локальное закрытие без поставщика публикации и без голосов',async t=>{
+  const {api,open,request,id,unit}=await catalog(t)
+  const draft=await call(api,request)
+  const active=await call(api,{id,action:'activate',expected:draft.stamp})
+  const {stamp:expected}=await call(api,{id,unit,action:'finish',expected:active.stamp})
+  const complete={action:'complete',id,expected}
+  assert.notEqual((await open({finishFacts:{criteria:{[unit]:false}}}).preview(complete)).status,'READY')
+  const {receipt,operationId,digest}=await call(api,complete)
+  assert.ok(receipt)
+  assert.deepEqual(ready(await api.recover({expected,operationId,digest})).receipt,receipt)
+  assert.deepEqual(ready(await api.read({action:'receipt',id,generation:1})).receipt,receipt)
+})
+
+test("01. Прямой расчёт v6 прекращается до проверки прежних полномочий",()=>{
+  for(const [patch,path] of [
+    [{policy:{coordination:{permissions:false}}},"policy.coordination.permissions"],
+    [{workFacts:{allowed:{A:false}}},"workFacts.allowed.A"],
+    [{facts:{allowed:[]}},"facts.allowed"],[{facts:{permissions:{}}},"facts.permissions"]
+  ]) {
+    const result=api.decide({...base,plan:{...plan,version:6},...patch})
+    expect(result,"BLOCKED","CORE_ACCESS_MIGRATION_REQUIRED")
+    assert.equal(result.reasons[0].message,path)
   }
 })

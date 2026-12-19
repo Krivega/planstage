@@ -1,3 +1,4 @@
+import {obsolete,migration as legacyInput} from "./migration.mjs";
 import {capabilities as allowed,providerMethods} from "./extension-types.js";
 import {digest,failure} from "./hash.mjs";
 import {pathParts} from "../config/roots.mjs";
@@ -127,17 +128,27 @@ export function createExtensions({modules=[],hooks=[],bindings=[],providers=[],p
       affected:[...hooks.filter(h=>h.module===id).map(h=>h.id),
         ...bindings.filter(b=>b.id===id).map(b=>b.action),...providers.filter(p=>p.id===id).map(p=>p.capability)]};
   }
+  const legacy=[...providers,...modules].find(m=>m.kind==="coordination" && (m.capability==="authorize"||m.capabilities?.includes("authorize")));
+  const migration=legacy?obsolete("coordination.authorize",true):
+    [...providers,...modules].some(m=>m.kind==="review" && (m.capability==="assess"||m.capabilities?.includes("assess")))?obsolete("review.assess"):
+    [...providers,...modules].some(m=>m.kind==="acceptance" && (m.capability==="assess"||m.capabilities?.includes("assess")))?obsolete("acceptance.assess"):undefined;
   function validate() {
+    if(migration) return migration;
     const missing=[...new Set([...required,...providers.map(p=>p.id),...bindings.map(b=>b.id),...hooks.filter(h=>h.mode==="required").map(h=>h.module)])]
       .filter(id=>!enabled(id));
     return missing.length?{...failure("EXTENSION_REQUIRED","UNKNOWN"),missing}:ok();
   }
   async function invoke(id,capability,input) {
+    if(migration) return migration;
     const mod=entries.get(id);
     if(!enabled(id)) return failure("EXTENSION_UNAVAILABLE","UNKNOWN");
     if(!mod.manifest.capabilities.includes(capability)) return failure("UNSUPPORTED_CAPABILITY");
     try {
       const result=await mod.run(capability,structuredClone(input));
+      if(mod.manifest.kind==="identity") {
+        const denied=legacyInput({actor:result?.value?.actor});
+        if(denied) return denied;
+      }
       if(!["READY","BLOCKED","UNKNOWN"].includes(result?.status)) return failure("EXTENSION_CONTRACT","UNKNOWN");
       return structuredClone(result);
     } catch {return failure("EXTENSION_ERROR","UNKNOWN");}
@@ -145,6 +156,7 @@ export function createExtensions({modules=[],hooks=[],bindings=[],providers=[],p
   // Декларация проекта не назначает код. Только доверенная регистрация
   // связывает запрос с доступной для чтения предметной проверкой.
   async function evaluate(action,scope) {
+    if(migration) return migration;
     const results=[];
     for(const {id,capability} of bindings.filter(row=>row.action===action)) {
       const result=await invoke(id,capability,{...scope,action,invocation:"binding"});
@@ -204,6 +216,7 @@ export function createExtensions({modules=[],hooks=[],bindings=[],providers=[],p
     return {...inspect(id),scope:"instance",validation:validate()};
   }
   async function dispatch(event,context,preview=false,progress=undefined) {
+    if(migration) return migration;
     if(!events.includes(event)) return failure("UNKNOWN_EVENT");
     const effects=[],completed=new Set();
     for(const hook of chain.filter(h=>h.event===event)) {
@@ -260,7 +273,7 @@ export function createExtensions({modules=[],hooks=[],bindings=[],providers=[],p
       return [h,mod?.dependencies.length?graph([h.module]).modules:mod];
     }));
   }
-  const registry=Object.freeze({signature,authority,authorityFor,affected,evaluate,provider:kind=>structuredClone(byKind.get(kind)),required:()=>[...required],list:()=>[...entries.keys()].map(inspect),inspect,validate,invoke,dispatch,
+  const registry=Object.freeze({get migration(){return migration&&structuredClone(migration)},signature,authority,authorityFor,affected,evaluate,provider:kind=>structuredClone(byKind.get(kind)),required:()=>[...required],list:()=>[...entries.keys()].map(inspect),inspect,validate,invoke,dispatch,
     enable:(id,confirmation)=>configure(id,true,confirmation),disable:(id,confirmation)=>configure(id,false,confirmation)});
   registries.add(registry);
   return registry;

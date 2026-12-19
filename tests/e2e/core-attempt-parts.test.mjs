@@ -13,7 +13,7 @@ async function split(t,protect=true,optional=false) {
   request.graph.units=[stage,task(unit)];
   tasks(request.graph.units.slice(1));
   Object.assign(options.finishFacts.criteria,{S:true,"T-02":true,"T-03":true,"T-04":true});
-  const api=open({inspectAttempt,outcomeFacts:{result:proof},publication:{authorize:()=>true,assess:()=>({result:proof})}});
+  const api=open({inspectAttempt,outcomeFacts:{result:proof},publication:{assess:()=>({result:proof})}});
   const attached=await call(api,request);
   const {stamp:active}=await call(api,{action:"activate",id,expected:attached.stamp});
   if(protect) await call(api,{action:"claim",id,unit,expected:active});
@@ -38,7 +38,14 @@ async function split(t,protect=true,optional=false) {
   async function disable(confirmAttemptAbsent) {
     const {policy}=ready(await api.read({action:"settings"}));
     put(".planstage/core.yaml",JSON.stringify({version:4,project:"store"}));
-    const client=open({projectBinding:undefined,acceptedPolicy:{coordination,policyHash:policy.policyHash},confirmAttemptAbsent});
+    const policyOptions={projectBinding:undefined,acceptedPolicy:{coordination,policyHash:policy.policyHash}};
+    let calls=0;
+    const legacy=open({...policyOptions,workFacts:{allowed:{}},confirmAttemptAbsent:()=>{calls++;}});
+    const blocked=await legacy.preview({action:"policy",expectedVersion:policy.version});
+    assert.equal(blocked.reasons[0].code,"CORE_ACCESS_MIGRATION_REQUIRED");
+    assert.equal(blocked.reasons[0].message,"workFacts.allowed");
+    assert.equal(calls,0);
+    const client=open({...policyOptions,confirmAttemptAbsent});
     const answer=await client.apply(await preview(client,{action:"policy",expectedVersion:policy.version}));
     if(answer.status!=="READY") put(".planstage/core.yaml",JSON.stringify({version:4,project:"store",coordination}));
     return answer;

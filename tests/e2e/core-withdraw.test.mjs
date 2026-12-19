@@ -28,10 +28,9 @@ async function example(t,plain=false) {
   const expected=await finish(o,f.stamp);
   const control={calls:0};
   const publication={
-    authorize:()=>true,assess:()=>({result:digest("test")}),
-    publish:()=>{control.calls++;return ok({reference:"mr"});},
-    observe:(origin)=>ok({origin,integrated:false,reference:"mr",base:A,target:"main"}),
-    stop:origin=>ok({origin,target:"main",base:A,head:B,reference:"mr",reason,sha256:digest("proof"),
+    assess:()=>({result:digest("test")}),
+    observe:origin=>{control.calls++;return ok({origin,integrated:false,reference:"mr",base:A,target:"main"});},
+    observeWithdrawal:origin=>ok({origin,target:"main",base:A,head:B,reference:"mr",reason,sha256:digest("proof"),
       stopped:{processes:true,jobs:true,queues:false,requests:true},absent:true,history:true,...control.patch})
   };
   const configure=client=>{
@@ -52,6 +51,15 @@ test("R30 P37 N15 отклонённый MR, позднее слияние, от
   const refused=await prepareRevision(other,{...revision,expected});
   assert.equal(refused.status,"UNKNOWN",JSON.stringify(refused.reasons));
   assert.equal(refused.reasons[0].code,"RECOVERY_REQUIRED");
+  const row=ready(await state.operation(request));
+  const saved=ready(await state.snapshot(row.request.effect.snapshot));
+  saved.choice.plan.settings.delivery.exactHead=false;
+  const legacy={...request,digest:digest({choice:saved.choice,operationId:request.operationId})};
+  let calls=0;
+  const old={...other,state:{...state,operation:async()=>ok(row),snapshot:async()=>ok(saved)},
+    publication:{...other.publication,observeWithdrawal:()=>{calls++;}}};
+  assert.equal((await withdrawClosure(legacy,old)).reasons[0].code,"CORE_POLICY_MIGRATION_REQUIRED");
+  assert.equal(calls,0);
   const withdraw=await withdrawClosure(request,other);
   assert.equal(withdraw.status,"UNKNOWN");
   assert.notEqual((await cancel(other,expected)).status,"READY");
@@ -125,7 +133,7 @@ test("P36 отмена с дельтами, отдельное подтверж�
   status(result,"READY");
   assert.deepEqual(await applyCancellation(cmd,o),result);
   assert.ok(existsSync(join(store,"openspec/changes",id)));
-  o.publication={authorize:()=>true};
+  o.publication={};
   const {request:key,bundle}=ready(await previewCancelledArchive(o,result.stamp));
   assert.equal(bundle.skipSpecs,true);
   assert.equal(bundle.skips.T,reason);
@@ -239,7 +247,7 @@ test("P36 общая ветка требует подтверждения неи
   unchangedSpecs=bundle.cancellation.specs;
   status(await run(),"READY");
   assert.equal(ready(await state.inspect(expected)).status,"cancelled");
-  assert.equal(control.calls,1);
+  assert.equal(control.calls,0);
 });
 
 test("P37 R30 потеря ответа после локального переноса продолжает закрытие вместо отзыва",async t=>{
@@ -250,7 +258,7 @@ test("P37 R30 потеря ответа после локального пере
     write&&(()=>{write();throw Error("interrupt");}));
   status(await advanceClosure(request,bundle,o),"UNKNOWN");
   state.progressClosure=progress;
-  o.publication.stop=()=>{throw Error("cannot withdraw");};
+  o.publication.observeWithdrawal=()=>{throw Error("cannot withdraw");};
   const result=await withdrawClosure(request,o);
   status(result,"READY");
   assert.ok(result.receipt);
@@ -262,14 +270,14 @@ test("R30 запрет остановки публикации и потеря �
   const {request,bundle}=ready(await previewClosure(o,expected));
   status(await advanceClosure(request,bundle,o),"UNKNOWN");
   control.patch={stopped:{processes:true,jobs:true,queues:true,requests:true}};
-  const stop=o.publication.stop;
+  const stop=o.publication.observeWithdrawal;
   let calls=0;
-  o.publication.stop=origin=>{calls++;return stop(origin);};
+  o.publication.observeWithdrawal=origin=>{calls++;return stop(origin);};
   o.publication.authorize=()=>false;
   status(await withdrawClosure(request,o),"BLOCKED");
   assert.equal(calls,0);
-  o.publication.authorize=()=>true;
-  o.publication.stop=origin=>{o.actor.revoked=true;return stop(origin);};
+  delete o.publication.authorize;
+  o.publication.observeWithdrawal=origin=>{o.actor.revoked=true;return stop(origin);};
   status(await withdrawClosure(request,o),"BLOCKED");
   assert.equal(ready(await state.inspect(expected)).pending.length,1);
 });
@@ -312,7 +320,7 @@ test("IV-5 P37 R30 отзыв после пропавшего ответа start
   const tomorrow=new Date();
   tomorrow.setDate(tomorrow.getDate()+1);
   o.now=()=>tomorrow;
-  o.publication.stop=origin=>ok({origin,reason,sha256:digest("proof"),history:true,absent:true,
+  o.publication.observeWithdrawal=origin=>ok({origin,reason,sha256:digest("proof"),history:true,absent:true,
     stopped:{processes:true,jobs:true,queues:true,requests:true}});
   const target=join(root,bundle.archive);
   mkdirSync(target,{recursive:true});

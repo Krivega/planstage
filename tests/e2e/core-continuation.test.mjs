@@ -148,7 +148,7 @@ test("П29 Р25. Сводка показывает последнюю точку
   assert.equal(unavailable.verify.source,"unavailable");
   assert.equal(unavailable.continuation.checks,undefined);
   assert.equal(unavailable.attempts[0].checks,undefined);
-  const limited=await read(open({...extra,observe:()=>({permissions:{history:false}})}));
+  const limited=await read(open({...extra,observe:({action})=>({status:action==="history"?"BLOCKED":"READY"})}));
   assert.equal(limited.continuation.status,"restricted");
   assert.equal(limited.attempts,undefined);
   writeFileSync(checkpoint(root),"corrupt");
@@ -295,7 +295,7 @@ test("Р23 Р29. После тайм-аута verify преемник сверя
   assert.deepEqual(key,{expected,operationId,digest});
   const resume={...work,action:"begin"};
   const limited=createPlanStageCore({...client("worker"),actor:{id:"bob",session:"b",workspace:"worker"},runners,
-    observe:()=>({permissions:{checks:false,history:false,recover:false}})});
+    observe:({action})=>({status:["checks","history","recover"].includes(action)?"BLOCKED":"READY"})});
   const summary=ready(await limited.read({action:"context",id:stamp.id,unit:step.unit}));
   assert.equal(summary.context.recoveries,undefined);
   assert.equal(summary.context.attempts,undefined);
@@ -390,7 +390,7 @@ test("Р29 Р26. Проверка до begin защищает исходные �
     assert.equal(context.resume.status,"UNKNOWN");
     assert.deepEqual(context.recoveries,[pending.recovery]);
     if(step.id===other) {
-      const limited=open({actor,observe:q=>q.id===id?{permissions:{history:false,checks:false}}:{}});
+      const limited=open({actor,observe:q=>q.id===id&&["history","checks"].includes(q.action)?{status:"BLOCKED"}:{}});
       const hidden=ready(await limited.read({action:"context",id:step.id,unit})).context;
       assert.equal(hidden.resume.status,"UNKNOWN");
       assert.equal(hidden.recoveries,undefined);

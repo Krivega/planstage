@@ -222,12 +222,18 @@ test('Поставка. Один архив и одинаковые случаи
       client: { project: 'demo', server: 'demo.invalid', read } }
     const rows = await runDeliveryTrial(trial)
     assert.equal(rows.length, 23)
-    const falseAllows = rows.filter(r => r.expected !== 'READY' && r.actual === 'READY').length
-    const falseDenials = rows.filter(r => r.expected === 'READY' && r.actual !== 'READY').length
-    assert.equal(falseAllows + falseDenials, 0, JSON.stringify(rows.filter(r => r.expected !== r.actual)))
-    assert.equal(trialExitCode(rows), 0, JSON.stringify(rows.filter(r => r.limitations.length || r.expected !== r.actual)))
-    await checkProtocol(rows,[source])
-    assert.deepEqual(run(0, trial), rows)
+    const legacy=['review','review-revoked','review-stale','source-ci','cancelled','retry','partial-jobs'];
+    for(const row of rows) {
+      if(legacy.includes(row.scenario)) {
+        assert.equal(row.actual,"UNKNOWN");
+        assert.deepEqual(row.limitations,["CORE_POLICY_MIGRATION_REQUIRED"]);
+      } else {
+        assert.equal(row.actual,row.expected,JSON.stringify(row));
+        assert.deepEqual(row.limitations,[]);
+      }
+    }
+    assert.equal(trialExitCode(rows),2);
+    assert.deepEqual(run(2,trial),rows);
     const summary = rows.map(r => [r.scenario, r.actorRole, r.actual, r.reasons])
     if (previous) assert.deepEqual(previous, summary)
     previous = summary
@@ -237,9 +243,8 @@ test('Поставка. Один архив и одинаковые случаи
     for(const [name,patch,status] of [
       ['plan',s=>{s.identity.authorized=false},'BLOCKED'],
       ['plan',s=>{delete s.stamp.generation},'UNKNOWN'],
-      ['review',s=>{s.reviews.complete=false},'UNKNOWN'],
-      ['review',s=>{s.reviews.records[0].input='different'},'BLOCKED'],
-      ['review',s=>{s.reviews.records[0].principal='alice'},'BLOCKED']
+      ['plan',s=>{s.deliveries.complete=false},'UNKNOWN'],
+      ['plan',s=>{s.deliveries.records[0].author='other'},'BLOCKED']
     ]) {
       const altered=await runDeliveryTrial({...trial,scenarios:[name],client:{...trial.client,read(input){
         const row=read(input);patch(row);return row;
@@ -526,8 +531,7 @@ test("v6 новый change проходит attach, activate, claim, begin, fini
   const {options,put}=project(root,{registry:"local",exclusivity:"task"});
   const resultHash=sha("60");
   const core=createPlanStageCore({...options,finishFacts:{criteria:{S:true}},archiveFacts:{required:true},
-    outcomeFacts:{result:resultHash},publication:{authorize:(_,route)=>route.mode==="local",
-      assess:()=>({result:sha(readFileSync(join(root,"src/timer")))})}});
+    outcomeFacts:{result:resultHash},publication:{assess:()=>({result:sha(readFileSync(join(root,"src/timer")))})}});
   const request=change(put,"trial",[{id:"S",kind:"stage",criterion:"Works",paths:["src/timer"]}]);
   const begun=await startWork(core,request,"S");
   assert.equal(begun.canEdit,true);

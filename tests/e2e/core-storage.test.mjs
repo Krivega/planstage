@@ -108,7 +108,7 @@ async function cancellation(t) {
   const project=await catalog(t);
   const {open,put,request,id,path}=project;
   const reason="Не требуется";
-  const config={archiveFacts:{required:false},publication:{authorize:()=>true}};
+  const config={archiveFacts:{required:false}};
   const api=open(config);
   put(path+"extra/notes.md","## Цель\r\nСм. [диаграмму](../plot.png)\r\n");
   put(path+"plot.png",Buffer.from([1,2,3]));

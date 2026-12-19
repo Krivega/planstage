@@ -1,3 +1,4 @@
+import {policyMigration} from "../migration.mjs";
 import { waitKey } from './links.mjs'
 import { validateDeliverySettings } from '../settings.mjs'
 import { digest } from '../hash.mjs'
@@ -246,6 +247,8 @@ const invalidPart = (code, message) => ({status:'BLOCKED', reasons:[{code,messag
 // Части считаются по обязательным результатам. Выбор отдельной необязательной
 // работы добавляет её ровно к одному запросу доказательств, не к приёмке плана.
 export function deliveryParts(plan, unit = 'plan', incoming = []) {
+  const legacy=policyMigration(plan.settings,'settings',true)
+  if(legacy) return legacy
   const rule = plan.settings?.delivery ?? {strategy:'none'}
   try { validateDeliverySettings(rule) } catch (error) {
     return invalidPart('DELIVERY_POLICY', 'Некорректный маршрут ' + error.message)
@@ -375,6 +378,10 @@ function verifyDelivery(part,row,target,need) {
  * @param {import('../types.js').Observation[]} observations
  * @returns {import('../types.js').CoreOperationResult<import('../types.js').DeliveryProof[]>} */
 export function verifyParts(parts,observations) {
+  for(const part of parts) {
+    const legacy=policyMigration({delivery:part.rule},"settings")
+    if(legacy) return legacy
+  }
   const reasons=[], proofs=[], used=new Set()
   const records=Array.isArray(observations)?observations.filter(r=>r?.kind==='delivery' && !r.superseded):[]
   for (const part of parts) {

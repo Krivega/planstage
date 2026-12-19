@@ -21,7 +21,7 @@ const preview=async(o,expected,unit="T-01")=>ready(await prepareFinish(o,{expect
 const key=({expected,operationId,digest})=>({expected,operationId,digest});
 function successor(client) {
   const b=client("b");
-  b.actor={...b.actor,id:"bob",actions:["recover"]};
+  b.actor={...b.actor,id:"bob"};
   return b;
 }
 
@@ -62,12 +62,12 @@ function twoLists() {
 
 // Имитация записи alpha.5. Воспроизводим старый граф и намерение через
 // журнал, поскольку новая версия не позволит активировать такую ссылку.
-async function oldFinish(t,partial=false) {
+async function oldFinish(t,partial=false,interruptFinish=true) {
   const {changeIntent,fileIdentities}=await installedModule("application/core-change-files");
   const {snapshotEntries}=await installedModule("kernel/revisions");
   const {sha256}=await installedModule("kernel/hash");
   const scope={kind:"task",id:"T-01"};
-  const f=await activeFinish(t,{...partial&&twoLists(),settings:{acceptance:{mode:"manual",scope}}});
+  const f=await activeFinish(t,partial?twoLists():{});
   const {state,client,changeDir,put}=f;
   const a=client("a");
   let {stamp}=f;
@@ -87,7 +87,7 @@ async function oldFinish(t,partial=false) {
   const decode=files=>Object.fromEntries(Object.entries(files).map(([k,v])=>[k,Buffer.from(v,"base64")]));
   const files=decode(after);
   const {graph,settings}=choice.effective;
-  settings.acceptance.scope.id=graph.settings.acceptance.scope.id="missing";
+  settings.acceptance=graph.settings.acceptance={mode:"manual",scope:{...scope,id:"missing"}};
   choice.input.action="revise";
   const bytes=files["stages.yaml"]=Buffer.from(JSON.stringify(graph));
   put("stages.yaml",bytes);
@@ -98,6 +98,7 @@ async function oldFinish(t,partial=false) {
     intent,snapshot,graphHash:sha256(bytes),scope:choice.scope
   })]));
 
+  if(!interruptFinish) return {...f,a,expected};
   const {request,saved,event:{digest:ignored,...details}}=pending;
   saved.before["stages.yaml"]=saved.after["stages.yaml"]=bytes.toString("base64");
   const hash=digest(saved);
@@ -131,33 +132,29 @@ async function oldFinish(t,partial=false) {
   return {...f,a,path,req:key(request),scope};
 }
 
-test("F2 сверка записанного finish на старом графе до исправления области",async t=>{
-  const {a,path,req,state,scope,read,put,original}=await oldFinish(t);
-  const {prepareRevision,applyRevision}=await installedModule("kernel/planning/updates");
-  const revise=expected=>prepareRevision(a,{action:"revise",id:expected.id,expected,graph:{settings:{acceptance:{scope}}}});
+test("F2 сверка старой политики не фиксирует результат и не повторяет запись",async t=>{
+  const {a,path,req,state,read,original}=await oldFinish(t);
   const inode=statSync(path).ino;
-  assert.deepEqual(read(a),Buffer.from(original.replace("[ ]","[x]")));
-  fail(await revise(req.expected),"UNKNOWN","RECOVERY_REQUIRED");
-  const graph=read(a,"stages.yaml");
-  put("stages.yaml",Buffer.concat([graph,Buffer.from(" ")]));
-  fail(await reconcile(req,a),"BLOCKED","CHANGE_CHANGED");
-  put("stages.yaml",graph);
-  a.finishFacts.criteria["T-01"]=false;
-  fail(await reconcile(req,a),"BLOCKED","CRITERION_REQUIRED");
-  assert.equal(ready(await state.inspect(req.expected)).pending.length,1);
-  a.finishFacts.criteria["T-01"]=true;
-  const result=ready(await reconcile(req,a));
-  assert.equal(result.status,"READY");
-  assert.deepEqual(ready(await reconcile(req,a)),result);
+  fail(await reconcile(req,a),"BLOCKED","CORE_POLICY_MIGRATION_REQUIRED");
   assert.equal(statSync(path).ino,inode);
   assert.deepEqual(read(a),Buffer.from(original.replace("[ ]","[x]")));
-  const current=ready(await state.inspect(req.expected));
-  assert.deepEqual(current.pending,[]);
-  assert.equal(current.events.filter(e=>e.type==="finish").length,1);
-  fail(await prepareFinish(a,{expected:current.stamp,unit:"T-02"}),"BLOCKED","INVALID_SETTINGS");
-  const p=ready(await revise(current.stamp));
-  ready(await applyRevision(a,{...p.input,digest:p.digest,operationId:p.operationId}));
-  assert.deepEqual(p.effective.settings.acceptance.scope,scope);
+  assert.equal(ready(await state.inspect(req.expected)).pending.length,1);
+});
+
+test("Переход активной редакции v6 требует нового просмотра и сохраняет прежний снимок",async t=>{
+  const {a,expected,state}=await oldFinish(t,false,false);
+  const {prepareRevision,applyRevision}=await installedModule("kernel/planning/updates");
+  const input={action:"revise",id:expected.id,expected,graph:{settings:{}}};
+  const old=ready(await state.inspect(expected)).events.at(-1).snapshot;
+  const prior=ready(await state.snapshot(old));
+  fail(await prepareRevision(a,input),"BLOCKED","CORE_POLICY_MIGRATION_REQUIRED");
+  const p=ready(await prepareRevision(a,{...input,replaceLegacySettings:true}));
+  assert.equal(p.scope.replacedSettings.acceptance.mode,"manual");
+  assert.ok(p.diff.some(row=>row.path==="stages.yaml" && !row.after.includes("acceptance")));
+  const next=ready(await applyRevision(a,{...p.input,digest:p.digest,operationId:p.operationId}));
+  assert.equal(next.stamp.revision,expected.revision+1);
+  assert.deepEqual(ready(await state.snapshot(old)),prior);
+  ready(await prepareFinish(a,{expected:next.stamp,unit:"T-01"}));
 });
 
 test("F2 сверка старого графа не дописывает частичную отметку",async t=>{
@@ -165,7 +162,7 @@ test("F2 сверка старого графа не дописывает час
   const before=read(a,"work/ui.md");
   assert.ok(read(a,"work/api.md").includes("[x]"));
   assert.ok(before.includes("[ ]"));
-  fail(await reconcile(req,a),"BLOCKED","INVALID_SETTINGS");
+  fail(await reconcile(req,a),"BLOCKED","CORE_POLICY_MIGRATION_REQUIRED");
   assert.deepEqual(read(a,"work/ui.md"),before);
   assert.equal(ready(await state.inspect(req.expected)).pending.length,1);
 });
@@ -294,7 +291,7 @@ test("R29 внешний исход, тайм-аут, неверный отве�
   assert.equal(ready(await reconcile(req,b)).status,"BLOCKED");
   const vote=await begin("approve","review");
   b.resolveOutcome=()=>({...vote,status:"READY",final:true,sha256:digest("proof")});
-  assert.notEqual((await reconcile(vote,b)).status,"READY");
+  fail(await reconcile(vote,b),"BLOCKED","CORE_POLICY_MIGRATION_REQUIRED");
   assert.equal(ready(await state.inspect(stamp)).pending.length,1);
 });
 

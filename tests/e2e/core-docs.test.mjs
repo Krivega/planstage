@@ -28,10 +28,10 @@ test("Просмотр навыка и подключения из справо�
 
 test("N04 N14 просмотр схемы и условия поставки из руководства доступны клиенту",async t=>{
   const {options,request,pkg,id}=await catalog(t);
-  const api=example("configuration","deliveryClient",pkg)(options,{main:{preservation:true,jobs:{tests:true}}});
+  const api=example("configuration","deliveryClient",pkg)(options,{main:{preservation:true}});
   const inspect=example("configuration","previewSchema",pkg);
   assert.deepEqual(ready(await inspect(api,"schema: spec-driven\n")).affected,[]);
-  request.graph.settings={delivery:{strategy:"stage",provider:"git",target:"main",exactHead:true,jobs:["tests"]}};
+  request.graph.settings={delivery:{strategy:"stage",provider:"git",target:"main"}};
   const draft=await call(api,request);
   await call(api,{id,action:"activate",expected:draft.stamp});
 });
@@ -75,7 +75,7 @@ test("P42. Восстановление из статьи сохраняет и�
   const {pkg,request,open,id,unit}=await catalog(t);
   const recover=example("decisions","recoverPublished",pkg);
   const result="a".repeat(64);
-  const api=open({outcomeFacts:{result},publication:{authorize:(_,route)=>route.mode==="local",assess:()=>({result})}});
+  const api=open({outcomeFacts:{result},publication:{assess:()=>({result})}});
   const {stamp}=await call(api,request);
   const active=await call(api,{id,action:"activate",expected:stamp});
   const {stamp:expected}=await call(api,{id,unit,action:"finish",expected:active.stamp});

@@ -1,3 +1,4 @@
+import {migration,savedMigration,replacementBase} from "../kernel/migration.mjs";
 import {randomUUID} from "node:crypto";
 import {writeFileSync} from "node:fs";
 import {join} from "node:path";
@@ -90,13 +91,15 @@ function archivePolicy(options) {
 }
 
 function verifyFacts(options,choice) {
+  const legacy=migration(options);
+  if(legacy) unwrap(legacy);
   if(choice.archivePolicy!==undefined)
     requireChange(choice.archivePolicy===archivePolicy(options),"ARCHIVE_POLICY");
-  const {reviews,reviewsComplete,...facts}=options.revisionFacts??{};
+  const facts=options.revisionFacts??{};
   requireChange(choice.factHash===digest({facts,proofs:options.proofs,actor:options.actor}),"STALE_PROPOSAL");
   const result=revisionAdmission(choice.scope,options.revisionFacts,now(options),choice.input.id);
   if(result.status!=="READY") unwrap({status:result.status,reasons:result.reasons});
-  requireChange(same(choice.scope.admission.votes,result.votes),"APPROVAL_CHANGED");
+
 }
 
 function guard(options,binding,snapshot,phase) {
@@ -116,6 +119,10 @@ async function propose(options,input,operationId,context) {
   const {binding,change,schemaHash,copy}=context;
   const {current,project,policy,prior}=await currentRevision(options,input,binding);
   const {id,action,expected,mapping={},exclusions={}}=input;
+  const legacy=savedMigration(current);
+  if(legacy && !(action==="revise" && input.replaceLegacySettings===true && input.graph?.settings))
+    unwrap(legacy);
+  if(input.replaceLegacySettings && !legacy) unwrap(failure("INVALID_REQUEST"));
   const proof=bindingProof(binding,schemaHash);
   // Новый источник допускается только как предмет явного revise.
   // Обе привязки входят в предложение и его отпечаток, а действующие
@@ -127,8 +134,8 @@ async function propose(options,input,operationId,context) {
   const before=changeFiles(change);
   requireChange(before["stages.yaml"],"GRAPH_REQUIRED");
   const saved=unwrap(readStageGraph(binding,{...options.projectBinding,id,fingerprint:binding.fingerprint,
-    graphHash:sha256(before["stages.yaml"])},options.policy?.declarations,{forRevision:true}));
-  const effective=unwrap(resolveSettings(project,saved,input.graph,options.policy?.constraints,id));
+    graphHash:sha256(before["stages.yaml"])},options.policy?.declarations,{forRevision:true,replaceLegacy:!!legacy}));
+  const effective=unwrap(resolveSettings(project,legacy?replacementBase(saved):saved,input.graph,options.policy?.constraints,id));
   const {graph}=effective;
   const bytes=patchBytes(before["stages.yaml"],saved,graph);
   const after={...before,"stages.yaml":bytes};
@@ -153,7 +160,7 @@ async function propose(options,input,operationId,context) {
   const readiness=unwrap(revisionReadiness(candidate));
   Object.assign(candidate,readiness);
   const diff=fileDiff(before,after);
-  const {reviews,reviewsComplete,...inputs}=facts;
+
   const archive=archivePath(options,binding);
   const policyInput=editing?undefined:archivePolicy(options);
   const archiveRequired=editing?undefined:current.archiveRequired===true || policyInput;
@@ -165,11 +172,20 @@ async function propose(options,input,operationId,context) {
     requireChange(archivePath(options,binding)===archive,"ARCHIVE_CHANGED");
   }
   candidate.specEffects=specEffects;
-  const scope=unwrap(reviewRevision(current,candidate,expected));
+  // При явном переходе старые голоса остаются в истории. Обычная
+  // сверка входов, покрытия и текущей редакции сохраняется.
+  const baseline=legacy?{...current,scope:undefined,graph:replacementBase(current.graph),
+    effective:{obligations:{checks:current.effective.obligations.checks}}}:current;
+  const scope=unwrap(reviewRevision(baseline,candidate,expected));
+  if(legacy) {
+    scope.replacedSettings=current.graph.settings;
+    if(!scope.changed.includes("policy")) scope.changed.push("policy");
+    if(!scope.reasons.includes("COMMON_TERMS")) scope.reasons.push("COMMON_TERMS");
+  }
   const history=unwrap(revisionHistory(current,candidate,scope));
   const choice={input,actor:options.actor.id,proof,schemaChange,policy,prior,archive,archivePolicy:policyInput,archiveRequired,controls,writes:diff.map(r=>r.path),
-    specs,specEffects,effective,tasks,preparation,deltas,links,...readiness,scope,firstApproval:current.firstApproval??"activate",
-    factHash:digest({facts:inputs,proofs:options.proofs,actor:options.actor}),...history};
+    specs,specEffects,effective,tasks,preparation,deltas,links,...readiness,scope,
+    factHash:digest({facts,proofs:options.proofs,actor:options.actor}),...history};
   const entries=snapshotEntries({before,after});
   // Голоса могут поступить после просмотра. Они подтверждают target и
   // сверяются отдельно, в том числе перед каждой попыткой условной записи.
@@ -253,6 +269,8 @@ export function applyRevision(options,input) {
     if(prior) {
       const result=unwrap(await state.outcome(expected,operationId));
       requireChange(result.digest===fingerprint && prior.type===action && prior.inputHash===digest(body),"OPERATION_CONFLICT");
+      const legacy=savedMigration(unwrap(await state.snapshot(prior.snapshot)).choice);
+      if(legacy) unwrap(legacy);
       return ok({stamp:result.stamp,intent:prior.intent,snapshot:prior.snapshot});
     }
     return withVerifiedBinding(options,{id},context=>attempt(async()=>{
@@ -262,6 +280,13 @@ export function applyRevision(options,input) {
         const {request,events}=pending;
         requireChange(request.digest===fingerprint && events[0].inputHash===digest(body),"OPERATION_CONFLICT");
         const snapshot=unwrap(await state.snapshot(request.effect.snapshot));
+        const legacy=savedMigration(snapshot.choice);
+        if(legacy) unwrap(legacy);
+        const base=plan.events.findLast(e=>["activate","revise","prepare"].includes(e.type));
+        const source=unwrap(await state.snapshot(base.snapshot)).choice;
+        const previous=savedMigration(source);
+        if(previous && !(body.replaceLegacySettings===true && action==="revise" && body.graph?.settings &&
+          same(snapshot.choice.scope.replacedSettings,source.effective.graph.settings))) unwrap(previous);
         requireChange(same(snapshot.choice.proof,bindingProof(binding,context.schemaHash)),"OPENSPEC_CHANGED");
         return commitRevision(options,binding,request,events,snapshot,false);
       }
@@ -278,7 +303,7 @@ export function applyRevision(options,input) {
         request.effect={snapshot:ref,external:false,origin:origin(binding),before:preview.before,after:preview.after};
       const {history,invalidated,scope,intent}=preview;
       const event=coreEvent(request,action,options.actor.id,{intent,snapshot:ref,graphHash:sha256(snapshot.after["stages.yaml"]),
-        inputHash:digest(body),mapping:body.mapping??{},exclusions:preview.exclusions,history,invalidated,scope,firstApproval:snapshot.choice.firstApproval});
+        inputHash:digest(body),mapping:body.mapping??{},exclusions:preview.exclusions,history,invalidated,scope});
       return commitRevision(options,binding,request,[event],saved,true);
     }));
   });

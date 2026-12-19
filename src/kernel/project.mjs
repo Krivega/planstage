@@ -1,3 +1,4 @@
+import {migration,replacementBase} from "./migration.mjs";
 import {parseDocument} from "yaml";
 import {join} from "node:path";
 import {safe,stat} from "../config/roots.mjs";
@@ -57,23 +58,12 @@ export function caseSensitiveRoot(root) {
 const record=value=>value!==null && typeof value==="object" &&
   [Object.prototype,null].includes(Object.getPrototypeOf(value));
 
-function invalidPermissions(row) {
-  const facts=row.facts??row;
-  return Object.hasOwn(facts,"permissions") && !record(facts.permissions);
-}
-
 export function observationFailure(row,code,{revision,stamp}) {
   if(!record(row)) return failure(code,"UNKNOWN");
   const blocked=row.status==="BLOCKED";
   if(row.facts!==undefined && !record(row.facts)) return failure(code,blocked?"BLOCKED":"UNKNOWN");
-  if(invalidPermissions(row)) {
-    const invalid=failure("PERMISSIONS_INVALID","UNKNOWN");
-    if(!blocked) return invalid;
-    const denied=failure(code);
-    denied.reasons[0].status="BLOCKED";
-    denied.reasons.push({...invalid.reasons[0],status:"UNKNOWN"});
-    return denied;
-  }
+  const legacy=migration({facts:row.facts??row})??migration(row.facts??row);
+  if(legacy) return legacy;
   if(row.status!==undefined && row.status!=="READY") return failure(code,blocked?"BLOCKED":"UNKNOWN");
   if(row.revision!==undefined && row.revision!==revision ||
     row.stamp!==undefined && (!record(row.stamp) || !stamp || digest(row.stamp)!==digest(stamp)))
@@ -98,12 +88,12 @@ export async function observations(options,project,actor,revision,scopes) {
         Object.hasOwn(row,"status") && !["READY","BLOCKED","UNKNOWN"].includes(row.status) ||
         row.revision!==undefined && row.revision!==revision ||
         row.facts!==undefined && !record(row.facts)) return;
+      const legacy=migration({facts:row.facts??row})??migration(row.facts??row);
+      if(legacy) throw Object.assign(Error(),{result:legacy});
       const {key:responseKey,revision:responseRevision,...observation}=row;
-      // Расширение координации объединяет только подтверждённые карты прав.
-      if(row.status!=="BLOCKED" && invalidPermissions(row)) observation.status="UNKNOWN";
       return structuredClone(observation);
     });
-  } catch {return [];}
+  } catch(error) {if(error.result) throw error;return [];}
 }
 
 export function singleObserver(options) {
@@ -206,7 +196,7 @@ export function readBoundProject(options,binding=options.projectBinding) {
   return readProjectConfig(options.root,options.projectBinding,binding,options.policy?.declarations);
 }
 
-export function readStageGraph(binding,expected,client,{forRevision=false}={}){
+export function readStageGraph(binding,expected,client,{forRevision=false,replaceLegacy=false}={}){
   const path="openspec/changes/"+binding.id+"/stages.yaml";
   try{
     if(!expected?.graphHash||!expected.project||!expected.fingerprint) return failure("GRAPH_UNCONFIRMED","UNKNOWN",path);
@@ -219,7 +209,7 @@ export function readStageGraph(binding,expected,client,{forRevision=false}={}){
     if(raw===null) return failure("GRAPH_MISSING","UNKNOWN",path);
     if(sha256(raw)!==expected.graphHash) return failure("GRAPH_CHANGED","BLOCKED",path);
     const value=strictYaml(raw,path);
-    if(forRevision) validateSavedGraph(value);
+    if(forRevision) validateSavedGraph(replaceLegacy?replacementBase(value):value);
     else validateStageGraph(value,binding.id);
     return {status:"READY",value};
   }catch(error){ return configError(path,error); }

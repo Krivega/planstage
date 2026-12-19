@@ -13,6 +13,7 @@ const {buildWaits}=await installedModule("kernel/decision/waits");
 const {workAdmission}=await installedModule("kernel/decision/execution");
 const {deliveryParts,bindParts,verifyParts}=await installedModule("kernel/decision/delivery");
 const {localGitEvidence}=await installedModule("kernel/decision/git");
+const {decide}=await installedModule("kernel/decision/public");
 const {evaluateOutcome}=await installedModule("kernel/decision/decide");
 const {outcomeTarget}=await installedModule("kernel/decision/basis");
 const {clientOutcome}=await installedModule("application/core-access");
@@ -62,6 +63,26 @@ const status=(decision,expected)=>assert.equal(decision.status,expected,JSON.str
 const vote=(p,patch={})=>({...common,kind:"acceptance",type:"acceptance",id:"carol",principal:"carol",
   subject:planSubject,source:"user",decision:"approved",target:outcomeTarget(p,patch.subject??planSubject),...patch});
 
+test("01. Второй набор фактов не подменяет исходный план при закрытии",()=>{
+  const plan={...fixture(),version:6};
+  const input={plan,action:"complete",evidence:[]};
+  status(decide(input),"READY");
+  for(const [patch,code,path] of [
+    [{allowed:{A:false}},"CORE_ACCESS_MIGRATION_REQUIRED","facts.allowed.A"],
+    [{beginReviews:{}},"CORE_POLICY_MIGRATION_REQUIRED","facts.beginReviews"]
+  ]) {
+    const result=decide({...input,plan:{...plan,facts:{...plan.facts,...patch}},facts:plan.facts});
+    status(result,"BLOCKED");
+    assert.equal(result.reasons[0].code,code);
+    assert.equal(result.reasons[0].message,path);
+  }
+  for(const patch of [{facts:plan.facts},{now:plan.now}]) {
+    const result=decide({...input,plan:{...plan,facts:{...plan.facts,criteria:{}}},...patch});
+    status(result,"BLOCKED");
+    assert.equal(result.reasons[0].code,"INVALID_INPUT");
+  }
+});
+
 test("N24 R13 P40 feature/catalog и stable до начала S-02, итоговый MR ждёт приёмки плана",()=>{
   const plan=deliveryPlan(stable);
   const [a,b,c,d,final]=rows(plan);
@@ -71,7 +92,7 @@ test("N24 R13 P40 feature/catalog и stable до начала S-02, итогов
   const canBeginS02=e=>admission(plan,e).status==="READY";
   assert.equal(canBeginS02([a,final]),false);
   assert.equal(canBeginS02([a,b,final]),true);
-  status(outcome(plan,[a,b,c,d,final],"accept"),"BLOCKED");
+  status(outcome(plan,[a,b,c,d,final]),"BLOCKED");
   final.integrated=true;
   status(outcome(plan,[a,b,c,final]),"UNKNOWN");
   status(outcome(plan,[a,b,c,d,final]),"READY");
@@ -88,20 +109,6 @@ test("N20 N22 четыре маршрута этапов, чужая цель, �
     status(outcome(p,[a,b]),final?"UNKNOWN":"READY");
     status(outcome(p,[a,{...b,input:a.input,id:a.id},...final?[final]:[]]),"BLOCKED");
   }
-});
-test("N14 исходный SHA и вершина проверки CI, замена задания и неполный ответ",()=>{
-  const p=deliveryPlan({...direct,jobs:["test"],workflow:{requireSuccessfulCI:true},exactHead:true});
-  const [a]=rows(p);
-  const parts=bindParts(p,ready(deliveryParts(p,"S-01")));
-  const job={name:"test",revision:a.output,passed:true};
-  const check=(jobs,extra={})=>verifyParts(parts,[{...a,jobs,jobsComplete:true,...extra}]);
-  status(check([job],{jobsComplete:false}),"UNKNOWN");
-  status(check([{...job,revision:a.input}]),"BLOCKED");
-  status(check([job,{...job,name:"build",cancelled:true}]),"BLOCKED");
-  status(check([job],{output:a.input}),"BLOCKED");
-  const [proof]=ready(check([job,{...job,superseded:true}]));
-  assert.equal(proof.input,a.input);
-  assert.equal(proof.output,a.output);
 });
 test("Подтверждённый finish и реальный Git, коммит остаётся в истории после отмены",async t=>{
   const {client,root,stamp,git}=await activeFinish(t,{units:chain,rows:chain,
@@ -135,61 +142,6 @@ test("Подтверждённый finish и реальный Git, коммит 
   commit("Undo");
   status(await observe(),"BLOCKED");
 });
-test("P31 N25 R05 два автора, сеансы, внешний доступ, отзыв и неизвестное авторство",async()=>{
-  const p=fixture({settings:{acceptance:{mode:"independent"}}});
-  const approvals=["alice","bob"].flatMap(principal=>["x","y"].map(id=>vote(p,{id:principal+id,principal,independent:true})));
-  const extra=vote(p,{independent:true});
-  status(outcome(p,approvals),"BLOCKED");
-  status(outcome(p,[...approvals,extra]),"READY");
-  status(outcome(p,[{...extra,revoked:true}]),"BLOCKED");
-  status(await clientOutcome({authorize:()=>true},p,approvals,"accept"),"BLOCKED");
-  status(await clientOutcome({authorize:()=>false},p,[extra],"accept"),"BLOCKED");
-  p.facts.authorsComplete=false;
-  status(outcome(p,[extra]),"UNKNOWN");
-});
-test("Семь режимов, все группы, источник и кворум по разным principal",()=>{
-  for(const mode of ["none","automatic","manual","independent","agent","external","combined"]) {
-    const approvals=[{source:"user",quorum:2},{sources:["github","gitlab"]}];
-    const p=fixture({settings:{acceptance:{mode,...(mode==="combined"&&{approvals})}}});
-    const user=vote(p,{independent:true}),other=vote(p,{id:"d",principal:"d"}),remote=vote(p,{source:"github"});
-    const agent=vote(p,{source:"agent",reportVerified:true});
-    const evidence={none:[],automatic:[],manual:[user],independent:[user],agent:[agent],external:[remote],
-      combined:[user,other,remote]}[mode];
-    const decision=outcome(p,evidence);
-    status(decision,"READY");
-    assert.equal(Boolean(decision.automatic),mode==="automatic");
-    if(evidence.length) status(outcome(p,evidence.slice(1)),"BLOCKED");
-    if(mode==="combined") status(outcome(p,[user,{...user,id:"new-session"},remote]),"BLOCKED");
-    if(mode==="agent") status(outcome(p,[{...agent,reportVerified:false}]),"BLOCKED");
-    if(mode==="manual") status(outcome(p,[remote]),"BLOCKED");
-  }
-});
-test("N30 N31 ревью замысла, кода и приёмка имеют разные основания",()=>{
-  const subject={kind:"stage",id:"S-01"};
-  const rule={subject,source:"user",type:"code",actions:["accept","complete"],independent:true};
-  const p=fixture({settings:{review:{rules:[rule]},acceptance:{mode:"manual"}}});
-  const approval=vote(p),code=vote(p,{subject,kind:"review",type:"code",independent:true});
-  for(const action of ["accept","complete"]){
-    status(outcome(p,[approval,{...code,type:"architecture"}],action),"BLOCKED");
-    status(outcome(p,[code],action),"BLOCKED");
-    status(outcome(p,[approval,code],action),"READY");
-    status(outcome(p,[approval,code,{...code,decision:"rejected"}],action),"BLOCKED");
-  }
-  p.facts.result=digest("changed");
-  status(outcome(p,[approval,code]),"BLOCKED");
-});
-test("P41 приёмка только задачи при незавершённом втором этапе",()=>{
-  const subject={kind:"task",id:"T"};
-  const p=fixture({units:[...stages,{...subject,parent:"S-01",criterion:"works"}],
-    settings:{acceptance:{mode:"manual"},delivery:epic}});
-  p.subject=subject;
-  delete p.progress["S-02"];
-  const evidence=[vote(p,{subject}),...rows(p,"T")];
-  status(outcome(p,evidence,"accept"),"READY");
-  status(outcome(p,evidence),"BLOCKED");
-  p.progress["S-02"]="done";
-  status(outcome(p,[evidence[0],...rows(p)]),"BLOCKED");
-});
 test("P39 проходят API и UI, общий сценарий нарушен, complete.enabled не отменяет проверок",async t=>{
   const {root}=temporaryProject(t);
   const p=fixture({checks:["API","UI","ALL"].map(id=>({id,type:"e2e"})),
@@ -208,7 +160,7 @@ test("Дополнительные условия complete, подтвержде
       constraints:{complete:{require:["release"]}}});
     const release={...common,kind:"release",target:outcomeTarget(p,planSubject),source:"external",id:"v1",version:"1",passed:true};
     const deployment={...release,kind:"deployment",environment:"prod"};
-    status(outcome(p,[],"accept"),"READY");
+    status(outcome(p,[],"accept"),"BLOCKED");
     status(outcome(p),"UNKNOWN");
     status(outcome(p,[release]),enabled?"UNKNOWN":"READY");
     if(enabled) status(outcome(p,[release,{...deployment,version:"2"}]),"BLOCKED");
@@ -289,7 +241,7 @@ test("Неполные сведения о цели и недоступный и
   status(admission(p,[a,{...b,observedAt:"2026-12-19T10:00:00Z"}]),"UNKNOWN");
 });
 test("Происхождение, контрольная сумма и срок дополнительного свидетельства",()=>{
-  const p=fixture({settings:{acceptance:{require:["planning"]}}});
+  const p=fixture({settings:{complete:{require:["planning"]}}});
   const row={...common,kind:"planning",source:"artifact",target:outcomeTarget(p,planSubject),
     id:"run",passed:true,checksum:digest("report")};
   p.facts.logs={run:JSON.stringify("report")};
@@ -297,21 +249,6 @@ test("Происхождение, контрольная сумма и срок 
   status(outcome(p,[{...row,source:"unregistered"}]),"BLOCKED");
   status(outcome(p,[{...row,checksum:digest("changed")}]),"BLOCKED");
   status(outcome(p,[{...row,expiresAt:now}]),"UNKNOWN");
-});
-test("N30 ревью из нескольких слоёв, минимумы групп, отозванное согласование и изменившийся результат",()=>{
-  const code={source:"user",type:"code",actions:["accept"]};
-  const acceptance={mode:"none"};
-  const p=fixture({settings:{acceptance,review:{groups:[{minimum:2,rules:[code,{...code,source:"agent"},
-    {...code,source:"external"}]}]}},constraints:{review:{rules:[{...code,source:"github",actions:["complete"]}]}}});
-  const user=vote(p,{kind:"review",type:"code"}),agent={...user,source:"agent",reportVerified:true};
-  const github={...user,source:"github"};
-  status(outcome(p,[user,agent],"accept"),"READY");
-  status(outcome(p,[user,agent]),"BLOCKED");
-  status(outcome(p,[user,agent,github]),"READY");
-  status(outcome(p,[user,agent,{...github,revoked:true}]),"BLOCKED");
-  status(outcome(p,[user,github]),"BLOCKED");
-  p.stamp.policyRevision++;
-  status(outcome(p,[user,agent,github]),"BLOCKED");
 });
 test("Группы, серия и ручное подтверждение без ветки",()=>{
   for(const delivery of [{...direct,strategy:"group",groups:[["S-01","S-02"]]},
@@ -330,8 +267,7 @@ test("Группы, серия и ручное подтверждение без
   }
 });
 test("Путь от attach и finish до решения complete. Активный резерв, отзыв и смена результата",async t=>{
-  const {client,stamp}=await activeFinish(t,{units:[stages[0]],rows:[stages[0]],
-    settings:{acceptance:{mode:"manual"}}});
+  const {client,stamp}=await activeFinish(t,{units:[stages[0]],rows:[stages[0]]});
   const options=client("one");
   const finish=ready(await prepareFinish(options,{expected:stamp,unit:"S-01"}));
   const {stamp:expected}=ready(await applyFinish(options,finish));
@@ -343,39 +279,13 @@ test("Путь от attach и finish до решения complete. Активн�
   const snapshot=()=>coveragePlan(outcomeSnapshot(work,options),options);
   const p=snapshot();
   const approval=vote(p,{subject:{kind:"plan",id:expected.id},observedAt:p.now});
-  status(await clientOutcome(options,p,[approval],"complete"),"READY");
-  status(outcome({...p,leases:[{}]},[approval]),"BLOCKED");
-  status(outcome({...p,results:{"S-01":digest("new")}},[approval]),"BLOCKED");
+  status(await clientOutcome(options,p,[],"complete"),"READY");
+  status(outcome({...p,leases:[{}]},[]),"BLOCKED");
+  const changed=outcome({...p,results:{"S-01":digest("new")}});
+  assert.notEqual(changed.basis?.target,outcome(p).basis.target);
   status(outcome(p,[{...approval,revoked:true}]),"BLOCKED");
   options.finishFacts.criteria["S-01"]=false;
-  status(outcome(snapshot(),[approval]),"BLOCKED");
-});
-test("Приёмка этапов по отдельности и проверка основания голоса после смены результата",()=>{
-  const p=fixture({settings:{acceptance:{mode:"manual",scope:"stage"}}});
-  const [a,b]=stages.map(({id,kind})=>vote(p,{subject:{id,kind}}));
-  status(outcome(p,[a]),"BLOCKED");
-  status(outcome(p,[a,b]),"READY");
-  p.results["S-02"]=digest("new");
-  status(outcome(p,[a,b]),"BLOCKED");
-  status(outcome(p,[a,vote(p,{subject:b.subject})]),"READY");
-});
-test("Режим без отдельного акта не скрывает отозванное ревью кода и опровержение критерия",()=>{
-  const p=fixture({settings:{review:{rules:[{type:"code",source:"user"}]}}});
-  const approved=vote(p,{kind:"review",type:"code"});
-  status(outcome(p,[approved]),"READY");
-  status(outcome(p,[approved,{...approved,revoked:true}]),"BLOCKED");
-  p.facts.criteria["S-01"]=false;
-  status(outcome(p,[approved]),"BLOCKED");
-});
-test("Результат не подменяет согласование редакции из 10",()=>{
-  const p=fixture({settings:{review:{plan:{required:true,type:"architecture",source:"user"}}}});
-  const target=digest("approval");
-  p.intentTarget=target;
-  p.intentFacts={reviewsComplete:true,reviews:[{target,principal:"alice",id:"alice",source:"user",
-    type:"architecture",at:now,authorized:true,decision:"approved"}]};
-  status(outcome(p),"READY");
-  p.intentFacts.reviews[0].revoked=true;
-  status(outcome(p,[vote(p,{kind:"review",type:"code"})]),"BLOCKED");
+  status(outcome(snapshot(),[]),"BLOCKED");
 });
 test("Поставка задачи не обходит критерий составного этапа",()=>{
   const units=[...chain,{id:"T",kind:"task",parent:"S-01",criterion:"Works"}];
@@ -385,20 +295,6 @@ test("Поставка задачи не обходит критерий сос�
   status(workAdmission(p,chain[1]),"BLOCKED");
   p.progress["S-01"]="done";
   status(workAdmission(p,chain[1]),"READY");
-});
-test("N14 проверка новой вершины сохраняет исходную поставку, прежний CI не переносится",()=>{
-  const p=deliveryPlan({...direct,exactHead:true,jobs:["build"]});
-  const evidence=rows(p).map(row=>({...row,jobsComplete:true,jobs:[{name:"build",revision:row.output,passed:true}]}));
-  const before=outcome(p,evidence);
-  status(before,"READY");
-  p.facts.targetHeads.main=sha("B");
-  status(outcome(p,evidence),"BLOCKED");
-  for(const row of evidence) row.output=p.facts.targetHeads.main;
-  status(outcome(p,evidence),"BLOCKED");
-  for(const row of evidence) row.jobs[0].revision=row.output;
-  const after=outcome(p,evidence);
-  status(after,"READY");
-  assert.deepEqual(after.basis.deliveries.map(row=>row.input),before.basis.deliveries.map(row=>row.input));
 });
 test("R16 совокупность связей delivered не позволяет зачесть один коммит дважды",()=>{
   const units=[...stages,{...stage("S-03"),dependsOn:["S-01","S-02"]}];
@@ -414,6 +310,7 @@ test("R16 совокупность связей delivered не позволяе�
 });
 test("R16 межплановая поставка требует свидетельств действующей редакции при начале и приёмке",()=>{
   const p=fixture(),supplier=fixture({settings:{delivery:direct}});
+  supplier.now=new Date().toISOString();
   supplier.stamp.id="api";
   const subject=({stamp:{project,store,id,generation,revision}})=>({key:{project,store,id,generation},revision,
     kind:"stage",id:"S-01"});
@@ -435,39 +332,11 @@ test("R16 межплановая поставка требует свидете�
   supplier.facts.evidence=rows(supplier,"S-01");
   expect("UNKNOWN");
 });
-test("R16 отзыв отдельной записью исключает прежнее ревью замысла в обоих порядках",()=>{
-  const rule={required:true,source:"user",type:"architecture"};
-  const p=fixture({settings:{review:{plan:rule}}});
-  const target=p.intentTarget=digest("proposal");
-  const approved={target,principal:"alice",id:"alice",source:"user",type:"architecture",at:now,authorized:true,decision:"approved"};
-  const revoked={...approved,revoked:true};
-  for(const reviews of [[approved,revoked],[revoked,approved]]) {
-    p.intentFacts={reviewsComplete:true,reviews};
-    status(outcome(p),"BLOCKED");
-  }
-});
-test("III-3 принимающий читает снимок без полномочия begin",async t=>{
-  const {stamp,client}=await activeFinish(t);
-  const a=client("a");
-  a.actor.actions=["accept","complete"];
-  const {withVerifiedBinding}=await installedModule("application/core-root");
-  const {activeWork}=await installedModule("application/core-actions");
-  for(const action of a.actor.actions) {
-    const result=await withVerifiedBinding(a,{id:stamp.id},async context=>{
-      try {return (await activeWork(a,{expected:stamp},context,undefined,action)).plan.stamp;}
-      catch(error) {return error.result;}
-    });
-    assert.deepEqual(result,stamp);
-  }
-  const input={expected:stamp,unit:"T-01",action:"accept"};
-  status(await prepareBegin(a,input),"BLOCKED");
-  status(await prepareFinish(a,input),"BLOCKED");
-});
-
-test("C02 C07 задача T-01, предупреждение, поставка и независимое ревью кода",async t=>{
+test("C02 C07 задача T-01, предупреждение, поставка и обязательная проверка",async t=>{
   const {finishSizes}=await installedModule("kernel/decision/execution");
-  const plan=fixture({...example(2),...example(7)});
-  assert.equal(plan.settings.review.mode,"impact");
+  const config=example(2);
+  const {review,acceptance,...settings}=config.settings;
+  const plan=fixture({...config,...example(7),settings});
   const task=id=>plan.units.find(u=>u.id===id);
   const api=task("T-01");
   const sizes=actual=>ready(finishSizes(plan.effective,[api],{"T-01":{actual}}));
@@ -489,15 +358,9 @@ test("C02 C07 задача T-01, предупреждение, поставка 
   const {observations}=await runCoverage(plan,options);
   const checked=coveragePlan(plan,options);
   const approval=vote(checked);
-  const code=vote(checked,{id:"d",principal:"d",subject:{kind:"task",id:"T-01"},kind:"review",type:"code",independent:true});
-  for(const action of ["accept","complete"]){
-    const decide=(...votes)=>outcome(checked,[...deliveries,...observations,...votes],action);
-    status(decide(approval),"BLOCKED");
-    status(decide(code),"BLOCKED");
-    status(decide(approval,{...code,principal:"alice"}),"BLOCKED");
-    status(decide(approval,code),"READY");
-    status(outcome(checked,[...deliveries,approval,code],action),"UNKNOWN");
-  }
+  status(outcome(checked,[...deliveries,...observations]),"READY");
+  status(outcome(checked,[...deliveries,...observations,vote(checked)]),"BLOCKED");
+  status(outcome(checked,deliveries),"UNKNOWN");
 });
 
 test("C09 C12 C14 C16 сброс маршрута, три MR и две группы приёмки",()=>{
@@ -515,13 +378,7 @@ test("C09 C12 C14 C16 сброс маршрута, три MR и две груп�
   status(outcome(plan,[a,b]),"UNKNOWN");
   status(outcome(plan,[a,b,{...final,integrated:false}]),"BLOCKED");
   status(outcome(plan,[a,b,final]),"READY");
-  const p=fixture({...example(10),settings:{...example(14).settings,...example(16).settings}});
-  const deliveries=rows(p);
-  assert.deepEqual(deliveries.map(r=>[r.part,r.source,r.target]),[["S-01","gitlab","main"],["S-02","gitlab","main"]]);
-  const user=vote(p),remote=vote(p,{source:"gitlab",id:"d",principal:"d",independent:true});
-  for(const subset of [[],[user],[remote],[user,{...remote,principal:"alice"}],[user,{...remote,source:"github"}]])
-    status(outcome(p,[...deliveries,...subset]),"BLOCKED");
-  status(outcome(p,[...deliveries,user,remote]),"READY");
+  status(resolveSettings(project,undefined,{...example(10),settings:example(16).settings}),"BLOCKED");
 });
 
 test("C10 C13 C15 два коммита Git, проверка ветки и отдельное свидетельство итогового MR",async t=>{
@@ -575,6 +432,7 @@ for(const action of ["activate","revise"]) test("R16 после "+action+" ме�
   const draft=await call(api,request);
   const prior=action==="activate"?draft:await call(api,{id,action:"activate",expected:draft.stamp});
   const supplier=fixture({settings:{delivery:direct}});
+  supplier.now=new Date().toISOString();
   supplier.stamp.id="api";
   supplier.stamp.revision=4;
   supplier.facts.evidence=rows(supplier,"S-01");
@@ -582,7 +440,7 @@ for(const action of ["activate","revise"]) test("R16 после "+action+" ме�
   const from=waitSubject(prior.stamp,request.graph.units[0]),to=waitSubject(supplier.stamp,stages[0]);
   const link={type:"depends-on",condition:"delivered",source:"registry",from,to};
   const revisionFacts={links:[link],workspacePlans:[{...supplier.effective.graph,...supplier.stamp}]};
-  const client=()=>open({revisionFacts,now:()=>new Date(now),workFacts:{suppliers:[supplier]},
+  const client=()=>open({revisionFacts,workFacts:{suppliers:[supplier]},
     outcomeFacts:{result:digest("Catalog shown")}});
   const graph={units:[{...request.graph.units[0],criterion:"Catalog shown"}]};
   const update={action,id,expected:prior.stamp,graph};
@@ -594,30 +452,14 @@ for(const action of ["activate","revise"]) test("R16 после "+action+" ме�
   supplier.stamp.revision--;
   const started=await call(client(),begin);
   const done=await call(client(),{...begin,action:"finish",expected:started.stamp});
-  const accept={id,action:"accept",expected:done.stamp};
+  const accept={id,action:"complete",expected:done.stamp};
   supplier.facts.evidence[0].revoked=true;
   status(await client().preview(accept),"BLOCKED");
   supplier.facts.evidence[0].revoked=false;
-  await call(client(),accept);
+  status(await client().preview(accept),"READY");
   const {waits}=apiReady(await client().read({id,action:"status"}));
   assert.deepEqual(waits.edges[0].from,{...from,revision:active.stamp.revision});
   assert.deepEqual(waits.edges[0].to,to);
   assert.deepEqual(waits.blocks[0].to,waits.edges[0].from);
   assert.deepEqual(waits.blocks[0].from,to);
-});
-
-test("N14 ручная поставка с проверкой вершины или CI требует свидетельства сохранности при complete",()=>{
-  for(const rule of [{exactHead:true},{jobs:["tests"]},{workflow:{requireSuccessfulCI:true}},{}]) {
-    const delivery={strategy:"manual",provider:"manual",target:"main",exactHead:false,...rule};
-    const plan=fixture({settings:{delivery}});
-    const evidence=rows(plan).map(row=>({...row,human:true,reason:"Delivered",reference:"doc",jobsComplete:true,
-      jobs:[{name:"tests",revision:row.output,passed:true}]}));
-    status(outcome(plan,evidence),"READY");
-    const required=!!Object.keys(rule).length;
-    for(const [preserved,expected] of [[false,"BLOCKED"],[undefined,"UNKNOWN"]]) {
-      const decision=outcome(plan,evidence.map(row=>({...row,preserved})));
-      status(decision,required?expected:"READY");
-      if(required) assert.ok(decision.reasons.some(r=>r.code==="DELIVERY_PRESERVATION"));
-    }
-  }
 });

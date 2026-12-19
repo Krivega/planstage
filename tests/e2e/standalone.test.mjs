@@ -417,9 +417,8 @@ test("Локальный Core без резервов и глобального 
   put("src/a","catalog");
   const done=await call(api,{id,action:"finish",unit,expected:started.stamp});
   const outcomeFacts={result:createHash("sha256").update(readFileSync(join(root,"src/a"))).digest("hex")};
-  const client=open({outcomeFacts,publication:{authorize:(_,route)=>route.mode==="local",assess:()=>outcomeFacts}});
-  const accepted=await call(client,{id,action:"accept",expected:done.stamp});
-  const closed=await call(client,{id,action:"complete",expected:accepted.stamp});
+  const client=open({outcomeFacts});
+  const closed=await call(client,{id,action:"complete",expected:done.stamp});
   const receipt=ready(await open().read({action:"receipt",id}));
   assert.equal(receipt.generation,attached.generation);
   assert.deepEqual(receipt.receipt,closed.receipt);

@@ -75,9 +75,10 @@ export const providerMethods = {
   checks:"select",review:"assess",acceptance:"assess",storage:"snapshot",integration:"preview",
   agent:"context",report:"summarize",ui:"view"
 } as const satisfies {[K in Kind]:(typeof capabilities)[K][number]};
-export type ExtensionProvider = {[K in Kind]:{id:string;kind:K;capability:(typeof providerMethods)[K]} &
+type ActiveKind = Exclude<Kind,"coordination"|"acceptance"|"review">;
+export type ExtensionProvider = {[K in ActiveKind]:{id:string;kind:K;capability:(typeof providerMethods)[K]} &
   (K extends "requirements" ? {source?:string;write?:boolean} :
-   K extends "checks" ? {runners?:Record<string,CheckRunner>} : {})}[Kind];
+   K extends "checks" ? {runners?:Record<string,CheckRunner>} : {})}[ActiveKind];
 export type ResolvedExtension<K extends Kind> = CoreResult & {value?:ExtensionValues[K]};
 type Input = Record<string,unknown>;
 export type ExtensionByKind = {
@@ -89,7 +90,7 @@ export type ExtensionByKind = {
   }
 };
 export interface ExtensionOptions {
-  modules?:readonly ExtensionByKind[Kind][];
+  modules?:readonly ExtensionByKind[ActiveKind][];
   hooks?:readonly {id:string; event:ExtensionEvent; module:string; mode:"auto"|"manual"|"suggest"|"required";
     executor?:"manual"|"auto"; dependencies?:readonly string[]}[];
   providers?:readonly ExtensionProvider[];

@@ -7,7 +7,7 @@ import {verifyCurrent,bindingProof,reviewedChoice} from "./core-change-files.mjs
 import {coverage} from "../kernel/planning/coverage.mjs";
 import {resolveSettings} from "../kernel/settings.mjs";
 import {exploreChanges} from "../kernel/context.mjs";
-import {activeScope} from "../kernel/decision/review.mjs";
+import {savedMigration} from "../kernel/migration.mjs";
 import {deliveryParts,bindParts,verifyParts} from "../kernel/decision/delivery.mjs";
 import {accessFor,outcomeSnapshot} from "./core-access.mjs";
 import {coveragePlan,runCoverage} from "./core-extension-results.mjs";
@@ -66,7 +66,7 @@ function pendingActions(pending) {
     const [{phase,action,stage}]=pending;
     if(phase==="preparing" || phase==="pending" && ["prepare-graph","activate","revise"].includes(action))
       return {nextActions:["apply"],retryHint:"Повторите apply с исходным подтверждённым запросом, сохранив operationId и digest."};
-    if(action==="complete" && stage==="published") return {nextActions:["verify","accept","recover"]};
+    if(action==="complete" && stage==="published") return {nextActions:["verify","recover"]};
   }
   return {nextActions:["recover"]};
 }
@@ -119,7 +119,7 @@ async function list(options,input) {
 }
 
 export async function withWork(options,input,purpose,run) {
-  const evidence=purpose==="verify" || purpose==="accept";
+  const evidence=purpose==="verify";
   if(evidence) {
     const published=await publishedWork(options,input.expected,purpose);
     if(published) return run(published);
@@ -151,10 +151,8 @@ async function savedStatus(options,record,action) {
   const first=snapshots[0];
   const initial=first===event?choice:valueOf(await options.state.snapshot(first.snapshot)).choice;
   const plan={...graph,id,project,store,generation,stamp,status,title:initial.input.title,goal:initial.input.goal};
-  // Снимок хранит решение на момент записи. В обзоре активного плана
-  // сверяем те же требования с текущими голосами, как при выборе работы.
-  const scope=status!=="active"?choice.scope:current.status!=="READY"?{...choice.scope,admission:current}:
-    activeScope(choice,current.value,stamp,options.revisionFacts,(options.now?.()??new Date()).toISOString());
+  const refusal=savedMigration(choice)??(current.status!=="READY"?current:undefined);
+  const scope=refusal?{...choice.scope,admission:refusal}:choice.scope;
   const result={...metadata,plan,effective:current.value,rules:current,scope,preparation:choice.preparation,
     deltas:choice.deltas,waits:choice.waits,parts:choice.parts,proof:choice.proof,materials:choice.tasks};
   if(action==="compare") {
@@ -166,6 +164,7 @@ async function savedStatus(options,record,action) {
   if(status==="completed"||events.some(e=>e.type==="archive"))
     return ready({...result,receipt:record.receipt,nextActions:["history"]});
   if(status==="cancelled"||status==="superseded") return ready({...result,nextActions:["archive"]});
+  if(refusal) return {...result,...refusal,nextActions:["history",event.graphHash?"revise":"prepare-graph"]};
   const tracked=await readTracking(options,{id},{draft:status==="draft",graphSha256:event.graphHash});
   if(tracked.status!=="READY") return {...tracked,...result,nextActions:["history","revise"]};
   const {tasks,binding}=tracked.value;

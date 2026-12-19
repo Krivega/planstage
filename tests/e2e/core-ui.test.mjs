@@ -141,15 +141,14 @@ test("P42. После публикации UI использует исходн�
   assert.ok(pending.reasons.some(r=>r.code==="INPUT_CHANGED"),JSON.stringify(pending.reasons));
   const view=ready(await ui.read({action:"status",id}));
   const key=view.pending[0];
-  assert.deepEqual(view.nextActions,["verify","accept","recover"]);
+  assert.deepEqual(view.nextActions,["verify","recover"]);
   assert.deepEqual(key.expected,expected);
   assert.equal(key.operationId,operationId);
   assert.equal(key.digest,digest);
   const check=await call(ui,{action:"verify",id,expected});
   assert.notEqual(check.operationId,operationId);
   assert.notEqual(reports[0].input,before);
-  const accepted=await call(ui,{action:"accept",id,expected});
-  assert.notEqual(accepted.operationId,operationId);
+  assert.equal((await ui.preview({action:"accept",id,expected})).status,"BLOCKED");
   const receipt=ready(await ui.recover(key)).receipt;
   assert.deepEqual(ready(await ui.recover(key)).receipt,receipt);
 });

@@ -1,3 +1,4 @@
+import {migration} from "../migration.mjs";
 import { digest, failure } from '../hash.mjs'
 import { current, fresh, own, outcome, text, validTime, hash } from './common.mjs'
 
@@ -180,19 +181,19 @@ export function transferOwnership({ plan, policy = {}, facts = {}, actor, succes
 // Участника и конкретный сеанс устанавливает доверенный клиент.
 // Личность из задачи никогда не заменяет недоступное удостоверение.
 export function workIdentity(actor, plan, action='begin') {
+  const legacy=migration({actor,plan})
+  if(legacy) return legacy
   if (!text(actor?.id) || !text(actor.session) || !text(actor.workspace) || actor.unavailable)
     return failure('IDENTITY_REQUIRED','UNKNOWN')
-  if (actor.revoked || actor.stale || actor.replaced || actor.authorized === false ||
+  if (actor.revoked || actor.stale || actor.replaced ||
       actor.project != null && actor.project !== plan.stamp.project ||
       actor.expiresAt != null && !fresh(actor,plan.now)) return failure('IDENTITY_INVALID')
   if (plan.identitySource && actor.source !== plan.identitySource ||
       actor.source && actor.source !== 'local' && (!external.includes(actor.source) ||
-        actor.authorized !== true || !actor.project || !actor.server ||
+        !actor.project || !actor.server ||
         actor.source === 'external' && (!actor.expiresAt || actor.revoked !== false)))
     return failure('IDENTITY_REQUIRED','UNKNOWN')
   if (plan.server && plan.server !== actor.server) return failure('IDENTITY_SERVER')
-  if (actor.actions && (!Array.isArray(actor.actions) || !actor.actions.includes(action)))
-    return failure('ACTION_DENIED')
   return {status:'READY',value:{actor:actor.id,session:actor.session,workspace:actor.workspace}}
 }
 

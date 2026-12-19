@@ -22,7 +22,7 @@ async function fixture(name) {
   const api=pkg.createPlanStageCore({root,actor:{id:"alice",session:"s",workspace:"one"},
     archiveFacts:{required:true},
     observe:()=>({finishFacts:{criteria:{[unit]:passes()}},outcomeFacts:{result:hash(value())}}),
-    publication:{authorize:(_,route)=>route.mode==="local",assess:()=>({result:hash(value())})}});
+    publication:{assess:()=>({result:hash(value())})}});
   return {api,input,run,root,file,text};
 }
 

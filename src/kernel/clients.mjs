@@ -146,8 +146,8 @@ export async function observePublication(client,request,bundle,route,prior,saveP
     !Array.isArray(effects)||digest(effects)!==digest(publicationEffects(bundle))) return unknown();
   if(bundle.cancellation && response.value.unchangedSpecs!==bundle.cancellation.specs)
     return response.value.unchangedSpecs?failure("PUBLICATION_CHANGED"):unknown();
-  if(reviewed!==true||diffVerified!==true)
-    return failure("PUBLICATION_REVIEW",reviewed===false||diffVerified===false?"BLOCKED":"UNKNOWN");
+  if(diffVerified!==true)
+    return failure("PUBLICATION_DIFF",diffVerified===false?"BLOCKED":"UNKNOWN");
   return {status:"READY",value:structuredClone({reference,integrated,origin,target,base,head,merge,
     effects,reviewed,complete,activeAbsent,diffVerified,...(bundle.cancellation && {unchangedSpecs:response.value.unchangedSpecs})})};
 }

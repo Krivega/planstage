@@ -227,7 +227,7 @@ test("R28 новая пересекающаяся попытка после пр
   fail(await start(b,input(y,"T-02")),"UNKNOWN");
 });
 
-test("R11 R17 R19 R26 выбор текущего сеанса и согласование начала",()=>{
+test("R11 R17 R19 R26 выбор текущего сеанса и переход со старых правил начала",()=>{
   const units=[stage,task("B",null,{assignee:"bob"}),task("A",null,{assignee:"alice"})];
   const stamp={...key,id:"demo",generation:1};
   const plan={version:6,units,status:"active",settings:{execution:{}},stamp,coordination:{registry:"shared",exclusivity:"task"},
@@ -237,7 +237,12 @@ test("R11 R17 R19 R26 выбор текущего сеанса и согласо
   assert.equal(ready(choose()).id,"B");
   assert.equal(ready(choose({},"second")).id,"A");
   fail(choose({identitySource:"gitlab"}),"UNKNOWN");
-  assert.equal(ready(choose({beginReviews:{B:{status:"UNKNOWN",reasons:[{code:"APPROVAL_INCOMPLETE"}]}}})).id,"A");
+  assert.equal(ready(choose({facts:{stale:["B"]}})).id,"A");
+  for(const beginReviews of [{},{B:{status:"UNKNOWN",reasons:[{code:"APPROVAL_INCOMPLETE"}]}}]) {
+    const result=choose({beginReviews});
+    fail(result,"BLOCKED","CORE_POLICY_MIGRATION_REQUIRED");
+    assert.equal(result.reasons[0].message,"plan.beginReviews");
+  }
 });
 
 test("R24 R25 R26 сверка прежнего состояния одного сеанса, замена под блокировкой",async t=>{

@@ -10,10 +10,10 @@ const sections = {
   plans: ["Планы","Plans","M5 3h10l4 4v14H5z M14 3v5h5 M9 12h6 M9 16h6"],
   work: ["Исполнение","Execution","M3 4h18v16H3z M8 8v7 M12 8v4 M16 8v9"],
   checks: ["Проверки","Checks","M3 6l2 2 4-5 M12 6h9 M3 17l2 2 4-5 M12 17h9"],
-  acceptance: ["Приёмка","Acceptance","M3 12a9 9 0 1 0 18 0a9 9 0 1 0-18 0 M8 12l3 3 5-6"],
+  acceptance: ["Закрытие","Closure","M3 12a9 9 0 1 0 18 0a9 9 0 1 0-18 0 M8 12l3 3 5-6"],
   history: ["История","History","M3 5v5h5 M3 10a9 9 0 1 1 1 7 M12 7v5l3 2"],
   requirements: ["Требования","Requirements","M5 5h14v16H5z M9 3h6v4H9z M9 12h6 M9 16h4"],
-  review: ["Ревью","Review","M3 4h18v13H9l-6 4z M7 9h10 M7 13h7"],
+  review: ["Изменения","Changes","M3 4h18v13H9l-6 4z M7 9h10 M7 13h7"],
   delivery: ["Поставка","Delivery","M3 7l9-4 9 4v10l-9 4-9-4z M3 7l9 4 9-4 M12 11v10"],
   catalog: ["Каталог","Catalog","M4 4h4v16H4z M11 4v16 M15 5l5 14"],
   settings: ["Настройки","Settings","M3 7h6m4 0h8M3 17h10m4 0h4 M9 5h4v4H9z M13 15h4v4h-4z"],
@@ -26,7 +26,7 @@ const views = {
 };
 const labels = {
   create:["Создать план","Create plan"], propose:["Создать черновик","Create draft"], activate:["Активировать","Activate"],
-  begin:["Начать","Start"],accept:["Приёмка","Acceptance"],complete:["Закрыть план","Complete plan"],
+  begin:["Начать","Start"],complete:["Закрыть план","Complete plan"],
   verify:["Запустить проверки","Run checks"],archive:["В архив","Archive"],cancel:["Отменить план","Cancel plan"],
   release:["Освободить","Release"],revise:["Изменить план","Edit plan"],supersede:["Заменить","Supersede"],
   READY:["Разрешено","Ready"], BLOCKED:["Заблокировано","Blocked"], UNKNOWN:["Нет подтверждения","Unknown"],
@@ -305,8 +305,8 @@ function render() {
       action("verify"),action("progress",current())],
     delivery:()=>[verdict(extra.delivery),pre(extra.delivery?.parts??detail.parts),pre(extra.delivery?.proof),recovery()],
     history:()=>[verdict(extra.history),...events().slice().reverse().map(e=>card(row(code(e.type),e.unit&&code(e.unit),e.actor),raw(e)))],
-    acceptance:()=>[pre(detail.effective?.settings.acceptance),pre(detail.effective?.obligations.acceptance),
-      ...events().filter(e=>e.type==="accept").map(e=>pre(e)),row(action("accept"),action("complete"))],
+    acceptance:()=>[pre(detail.effective?.settings.complete),pre(detail.effective?.obligations.complete),
+      cover&&verdict(cover.decision??cover),verdict(extra.delivery),action("complete")],
     requirements:()=>[pre(plan?.requirements??[]),pre(detail.deltas),pre(detail.waits),pre(cover?.coverage)],
     review:()=>[verdict(detail.scope?.admission),pre(detail.scope),compare(),action("revise")],
   };
@@ -315,7 +315,7 @@ function render() {
 function events() {return extra.history?.events??[];}
 function action(name,target,disabled=false,primary=false) {
   const b=button(label(name),()=>edit(name,target),primary?"primary":"");
-  b.disabled=disabled||extra.boundTasks===null&&["activate","claim","begin","finish","progress","verify","accept","complete"].includes(name)||
+  b.disabled=disabled||extra.boundTasks===null&&["activate","claim","begin","finish","progress","verify","complete"].includes(name)||
     Boolean(detail?.pending?.length&&!detail.nextActions.includes(name)&&!["create","propose","policy"].includes(name));
   return b;
 }
@@ -356,7 +356,6 @@ function summary() {
   const axis=(key,value)=>stack(eyebrow(t(...sections[key])),badge(value??"UNKNOWN"));
   const checks=extra.checks?.decision;
   const receipt=detail.receipt;
-  const currentAcceptance=events().filter(e=>e.type==="accept").at(-1);
   return stack(el("div","hero",panel(eyebrow("OpenSpec · "+(binding?.schema??"—")),title(plan?.title??selectedId),
     plan?.goal&&muted(plan.goal),binding&&fold(schemaLabel(binding),code(binding.source)),detail.stamp&&row(code("r"+detail.stamp.revision),
       code("v"+detail.stamp.stateVersion),code(detail.stamp.intent.slice(0,12))),
@@ -372,7 +371,7 @@ function summary() {
       axis("review",detail.scope?.admission?.status),axis("work",tasks.length&&done===tasks.length?"done":started?"in_progress":"pending"),
       axis("delivery",extra.delivery?.parts?.length?extra.delivery.status:extra.delivery?.status==="READY"?t("Не задана","None"):undefined),
       axis("checks",checks?.value?.total===0?t("Нет проверок","No checks"):checks?.status),
-      axis("acceptance",receipt?"completed":currentAcceptance?t("Есть запись","Recorded"):undefined)),
+      axis("acceptance",receipt?"completed":"pending")),
     plan&&fold(t("Материалы и управление","Materials and controls"),pre(prep),raw(detail),
       row(action("cancel"),action("supersede"))));
 }
@@ -564,7 +563,7 @@ function recover(input) {
 
 const fieldNames={
   id:["ID изменения","Change ID"],title:["Название","Title"],goal:["Цель","Goal"],unit:["ID задачи","Task ID"],
-  graph:["Граф (JSON)","Graph (JSON)"],subject:["Предмет (JSON)","Subject (JSON)"],mode:["Режим","Mode"],
+  graph:["Граф (JSON)","Graph (JSON)"],replaceLegacySettings:["Заменить прежние условия (true)","Replace legacy settings (true)"],mode:["Режим","Mode"],
   replacement:["Замена","Replacement"],reason:["Причина","Reason"],schema:["Схема","Schema"],preset:["Пресет","Preset"],
   generation:["Поколение","Generation"],query:["Поиск","Query"],expectedVersion:["Версия проекта","Project version"],
   mapping:["Соответствия (JSON)","Mapping (JSON)"],exclusions:["Исключения (JSON)","Exclusions (JSON)"],
@@ -586,7 +585,7 @@ function edit(name,target) {
       continue;
     }
     const labelText=fieldNames[key]?t(...fieldNames[key]):key;
-    const json=["graph","mapping","exclusions","subject","request","expected"].includes(key);
+    const json=["graph","mapping","exclusions","replaceLegacySettings","request","expected"].includes(key);
     const element=param.values?el("label","",labelText,select(labelText,["",...param.values].map(v=>[v,v||"—"]),"")):
       field(labelText,value===undefined?"":text(value),json,param.required);
     controls.push(element);

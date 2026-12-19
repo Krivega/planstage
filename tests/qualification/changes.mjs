@@ -62,7 +62,7 @@ export function copy(root,type) {
         artifact:'timer.log',limitations:'web',performer:'alice',selected:1,executed:1,failed:0,skipped:0,cases}}}}
       return {request,options:{...options,runners,archiveFacts:{required:true},finishFacts:{criteria:{S:true}},
         revisionFacts:move?{moves:[{from:'D',to:'E'}]}:{},outcomeFacts:{result},
-        publication:{authorize:()=>true,assess:()=>({result})}}}
+        publication:{assess:()=>({result})}}}
     }}
 }
 
@@ -139,27 +139,26 @@ export async function publication(root,scenario,api) {
     },
     compareAndSwap(expected,next){return source.compareAndSwapTimed(expected,()=>next)}
   }
-  const client={authorize:()=>!state.revoked,assess:()=>({result}),
-    publish(origin,{before,after},route,files){
+  const client={assess(origin,{after},publication,files){
+      if(files) for(const row of after) assert.equal(sha(files[row.path]),row.sha256)
+      return {result}
+    },
+    observe(origin,{before,after}){
+      state.lookups++
+      if(state.published) return {status:'READY',value:structuredClone(state.published)}
       state.writes++
-      assert.equal(route.base,base)
-      for(const row of after) assert.equal(sha(files[row.path]),row.sha256)
       const paths=[...new Set([...before,...after].map(e=>e.path))].sort()
       const effects=paths.map(path=>({path,before:before.find(e=>e.path===path)?.sha256??null,
         after:after.find(e=>e.path===path)?.sha256??null}))
-      state.published={origin,target:route.target,base,merge:head,head,reference:'mr-1',effects,
+      state.published={origin,target:"main",base,merge:head,head,reference:'mr-1',effects,
         integrated:true,reviewed:true,complete:true,activeAbsent:true,diffVerified:true}
       if(state.disconnect) throw Error('LOST_REPLY')
-      return {status:'READY',value:{reference:'mr-1'}}
-    },
-    observe(){
-      state.lookups++
       return {status:'READY',value:structuredClone(state.published)}
     }}
   const connect=()=>({...options,publication:client,finishFacts:{criteria:{S:true}},
     ...(external&&{source,projectBinding:{...options.projectBinding,branch:'main'}}),
     archiveFacts:{required:true},outcomeFacts:{result,targetHeads:{main:state.published?head:base}},
-    observe:()=>state.revoked?{permissions:{read:false}}:{}})
+    observe:()=>state.revoked?{status:"BLOCKED"}:{}})
   put('src/timer','timeout=30')
   const core=api.createPlanStageCore(connect())
   const draft=await apply(core,change(put,id,units))
@@ -186,7 +185,7 @@ export async function external({api,adapter,fault,report}) {
   assert.deepEqual(expect(await open().apply(request)).receipt,receipt)
   await fault('revoke',adapter)
   for(const reply of [await open().apply(request),await open().recover(key)]) {
-    expect(reply,'BLOCKED','PERMISSION_DENIED')
+    expect(reply,'BLOCKED','ACCESS_UNAVAILABLE')
     assert.equal(reply.receipt,undefined)
     assert.equal(reply.bundle,undefined)
   }

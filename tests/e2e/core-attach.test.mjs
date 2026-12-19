@@ -44,8 +44,8 @@ function setup(t,definition,create=false) {
   const put=(path,text)=>{ mkdirSync(dir,{recursive:true}); writeFileSync(join(dir,path),text); };
   const config=join(f.root,".planstage/core.yaml");
   mkdirSync(join(f.root,".planstage"),{recursive:true});
-  const configure=(mode,constraints)=>writeFileSync(config,JSON.stringify({version:4,project:key.project,defaults:{acceptance:{mode}},constraints}));
-  configure("manual");
+  const configure=(mode,constraints)=>writeFileSync(config,JSON.stringify({version:4,project:key.project,defaults:{checks:{policy:mode}},constraints}));
+  configure("explicit");
   if(!create) {
     put(".openspec.yaml","schema: "+(definition?.name??"spec-driven")+"\n# ручной текст\n");
     put("manual.bin",Buffer.from([0xff,0,1]));
@@ -149,19 +149,19 @@ test("N06 propose переносит выбор один раз после за�
   const next={action:"prepare-graph",id,expected:draft.stamp,graph};
   assert.equal((await prepareChange(options,next)).status,"BLOCKED");
   put("tasks.md",spec);
-  configure("automatic",{allowedTypes:["research"]});
+  configure("strict",{allowedTypes:["research"]});
   assert.equal((await prepareChange(optionsFor(root),next)).status,"BLOCKED");
-  configure("automatic");
+  configure("strict");
   const second=optionsFor(root);
   const view=await preview(second,next);
   const result=ready(await confirm(second,next,view));
-  assert.equal(result.effective.settings.acceptance.mode,"manual");
+  assert.equal(result.effective.settings.checks.policy,"explicit");
   assert.equal(result.stamp.revision,2);
   const list=readFileSync(join(dir,"tasks.md"));
   put("tasks.md",list.toString().split("- [ ]")[0]);
   await activate(second,result.stamp,"TASK_BINDING");
   put("tasks.md",list);
-  assert.match(readFileSync(join(dir,"stages.yaml"),"utf8"),/mode: manual/);
+  assert.match(readFileSync(join(dir,"stages.yaml"),"utf8"),/policy: explicit/);
   assert.equal((await prepareChange(second,{...next,expected:result.stamp})).status,"BLOCKED");
   const other="new-catalog";
   const path=join(root,"openspec/changes",other);
@@ -172,10 +172,10 @@ test("N06 propose переносит выбор один раз после за�
   const {createPlanStageCore}=await installedModule("application/core");
   for(const session of ["a","b"]) {
     const core=createPlanStageCore({root,actor:{id:"alice",session,workspace:session}});
-    for(const [name,mode] of [[id,"manual"],[other,"automatic"]]){
+    for(const [name,mode] of [[id,"explicit"],[other,"strict"]]){
       const current=await core.read({action:"status",id:name});
       assert.equal(current.status,"READY",JSON.stringify(current.reasons));
-      assert.equal(current.effective.settings.acceptance.mode,mode);
+      assert.equal(current.effective.settings.checks.policy,mode);
     }
   }
 });
@@ -305,7 +305,7 @@ test("регистрация двух клонов, потеря ответа, �
   assert.equal((await confirm(o,attach,{...p,digest:digest("wrong")})).status,"BLOCKED");
   const first=ready(await confirm(o,attach,p));
   assert.equal(first.stamp.generation,1);
-  assert.equal(first.effective.settings.acceptance.mode,"manual");
+  assert.equal(first.effective.settings.checks.policy,"explicit");
   const req={expected:first.stamp,operationId:"cancel",digest:digest("cancel")};
   ready(await o.state.commit(req,[coreEvent(req,"cancel","alice")]));
   const original=pair[winner];
@@ -359,7 +359,7 @@ test("обрыв после части файлов, смена defaults, све
   assert.equal(readFileSync(join(dir,"tasks.md"),"utf8"),edited+"пользователь");
   assert.ok(!existsSync(join(dir,"stages.yaml")));
   put("tasks.md",edited);
-  configure("automatic");
+  configure("strict");
   const second=optionsFor(root);
   const lost={...second,state:{...state,commit:async(...args)=>{
     ready(await state.commit(...args));
@@ -369,7 +369,7 @@ test("обрыв после части файлов, смена defaults, све
   const after=files(dir);
   const recovered=ready(await confirm(second,attach,p));
   assert.deepEqual(files(dir),after);
-  assert.equal(recovered.effective.settings.acceptance.mode,"manual");
+  assert.equal(recovered.effective.settings.checks.policy,"explicit");
   assert.equal(ready(await state.inspect(recovered.stamp)).events.length,1);
 });
 
@@ -382,6 +382,14 @@ test("смена обязательных правил клиента после
     throw Error("lost");
   }}};
   assert.equal((await confirm(lost,attach,p)).status,"UNKNOWN");
+  const obsolete={...options,state:{...options.state,snapshot:async ref=>{
+    const row=await options.state.snapshot(ref);
+    row.value.choice.effective.graph.settings.acceptance={mode:"manual"};
+    return row;
+  }}};
+  const replay=await confirm(obsolete,attach,p);
+  assert.equal(replay.reasons[0].code,"CORE_POLICY_MIGRATION_REQUIRED");
+  assert.deepEqual(files(dir),before);
   const blocked={...options,policy:{constraints:{allowedTypes:["research"]}}};
   assert.equal((await confirm(blocked,attach,p)).status,"BLOCKED");
   assert.deepEqual(files(dir),before);
@@ -394,11 +402,11 @@ test("создание с пресетом сохраняет выбор авт�
   writeFileSync(join(path,"presets/example.yaml"),"schema: spec-driven\n");
   writeFileSync(join(root,"openspec/config.yaml"),JSON.stringify({presets:[{path,use:["example"]}]}));
   const o={...options,openSpec:{collections:[{path}]}};
-  const input={action:"create",id,type:"research",settings:{acceptance:{mode:"automatic"}}};
+  const input={action:"create",id,type:"research",settings:{checks:{policy:"strict"}}};
   const view=await preview(o,input);
   assert.equal(view.binding.preset,"example");
   assert.equal(view.effective.type,"research");
-  assert.equal(view.effective.settings.acceptance.mode,"automatic");
+  assert.equal(view.effective.settings.checks.policy,"strict");
   ready(await confirm(o,input,view));
   assert.equal(readFileSync(join(dir,".openspec.yaml"),"utf8"),view.diff[0].after);
 });
@@ -788,18 +796,18 @@ test("F2 attach сохраняет прежний снимок и не реги�
   const {dir,options}=setup(t);
   const before=files(dir);
   const input=scope=>({...attach,graph:{...graph,settings:{acceptance:{mode:"manual",scope}}}});
-  await preview(options,input({kind:"plan",id}));
+  assert.equal((await prepareChange(options,input({kind:"plan",id}))).status,"BLOCKED");
   for(const scope of [{kind:"task",id:"missing"},{kind:"plan",id:"other"}]){
     const result=await prepareChange(options,input(scope));
     assert.equal(result.status,"BLOCKED");
-    assert.deepEqual(result.reasons,[{code:"INVALID_SETTINGS",message:"settings.acceptance.scope"}]);
+    assert.deepEqual(result.reasons,[{code:"CORE_POLICY_MIGRATION_REQUIRED",message:"graph.settings.acceptance.mode"}]);
     assert.deepEqual(files(dir),before);
     assert.equal(ready(await options.state.lookup(key)).lastGeneration,0);
   }
 });
 
 for(const scope of [{kind:"plan",id:"other"},{kind:"task",id:"missing"}])
-  test("F2 prepare-graph исправляет только неверную ссылку старого черновика "+scope.kind,async t=>{
+  test("F2 prepare-graph не обходит старое требование черновика "+scope.kind,async t=>{
     const {options,put}=setup(t,undefined,true);
     const input={action:"propose",id,goal:"Каталог"};
     const {stamp}=ready(await confirm(options,input,await preview(options,input)));
@@ -810,7 +818,7 @@ for(const scope of [{kind:"plan",id:"other"},{kind:"task",id:"missing"}])
       const result=await state.snapshot(ref);
       if(ref.sha256===initial.sha256){
         const {effective}=ready(result).choice;
-        effective.settings.acceptance.scope=effective.graph.settings.acceptance.scope=scope;
+        effective.settings.acceptance=effective.graph.settings.acceptance={mode:"manual",scope};
       }
       return result;
     }}};
@@ -818,13 +826,12 @@ for(const scope of [{kind:"plan",id:"other"},{kind:"task",id:"missing"}])
     const next={action:"prepare-graph",id,expected:stamp,graph};
     const settings={acceptance:{scope:{kind:scope.kind,id:scope.kind==="plan"?id:"T-01"}}};
     const fixed={...next,settings};
-    assert.equal((await prepareChange(legacy,next)).reasons[0].code,"INVALID_SETTINGS");
+    assert.equal((await prepareChange(legacy,next)).reasons[0].code,"CORE_POLICY_MIGRATION_REQUIRED");
     assert.equal((await prepareChange(options,fixed)).reasons[0].code,"SAVED_CHOICE");
     const changed={...next,settings:{acceptance:{...settings.acceptance,mode:"none"}}};
-    assert.equal((await prepareChange(legacy,changed)).reasons[0].code,"SAVED_CHOICE");
-    const result=ready(await confirm(legacy,fixed,await preview(legacy,fixed)));
-    assert.deepEqual(result.effective.settings.acceptance,{mode:"manual",scope:settings.acceptance.scope});
-    assert.equal(result.stamp.revision,2);
+    assert.equal((await prepareChange(legacy,changed)).reasons[0].code,"CORE_POLICY_MIGRATION_REQUIRED");
+    assert.equal((await prepareChange(legacy,fixed)).status,"BLOCKED");
+    assert.deepEqual(ready(await state.read(stamp)),stamp);
   });
 
 test("UX-04 attach показывает индекс ошибки и требует сверки после изменения задач",async t=>{
@@ -861,4 +868,25 @@ test("UX-04 attach скрывает неизвестные ключи графа
     assert.doesNotMatch(JSON.stringify(reply),/PRIVATE/);
     assert.equal(reply.reasons[0].message,parent+" — неизвестное поле");
   }
+});
+
+test("01. Переход старого черновика до появления stages.yaml",async t=>{
+  const {options,put}=setup(t,undefined,true);
+  const input={action:"propose",id,goal:"Каталог"};
+  const draft=ready(await confirm(options,input,await preview(options,input)));
+  put("proposal.md","## Why\nНужен каталог\n");
+  put("tasks.md",spec);
+  const old={...options,state:{...options.state,snapshot:async ref=>{
+    const row=await options.state.snapshot(ref);
+    if(row.value.choice.input.action==="propose")
+      row.value.choice.effective.graph.settings.acceptance={mode:"manual"};
+    return row;
+  }}};
+  const next={action:"prepare-graph",id,expected:draft.stamp,graph:{...graph,settings:{}}};
+  assert.equal((await prepareChange(old,next)).reasons[0].code,"CORE_POLICY_MIGRATION_REQUIRED");
+  const change={...next,replaceLegacySettings:true};
+  const p=await preview(old,change);
+  assert.equal(p.replacedSettings.acceptance.mode,"manual");
+  assert.equal(p.effective.graph.settings.acceptance,undefined);
+  ready(await confirm(old,change,p));
 });

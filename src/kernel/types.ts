@@ -9,12 +9,12 @@ export interface CoreActor extends Fields {
   id: string;
   source?: "local" | "github" | "gitlab" | "external";
   kind?: "agent" | "user" | "human";
-  actions?: string[];
+  actions?: never;
   principal?: string;
   server?: string;
   project?: string;
   workspace?: string;
-  authorized?: boolean;
+  authorized?: never;
   independent?: boolean;
   expiresAt?: string;
   revoked?: boolean;
@@ -81,10 +81,9 @@ export type CoreChange = {operationId?:string} & (
   | (Pick<RevisionInput,"id"|"expected"|"graph">&{action:"activate"})
   | (RevisionInput&{action:"revise"})
   | Existing & (
-    | {action:"prepare-graph";graph:StageGraphPatch}
+    | {action:"prepare-graph";graph:StageGraphPatch;replaceLegacySettings?:true}
     | {action:"claim"|"renew"|"release"|"begin"|"finish"|"progress";unit:string}
     | {action:"verify";mode?:CoreCheckSelectionMode;focus?:string}
-    | {action:"accept";subject?:CoreAcceptanceSubject}
     | {action:"complete"|"archive"}
     | {action:"withdraw";operationId:string;originalDigest:string}
     | {action:"cancel";reason:string}
@@ -268,14 +267,12 @@ export interface WithdrawalEvidence {
   absent:boolean;history:boolean;published?:boolean;
 }
 export interface PublicationClient {
-  stop?(request:Request,bundle:ArchiveBundle,route:PublicationRoute,reference?:string):
+  authorize?:never; publish?:never; stop?:never;
+  observeWithdrawal?(request:Request,bundle:ArchiveBundle,route:PublicationRoute,reference?:string):
     Promise<CoreOperationResult<WithdrawalEvidence>>;
-  authorize(request:Request,route:PublicationRoute,actor:CoreActor):AsyncValue<boolean|undefined>;
-  assess(request:Omit<Request,"digest">&{digest?:string},bundle:ArchiveBundle,publication?:Publication,
+  assess?(request:Omit<Request,"digest">&{digest?:string},bundle:ArchiveBundle,publication?:Publication,
     files?:Record<string,Uint8Array>):{result:string;build?:string;
     reassessment?:{target:string;verified:boolean;sha256:string}}|undefined;
-  publish?(request:Request,bundle:ArchiveBundle,route:PublicationRoute,files:Record<string,Uint8Array>):
-    Promise<CoreOperationResult<{reference:string}>>;
   observe?(request:Request,bundle:ArchiveBundle):Promise<CoreOperationResult<Publication>>;
 }
 export interface ClosureProgress {
@@ -283,11 +280,11 @@ export interface ClosureProgress {
 }
 
 export interface CoreOptions {
+  authorize?:never;
   publication?:PublicationClient; evidence?:Observation[];
   archiveFacts?: {required:boolean; skips?:Record<string,string>; obligations?:string[]};
   area?:string; proofs?:{decisions?:Record<string,string>; sources?:Fields[]};
   state?: StateClient; revisionFacts?: RevisionFacts; outcomeFacts?:Partial<OutcomePlan["facts"]>;
-  authorize?:(request:{actor?:CoreActor;stamp:Stamp;action:"accept"|"complete"|"archive"|"cancel"|"supersede";subject:CoreAcceptanceSubject})=>AsyncValue<boolean|undefined>;
   identitySource?:CoreActor["source"]; identityServer?:string; workFacts?:WorkFacts; finishFacts?:FinishFacts;
   confirmAttemptAbsent?:(attempt:Attempt)=>CoreOperationResult<{absent:true;operationsConfirmed:true;proof:string}>;
   inspectAttempt?:(attempt:Attempt,request:{expected:Stamp;unit:string;scope:LeaseScope;baseline:WorkSnapshot;
@@ -364,7 +361,7 @@ export interface TrackedTask {
 export type WorkType = "feature" | "bugfix" | "research" | "migration" | "refactoring";
 type UnitKind = "task" | "stage" | "group";
 type Dependency = "done" | "delivered";
-type Requirement = "implementation" | "checks" | "verification" | "planning" | "review" | "delivery" | "release" | "deployment";
+type Requirement = "implementation" | "checks" | "verification" | "planning" | "delivery" | "release" | "deployment";
 type HardLimit = {mode:"hard";limit:number};
 type SizeRule = HardLimit | {mode:"warn";limit:number} | {mode:"off"|"custom";limit?:number};
 type VoteRule = {sources?:string[]; source?:string; independent?:boolean; quorum?:number};
@@ -380,24 +377,22 @@ type DeliverySettings = {
   provider?:"git"|"gitlab"|"github"|"manual"|"external"; server?:string; target?:string;
   epic?:string; stageTarget?:string; epicMerge?:"mr"|"git"|"none"; integrationRequired?:boolean;
   targets?:{id:string;required?:boolean}[]; groups?:string[][]; parts?:string[];
-  exactHead?:boolean; jobs?:string[]; workflow?:{requireSuccessfulCI?:boolean};
+
 };
 interface ExecutionSettings {
   execution:{dependency:Dependency;size?:Partial<Record<UnitKind,SizeRule>>};
   checks:{policy:"explicit"|"strict"|"adaptive";verifyImplementation?:boolean;exactBuild?:boolean};
-  review?:Reviews & {mode?:"full"|"impact"|"manual";minimum?:{kind:string;id:string}[];required?:boolean};
+  review?:{mode:"full"};
   delivery:DeliverySettings;
-  acceptance:{mode:"none"|"manual"|"automatic"|"independent"|"agent"|"external"|"combined";
-    require?:Requirement[];scope?:CoreAcceptanceSubject|CoreAcceptanceSubject["kind"];approvals?:VoteRule[]};
+  acceptance?:{mode:"none"};
   complete?:{enabled?:boolean;require?:Requirement[];verifyBeforeReceipt?:boolean};
 }
-type SettingsPatch = {[K in keyof ExecutionSettings]?:Partial<ExecutionSettings[K]>};
+type SettingsPatch = {[K in Exclude<keyof ExecutionSettings,"acceptance"|"review">]?:Partial<ExecutionSettings[K]>};
 export interface Constraints {
   allowedTypes?:WorkType[];
   execution?:{size?:Partial<Record<UnitKind,HardLimit>>};
   checks?:{rules?:CheckDefinition[]};
-  review?:Reviews;
-  acceptance?:{require?:Requirement[]};
+
   complete?:{require?:Requirement[]};
 }
 export interface ProjectConfig {
@@ -558,6 +553,7 @@ export interface StateClient {
 }
 
 export interface ChangePreview {
+  replacedSettings?:Fields;
   input:CoreChange; binding:Binding; registration:RegistrationState; expected:RegistrationState|Stamp;
   operationId:string; digest:string; intent:string; archive:string; effective:EffectiveSettings;
   tasks:TrackedTask[]; before:Entry[]; after:Entry[];
@@ -617,7 +613,7 @@ export interface RevisionFacts extends Omit<DeltaProofs,"accepted"> {
   deliveryCapabilities?: Record<string,{preservation?:boolean;allJobs?:boolean;jobs?:Record<string,boolean>}>;
   sizes?:Record<string,{actual?:number;allowed?:boolean}>;
   authors?:string[]; authorsComplete?:boolean;
-  reviews?:RevisionVote[]; reviewsComplete?:boolean;
+  reviews?:never;
   selection?:{authorized:boolean;reason:string;subjects:{kind:string;id:string}[]};
   impactComplete?:boolean;
   links?:WorkspaceLink[]; workspacePlans?:WaitPlan[]; contracts?:WaitPlan["contracts"];
@@ -630,6 +626,7 @@ export interface RevisionVote {
   reportVerified?:boolean; unavailable?:boolean; remarks?:{required:boolean;resolved:boolean}[];
 }
 export interface ReviewScope {
+  replacedSettings?:Fields;
   mode:"full"|"impact"|"manual"; target:string; subjects:string[]; changed:string[];
   reasons:string[]; selection?:RevisionFacts["selection"];
   before:[string,string][]; after:[string,string][];
@@ -642,7 +639,7 @@ export interface SpecEffect {
 export interface RevisionPlan {
   specEffects?:SpecEffect[];
   id:string; graph:StageGraph; stamp:Stamp; intent:string; proof:Fields; policy:string;
-  status?:"draft"|"active"; action?:"activate"|"revise"; firstApproval?:"create"|"activate";
+  status?:"draft"|"active"; action?:"activate"|"revise";
   tasks:TrackedTask[]; effective:EffectiveSettings; facts?:RevisionFacts; actor?:CoreActor; now?:string;
   preparation?:Preparation; deltas?:DeltaView[]; waits?:WaitGraph; parts?:DeliveryPart[];
   links?:WorkspaceLink[]; mapping?:Record<string,string[]>; exclusions?:Record<string,string>; materials:Entry[];
@@ -650,6 +647,7 @@ export interface RevisionPlan {
 export interface RevisionInput {
   action:"activate"|"revise"; id:string; expected:Stamp;
   graph?:StageGraphPatch; mapping?:Record<string,string[]>; exclusions?:Record<string,string>;
+  replaceLegacySettings?:true;
 }
 export interface ExpectedScenario {absence?:boolean;delta:string;scenario:string;checks:string[]}
 export interface RevisionPreview extends Request {
@@ -692,16 +690,18 @@ export interface ResumeView {
   resolvedAttempts:string[];
 }
 export interface WorkFacts {
+  allowed?:never;
   suppliers?:WorkPlan[];
   targetHeads?:Record<string,string>; evidence?:Observation[];
-  allowed?:Record<string,boolean>; blocked?:string[]; sizes?:RevisionFacts["sizes"];
+  blocked?:string[]; sizes?:RevisionFacts["sizes"];
   satisfies?:(edge:WaitGraph["edges"][number],stamp:Stamp)=>boolean|undefined;
 }
 export interface WorkPlan extends StageGraph {
+  beginReviews?: never;
   results?:Record<string,string>; stale?:string[];
   stamp:Stamp; status:string; unit?:string; attempts:Attempt[]; progress:Record<string,string>;
   coordination?:ProjectConfig["coordination"]|null; deferred?:RegistryView["deferred"]; verifications?:RegistryView["verifications"];
-  beginReviews?:Record<string,{status:CoreStatus;reasons:CoreResult["reasons"]}>;
+
   revisions?:CoreEvent[]; facts?:WorkFacts; effective?:EffectiveSettings; waits?:WaitGraph;
   now?:string; identitySource?:CoreActor["source"]; server?:string; caseSensitive?:boolean;
 }
@@ -770,23 +770,18 @@ export interface DeliveryObservation extends ResultObservation {
 }
 export type DeliveryProof = Pick<DeliveryObservation,"id"|"source"|"server"|"author"|"input"|"output"|"observedAt"|
   "basis"|"part"|"units"|"results"|"position"|"from"|"target"> & {head?:string;observation:string};
-export interface OutcomeVote extends ResultObservation {
-  kind:"review"|"acceptance"; target:string; type:string; subject:{kind:string;id:string};
-  decision:"approved"|"rejected"; principal:string; reportVerified?:boolean; independent?:boolean;
-  remarks?:{id:string; required:boolean; resolved:boolean}[];
-}
 export interface ConditionObservation extends ResultObservation {
   kind:"verification"|"planning"|"release"|"deployment"; target:string; passed:boolean;
   version?:string; environment?:string; reportVerified?:boolean; checksum?:string; reverted?:boolean;
 }
-export type Observation = CheckObservation | DeliveryObservation | OutcomeVote | ConditionObservation;
+export type Observation = CheckObservation | DeliveryObservation | ConditionObservation;
 export interface OutcomePlan extends CoveragePlan {
   status:string; subject?:CoreAcceptanceSubject; intentFacts?:RevisionFacts; intentTarget?:string; results:Record<string,string>;
   progress:Record<string,string>; stale?:string[]; leases?:Lease[]; pending?:RegistryView["pending"];
   waits?:WaitGraph; contracts?:WaitPlan["contracts"];
   facts:NonNullable<CoveragePlan["facts"]> & WorkFacts & {
     criteria:FinishFacts["criteria"]; result:string; stale?:string[]; pendingOperations?:string[];
-    authors?:string[]; authorsComplete?:boolean; reviewsComplete?:boolean; acceptancesComplete?:boolean;
+    authors?:string[]; authorsComplete?:boolean;
   };
   receipt?:{basis:{target:string; controls:ConditionObservation[]}};
 }

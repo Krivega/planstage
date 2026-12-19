@@ -26,6 +26,7 @@ export function createCoreClient(options) {
   const local={id:userInfo().username,source:"local",session:randomBytes(32).toString("hex"),workspace:digest(options.root)};
   let uncertain,closed=false,inFlight=false,registryIdle;
   const base={...options,[sessionGuard]:()=>closed||uncertain?paused():undefined};
+  if("authorize" in options && !Object.hasOwn(base,"authorize")) base.authorize=undefined;
   const transient=!base.actor&&!base.identify&&!base.extensions?.provider("identity");
   if(transient) base.actor=local;
   const api=createPlanStageCore(base);

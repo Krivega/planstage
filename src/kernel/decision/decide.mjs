@@ -1,10 +1,12 @@
+import {failure} from "../hash.mjs";
+import {migration,obsolete,policyMigration} from "../migration.mjs";
 import { done, outcome, publicEvidence } from './common.mjs'
 import { authority, pendingOwner } from './authority.mjs'
 import { execution } from './execution.mjs'
 import { reservation } from './reservation.mjs'
 import { checkReviews } from './review.mjs'
 import { acceptanceContext } from './obligations.mjs'
-import { assessment } from './acceptance.mjs'
+import { assessment,evaluateOutcome } from './acceptance.mjs'
 import { deliveryDecision } from './delivery.mjs'
 
 export { decisionPolicyDigest, decisionRevision } from './common.mjs'
@@ -29,7 +31,18 @@ function validPolicy(policy) {
 /**
  * @param {{plan: object, action: string, unit?: string, subject?: import('../types.js').CoreAcceptanceSubject, planning?:object, actor?: object, policy?: object, facts?: object, now?: string}} input
  */
-export function decide({ plan, action, unit, subject, planning, actor, policy = {}, facts = {}, now, [pendingOwner]: pending }) {
+export function decide(request) {
+  const {plan, action, unit, subject, planning, actor, policy = {}, facts = {}, now, [pendingOwner]: pending}=request
+  if(plan?.version!==5) {
+    const legacy=migration(request)??migration(plan)??policyMigration(policy)??policyMigration(plan?.settings,"plan.settings",true)
+    if(legacy) return legacy
+    if(action==="accept") return obsolete("action.accept")
+    if(plan?.version===6) {
+      if("facts" in request || "now" in request) return failure("INVALID_INPUT","BLOCKED","Используйте plan.facts и plan.now")
+      if(action==="complete" && plan.effective) return evaluateOutcome(plan,request.evidence??[],action)
+      return failure("INVALID_ACTION")
+    }
+  }
   let input = { plan, action, unit, actor, policy, facts, now, planning, [pendingOwner]: pending }
   if (action === 'accept') {
     try { input = acceptanceContext(input, { unit, subject }) }

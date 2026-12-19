@@ -1,3 +1,4 @@
+import {migration} from "../migration.mjs";
 import { dependencyDeliveries } from './delivery.mjs'
 import { done, own, outcome } from './common.mjs'
 
@@ -137,8 +138,6 @@ import { waitKey, waitUnits } from './links.mjs'
 // конкретного ребра с поколениями, предметами и всеми целями поставки.
 export function workAdmission(plan, item) {
   const {facts = {},progress = {},effective,stamp,waits} = plan
-  const review = own(plan.beginReviews,item.id)
-  if (review && review.status!=='READY') return review
   const lineage = [], warnings = []
   for (let row=item; row; row=plan.units.find(parent=>parent.id===row.parent)) {
     lineage.push(row.id)
@@ -152,8 +151,8 @@ export function workAdmission(plan, item) {
   }
   if (progress[item.id] === 'done') return failure('NO_WORK')
   if (facts.stale?.includes(item.id)) return failure('PROGRESS_UNKNOWN','UNKNOWN',item.id)
-  if (facts.allowed && facts.allowed[item.id] !== true)
-    return failure('ACTION_DENIED',facts.allowed[item.id]===false?'BLOCKED':'UNKNOWN',item.id)
+  const legacy=migration({plan,facts})
+  if(legacy) return legacy
   for (const row of plan.units.filter(u=>lineage.includes(u.id))) {
     for (const dep of row.dependsOn ?? []) {
       const {id,condition} = dependencyRule(plan.settings,dep)

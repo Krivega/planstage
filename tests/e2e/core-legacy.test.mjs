@@ -27,7 +27,7 @@ test("R36 прежний клиент и тот же ID не меняют нов
   }
   assert.equal((await api.recover({operationId:lease.operationId,digest:lease.digest})).status,"BLOCKED");
   const old={id,unit,operationId:lease.operationId,digest:lease.digest};
-  for(const action of ["begin","finish","release","accept","complete"]) {
+  for(const action of ["begin","finish","release","complete"]) {
     const cli=run(["core",action,"--apply"],1,JSON.stringify(old));
     assert.deepEqual(cli.reasons,(await api.apply({...old,action})).reasons);
   }
@@ -47,7 +47,6 @@ test("N33 одноимённый прежний план не передаёт �
   put(old,"---\n"+JSON.stringify(header)+"\n---\n# Old\n\n<!-- planstage:goal -->\nOld\n<!-- /planstage:goal -->\n"+
     "<!-- planstage:units -->\n- [x] Done <!-- unit:"+unit+" -->\n<!-- /planstage:units -->\n");
   const prior=snapshot(root+"/docs");
-  request.graph.settings={acceptance:{mode:"manual"}};
   const api=open({outcomeFacts:{result:"a".repeat(64),acceptancesComplete:true}});
   const draft=await call(api,request);
   const active=await call(api,{action:"activate",id,expected:draft.stamp});
@@ -64,7 +63,7 @@ test("N33 одноимённый прежний план не передаёт �
   const {stamp}=await call(api,{id,unit,action:"finish",expected:begin.stamp});
   const accept=await api.preview({action:"accept",id,expected:stamp});
   assert.equal(accept.status,"BLOCKED");
-  assert.equal(accept.reasons[0].code,"QUORUM_MISSING");
+  assert.equal(accept.reasons[0].code,"CORE_POLICY_MIGRATION_REQUIRED");
   assert.deepEqual(snapshot(root+"/docs"),prior);
 });
 

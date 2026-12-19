@@ -50,6 +50,10 @@ function envelope(kind,capability=methods[kind],patch={}) {
 
 for(const [kind,value] of Object.entries(values)) test(kind+" · область, версия и обязательное содержимое ответа",()=>{
   const read=envelope(kind);
+  if(["coordination","acceptance","review"].includes(kind)){
+    assert.equal(read(value).status,"BLOCKED");
+    return;
+  }
   ready(read(value));
   for(const invalid of [undefined,null,{},[],true]) assert.equal(read(invalid).status,"UNKNOWN");
   assert.equal(read(value,{status:"BLOCKED"}).status,"BLOCKED");
@@ -63,7 +67,7 @@ test("C04 B07. Чужая редакция, будущее, сведения о 
   for(const field of ["project","plan","revision","policyDigest","generation"]) {
     for(const [kind,key] of [["delivery","deliveries"],["review","reviews"],["acceptance","acceptances"]]) {
       const row={...values[kind][key][0],[field]:"other"};
-      assert.equal(envelope(kind)({[key]:[row]}).status,"UNKNOWN");
+      assert.equal(envelope(kind)({[key]:[row]}).status,kind==="delivery"?"UNKNOWN":"BLOCKED");
     }
     assert.equal(envelope("evidence")({condition:"release",evidence:{...evidence,[field]:"other"}}).status,"UNKNOWN");
   }
@@ -88,7 +92,7 @@ test("B07. Неизвестный CHECK, исполняемое действие
     assert.equal(envelope(kind)({...values[kind],...patch}).status,"UNKNOWN");
   for(const invalid of [{principal:{}},{remarks:[{id:"r",required:true,resolved:"false"}]}])
     for(const [kind,key] of [["review","reviews"],["acceptance","acceptances"]])
-      assert.equal(envelope(kind)({[key]:[approval,{...approval,id:"bob",...invalid}]}).status,"UNKNOWN");
+      assert.equal(envelope(kind)({[key]:[approval,{...approval,id:"bob",...invalid}]}).status,kind==="delivery"?"UNKNOWN":"BLOCKED");
 });
 
 function moduleFor(kind,capabilities,invoke,id=kind) {
@@ -315,41 +319,30 @@ test("B07. Два одновременных запуска делят журн�
 
 test("N25 B07. Провайдер удостоверения не заменяет полномочий, отзыв после просмотра не меняет проект",async t=>{
   const {root,request,options,open}=await catalog(t);
-  let allowed=true,authorized=true;
-  const modules=["identity","coordination"].map(kind=>moduleFor(kind,[methods[kind]],(_,scope)=>({
-    status:"READY",scopeDigest:scope.scopeDigest,value:kind==="identity"?
-      {actor:{...options.actor,project:"store",source:"external",authorized,revoked:false,
-        server:"demo",expiresAt:new Date(Date.now()+3600000).toISOString()}}:
-      {permissions:{read:true,attach:allowed}}
-  })));
-  const extensions=api.createExtensions({modules,providers:modules.map(m=>provider(m.kind))});
-  const client=observe=>open({actor:undefined,extensions,observe});
+  let calls=0;
+  const extensions=api.createExtensions({modules:[moduleFor("coordination",["authorize"],()=>{calls++})],providers:[provider("coordination")]});
   const before=snapshot(root);
-  const {digest,operationId}=ready(await client().preview(request));
-  allowed=false;
-  assert.equal((await client().apply({...request,digest,operationId})).status,"BLOCKED");
-  allowed=true;
-  const refused=client(()=>({permissions:{attach:false}}));
-  assert.equal((await refused.preview(request)).reasons[0].code,"PERMISSION_DENIED");
-  authorized=false;
-  assert.equal((await client().preview(request)).status,"UNKNOWN");
+  const {digest,operationId}=ready(await open().preview(request));
+  for(const reply of [await open({extensions}).preview(request),await open({extensions}).apply({...request,digest,operationId}),
+    await extensions.invoke("coordination","authorize",{})]) {
+    assert.equal(reply.status,"BLOCKED");
+    assert.equal(reply.reasons[0].message,"coordination.authorize");
+  }
+  assert.equal(calls,0);
   assert.deepEqual(snapshot(root),before);
 });
 
-test("N25 B08. Разрешение coordination сохраняет проверку исходного наблюдения",async t=>{
+test("N25 B08. Наблюдение требует совпадения исходной редакции",async t=>{
   const {request,open,root}=await catalog(t);
-  const extensions=api.createExtensions({modules:[moduleFor("coordination",["authorize"],(_,scope)=>({
-    status:"READY",scopeDigest:scope.scopeDigest,value:{permissions:{attach:true}}
-  }))],providers:[provider("coordination")]});
   const before=snapshot(root);
-  const facts={permissions:{attach:true}};
-  const {digest,operationId}=ready(await open({extensions}).preview(request));
+  const facts={workFacts:{blocked:[]}};
+  const {digest,operationId}=ready(await open().preview(request));
   for(const grouped of [false,true]) {
-    const client=row=>open({extensions,...(grouped?{
+    const client=row=>open({...(grouped?{
       observeMany:({revision,requests:[scope]})=>({revision,results:{[scope.key]:row(scope)}})
     }:{observe:row})});
     for(const invalid of [{revision:"other",stamp:{},facts},{revision:"other",facts},{stamp:{},facts},
-      {stamp:{},permissions:facts.permissions},{stamp:null,facts},{facts:null},{facts:[]},{facts:"text"}])
+      {stamp:{},workFacts:facts.workFacts},{stamp:null,facts},{facts:null},{facts:[]},{facts:"text"}])
       await t.test((grouped?"observeMany ":"observe ")+JSON.stringify(invalid),async()=>{
         const observer=client(()=>invalid);
         assert.equal((await observer.preview(request)).status,"UNKNOWN");
@@ -407,10 +400,12 @@ test("C17 N27. Состояние ограничено экземпляром, �
   assert.equal(calls,0);
 });
 
-test("B07 N29. Кворум двух независимых голосов проверяется без повторного вызова внешнего модуля",async t=>{
+test("B07 N29. Отказ прежнему кворуму без повторного вызова внешнего модуля",async t=>{
   const {open,request,id,unit}=await catalog(t);
   request.graph.settings={review:{rules:[{type:"architecture",source:"user",quorum:2,independent:true,actions:["activate"]}]}};
-  const facts={authors:["alice"],authorsComplete:true,reviewsComplete:true,reviews:[]};
+  assert.equal((await open().preview(request)).status,"BLOCKED");
+  delete request.graph.settings;
+  const facts={authors:["alice"],authorsComplete:true};
   const core=open({revisionFacts:facts});
   const draft=await call(core,request);
   const activate={id,action:"activate",expected:draft.stamp};
@@ -430,10 +425,11 @@ test("B07 N29. Кворум двух независимых голосов пр�
     ready(await dispatch());
     facts.reviews=[approve("bob"),{...approve("carol"),...patch}];
     const refusal=await core.apply({...activate,digest,operationId});
-    assert.equal(refusal.status,status,JSON.stringify(refusal.reasons));
+    assert.equal(refusal.reasons[0].code,"CORE_POLICY_MIGRATION_REQUIRED");
+    delete facts.reviews;
     assert.deepEqual(ready(await core.read({id,action:"history"})).stamp,draft.stamp);
   }
-  facts.reviews=[approve("bob"),approve("carol")];
+  delete facts.reviews;
   const command={...activate,digest,operationId};
   const active=ready(await core.apply(command));
   ready(await dispatch());
@@ -522,3 +518,21 @@ for(const kind of ["schemas","workflows","templates","presets"])
     assert.equal((await api.preview(request)).status,"BLOCKED");
     assert.deepEqual(snapshot(root),before);
   });
+
+test("01. Копирование ответа сохраняет отказ унаследованного поля до наблюдения",async t=>{
+  const {request,options,open}=await catalog(t);
+  let calls=0;
+  class LegacyActor {get authorized(){calls++;return false;}}
+  const actor=Object.assign(new LegacyActor(),options.actor,{project:"store",source:"local"});
+  const mod=moduleFor("identity",["identify"],(_,scope)=>({status:"READY",scopeDigest:scope.scopeDigest,value:{actor}}));
+  const extensions=api.createExtensions({modules:[mod],providers:[provider("identity")]});
+  const result=await open({actor:undefined,extensions,observe:()=>{calls++;}}).preview(request);
+  assert.equal(result.reasons[0].code,"CORE_ACCESS_MIGRATION_REQUIRED");
+  assert.equal(result.reasons[0].message,"actor.authorized");
+  assert.equal(calls,0);
+  const workFacts=Object.create({allowed:{T:false}});
+  const many=open({observeMany:({revision,requests:[scope]})=>({revision,results:{[scope.key]:{facts:{workFacts}}}})});
+  const blocked=await many.preview(request);
+  assert.equal(blocked.reasons[0].code,"CORE_ACCESS_MIGRATION_REQUIRED");
+  assert.equal(blocked.reasons[0].message,"facts.workFacts.allowed.T");
+});

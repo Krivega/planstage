@@ -97,7 +97,7 @@ test('P19 C20. Поиск до подключения и после него, п
   put('.planstage/core.yaml',JSON.stringify({version:4,project:'store'}));
   await call(open(),request);
   assert.deepEqual(run(['core','explore'],0,JSON.stringify({query:marker})),JSON.parse(JSON.stringify(ready(await open().read(query)))));
-  const hidden=ready(await open({observe:r=>({permissions:{read:!r.id||r.id===id}})}).read(query));
+  const hidden=ready(await open({observe:r=>!r.id||r.id===id?{}:{status:"BLOCKED"}}).read(query));
   assert.deepEqual(hidden.items.map(row=>row.kind),['rule','change']);
   assert.doesNotMatch(JSON.stringify(hidden),/other/);
   assert.equal(hidden.partial,false);
@@ -121,18 +121,18 @@ test('P02 P15. Continue показывает только доступные м�
   assert.deepEqual(snapshot(join(root,path)).filter(([file])=>file!=='design.md'),before);
 });
 
-test('P16 N28 C02. Изменение критерия затрагивает зависимый этап и его CHECK, изменение документа расширяет охват',async t=>{
+test('P16 N28 C02. Изменение критерия затрагивает зависимый этап и его CHECK, изменение документа требует нового просмотра',async t=>{
   const {id,path,request,api,unit,root,put}=await catalog(t);
   put(path+'tasks.md','## 1. Каталог\n- [ ] 1.1 T-01 Сделать API\n- [ ] 1.2 T-02 Проверить API\n');
   request.graph.units.push({id:'T-02',kind:'stage',criterion:'Checked',dependsOn:[unit]});
   request.graph.checks=[{id:'C',unit:'T-02',type:'manual',required:false}];
-  request.graph.settings={review:{mode:'impact'}};
   const draft=await call(api,request);
   const {stamp:expected}=await call(api,{action:'activate',id,expected:draft.stamp});
   const units=structuredClone(request.graph.units);
   units[0].criterion='Returns 200';
   const input={id,action:'revise',expected,graph:{units}};
   const first=ready(await api.preview(input));
+  assert.equal(first.scope.mode,'full');
   assert.deepEqual(first.scope.changed,['stage:T-01']);
   for(const name of ['stage:T-01','stage:T-02','check:C']) assert.ok(first.scope.subjects.includes(name));
   put(path+'design.md','## Context\nNew proposal');
@@ -157,7 +157,7 @@ for(const after of ['backend','product']) for(const revoke of ['read','identity'
           revoked=true;
           if(revoke==='settings') put('.planstage/core.yaml','version: 4\nproject: changed\n');
         }
-        return {permissions:{read:!(revoked&&revoke==='read')}};
+        return revoked&&revoke==='read'?{status:'BLOCKED'}:{};
       }
     });
     const view=await client.read({action:'explore',query:'Private'});

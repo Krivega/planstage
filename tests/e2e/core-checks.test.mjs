@@ -558,7 +558,7 @@ for(const file of ["consumer.ts","new.ts"]) test("C09. Новый потреби
   const {stamp:expected}=await call(api,{id,action:"finish",unit,expected:verify.expected});
   const close={action:"complete",id,expected};
   const subject="a".repeat(64);
-  const local={analysis,outcomeFacts:{result:subject},publication:{authorize:()=>true,assess:()=>({result:subject})}};
+  const local={analysis,outcomeFacts:{result:subject},publication:{assess:()=>({result:subject})}};
   const trusted=open(local);
   const view=ready(await trusted.preview(close));
   const command={...close,digest:view.digest,operationId:view.operationId};
@@ -662,9 +662,11 @@ test("C21.11. Параметры исполнителя и версия пров
     assert.throws(()=>register(runner),/INVALID_PROVIDER/);
 });
 
-test("C03 D01. CHECK исполнителя и независимое ревью кода подтверждают одну версию до закрытия",async t=>{
+test("C03 D01. CHECK исполнителя должен относиться к закрываемому результату",async t=>{
   const {id,unit,api,open,request,options,put}=await catalog(t);
   request.graph.settings={review:{rules:[{type:"code",independent:true,source:"user",actions:["accept","complete"]}]}};
+  assert.equal((await api.preview(request)).reasons[0].code,"CORE_POLICY_MIGRATION_REQUIRED");
+  delete request.graph.settings;
   request.graph.checks=[{id:"C",unit,type:"unit",files:["app.js"]}];
   const draft=await call(api,request);
   const active=await call(api,{action:"activate",id,expected:draft.stamp});
@@ -674,18 +676,11 @@ test("C03 D01. CHECK исполнителя и независимое ревью
   const runners={C:{version:"1",run(){calls++;return {passed:true,complete:true,...reports.unit};}}};
   const client=(evidence=[],observations=evidence)=>open({runners,evidence,
     finishFacts:{...options.finishFacts,observations},outcomeFacts:facts,
-    publication:{authorize:()=>true,assess:()=>({result:facts.result})}});
+    publication:{assess:()=>({result:facts.result})}});
   const {observations}=await call(client(),{action:"verify",id,expected:active.stamp});
   const finish=await call(client(observations),{action:"finish",id,unit,expected:active.stamp});
-  const accept={id,action:"accept",expected:finish.stamp};
-  const missing=await client(observations).preview(accept);
-  assert.equal(missing.status,"BLOCKED");
-  assert.match(missing.target,/^[a-f0-9]{64}$/);
-  const vote={kind:"review",type:"code",source:"user",subject:{kind:"plan",id},target:missing.target,
-    id:"bob",principal:"bob",authorized:true,independent:true,revoked:false,complete:true,decision:"approved",
-    observedAt:"2026-01-01T10:00:00Z"};
-  const reviewer=client([...observations,vote],observations);
-  const {stamp:expected}=await call(reviewer,accept);
+  const expected=finish.stamp;
+  const reviewer=client(observations);
   const close={action:"complete",id,expected};
   const view=ready(await reviewer.preview(close));
   put("app.js","v2");

@@ -46,7 +46,7 @@ test("Каталог операций v6 и недоверенный ввод",a
   const before=snapshot(root);
   const {operations}=ready(await api.read({action:"catalog"}));
   const ids=new Set(operations.map(r=>r.id));
-  for(const name of ["attach","prepare-graph","revise","claim","renew","begin","finish","verify","accept","complete","withdraw","recover"])
+  for(const name of ["attach","prepare-graph","revise","claim","renew","begin","finish","verify","complete","withdraw","recover"])
     assert.ok(ids.has(name),name);
   for(const name of ["sync","assign","layout","migrate","transfer","inspectImport"]) assert.ok(!ids.has(name),name);
   for(const operation of operations) {
@@ -97,7 +97,7 @@ test("Каталог показывает activate, но для активаци
 test("Общая версия API связывает проверку, приёмку и закрытие. Повтор и восстановление возвращают один протокол",async t=>{
   const {request,id,unit,open,put,path,original}=await catalog(t);
   const result="a".repeat(64);
-  const api=open({outcomeFacts:{result},publication:{authorize:()=>true,assess:()=>({result})}});
+  const api=open({outcomeFacts:{result},publication:{assess:()=>({result})}});
   const {stamp}=await call(api,request);
   const active=await call(api,{action:"activate",id,expected:stamp});
   const checks=ready(await api.read({action:"checks",id}));
@@ -105,7 +105,7 @@ test("Общая версия API связывает проверку, приё�
   await call(api,{action:"verify",id,expected:active.stamp});
   const finish=await call(api,{action:"finish",unit,id,expected:active.stamp});
   ready(await api.read({action:"delivery",id}));
-  const accepted=await call(api,{action:"accept",id,expected:finish.stamp});
+  const accepted=finish;
   const input={action:"complete",id,expected:accepted.stamp};
   const {operationId,digest,bundle}=ready(await api.preview(input));
   assert.equal(bundle.expected.id,id);
@@ -121,7 +121,7 @@ test("Общая версия API связывает проверку, приё�
   const next=await call(open({now:()=>new Date(Date.now()+86400000)}),request);
   assert.equal(next.stamp.generation,2);
   const receipt={action:"receipt",id,generation:1};
-  const restrict=generation=>open({observe:({stamp})=>({permissions:{receipt:stamp?.generation!==generation}})});
+  const restrict=generation=>open({observe:({stamp})=>({status:stamp?.generation!==generation?"READY":"BLOCKED"})});
   const denied=await restrict(1).read(receipt);
   assert.equal(denied.status,"BLOCKED");
   assert.equal(denied.receipt,undefined);
@@ -133,7 +133,7 @@ test("Общая версия API связывает проверку, приё�
 
 test("Отмена и перенос архива имеют собственные подтверждения",async t=>{
   const {request,id,open,put,path,original}=await catalog(t);
-  const api=open({archiveFacts:{required:false},publication:{authorize:()=>true}});
+  const api=open({archiveFacts:{required:false}});
   const {stamp}=await call(api,request);
   const cancelled=await call(api,{action:"cancel",id,expected:stamp,reason:"Требования изменились"});
   const view=ready(await api.read());
@@ -173,7 +173,7 @@ test("Проверка полномочий, неполное наблюдени
     [{policy:{constraints:{allowedTypes:["research"]}}},"BLOCKED"],
   ]) assert.equal((await open(client).apply(command)).status,status);
   let count=0;
-  assert.equal((await open({observe:()=>({permissions:{attach:++count<2}})}).apply(command)).status,"BLOCKED");
+  assert.equal((await open({observe:()=>({status:++count<2?"READY":"BLOCKED"})}).apply(command)).status,"BLOCKED");
   assert.deepEqual(snapshot(root),before);
   put(".planstage/core.yaml","version: 4\nproject: store\nlanguage: ru\n");
   assert.equal((await api.apply(command)).reasons[0].code,"PROJECT_CHANGED");
@@ -203,16 +203,12 @@ test("N27 новая редакция определения действует 
 
 test("N28 смена исполнителя по резерву сохраняет одобренный замысел",async t=>{
   const {request,id,unit,open}=await catalog(t,{coordination:{registry:"local",exclusivity:"task"}});
-  request.graph.settings={review:{rules:[{type:"architecture",source:"user",independent:true,actions:["activate"]}]}};
-  const revisionFacts={authors:["alice"],authorsComplete:true,reviews:[],reviewsComplete:true};
+  const revisionFacts={authors:["alice"],authorsComplete:true};
   const api=open({revisionFacts});
   const draft=await call(api,request);
   const input={id,action:"activate",expected:draft.stamp};
   const {operationId,digest,scope}=ready(await api.preview(input));
   const command={...input,operationId,digest};
-  assert.equal((await api.apply(command)).reasons[0].code,"QUORUM_MISSING");
-  revisionFacts.reviews.push({target:scope.target,id:"bob",principal:"bob",type:"architecture",authorized:true,
-    source:"user",decision:"approved",independent:true,at:"2025-01-01T10:00:00Z"});
   const {stamp:expected}=ready(await api.apply(command));
   const act=action=>({id,unit,action,expected});
   await call(api,act("claim"));
@@ -253,7 +249,9 @@ test("Обязательные требования из изменённого 
   assert.equal((await next.read({action:"status",id})).reasons[0].code,"POLICY_CHANGED");
   const result=await call(next,{action:"policy",expectedVersion:version});
   assert.equal(result.policyRevision,draft.stamp.policyRevision+1);
-  const plan=ready(await next.read({action:"status",id}));
+  const plan=await next.read({action:"status",id});
+  assert.equal(plan.status,"BLOCKED");
+  assert.equal(plan.reasons[0].code,"INVALID_SETTINGS");
   assert.equal(plan.rules.status,"BLOCKED");
   assert.notEqual((await next.preview({action:"activate",id,expected:plan.stamp})).status,"READY");
 });
@@ -309,7 +307,7 @@ test("Отзыв прав после "+operation+" защищает файлы �
     put("openspec/changes/"+id+"/tasks.md",original);
     input={action:operation,id,expected:draft.stamp,graph:request.graph};
   } else if(operation!=="register") {
-    input={id,action:operation,expected:(await call(api,request)).stamp,graph:{settings:{review:{mode:"impact"}}}};
+    input={id,action:operation,expected:(await call(api,request)).stamp,graph:{settings:{checks:{policy:"strict"}}}};
   }
   const {operationId,digest,diff}=ready(await api.preview(input));
   assert.ok(diff.length);
@@ -323,13 +321,13 @@ test("Отзыв прав после "+operation+" защищает файлы �
       if(result.value?.pending.some(row=>row.request.operationId===operationId)) denied=true;
       return result;
     }},
-    observe:()=>({permissions:{[input.action]:!denied}})
+    observe:()=>({status:denied?"BLOCKED":"READY"})
   });
   for(let n=0;n<2;n++) {
     denied=false;
     const failure=await client.apply(command);
     assert.ok(denied);
-    assert.equal(failure.reasons[0]?.code,"PERMISSION_DENIED",JSON.stringify(failure.reasons));
+    assert.equal(failure.reasons[0]?.code,"ACCESS_UNAVAILABLE",JSON.stringify(failure.reasons));
     const status=ready(await api.read({action:"status",id:input.id}));
     assert.deepEqual(status.nextActions,["apply"]);
     assert.match(status.retryHint,/operationId.*digest/);
@@ -369,7 +367,7 @@ test("Поиск по архиву проверяет исходный ID для
   assert.equal(visible.items.length,2);
   assert.ok(visible.unavailable.includes(path+"broken.md"));
   for(const deny of [id,"2026-12-17-"+id]) {
-    const restricted=open({area:"store",observe:({id})=>({permissions:{explore:id!==deny}})});
+    const restricted=open({area:"store",observe:({id})=>({status:id!==deny?"READY":"BLOCKED"})});
     const result=ready(await restricted.read(query));
     assert.deepEqual(result.items.map(row=>row.title),["Общий раздел"]);
     assert.deepEqual(result.unavailable,[]);
@@ -428,7 +426,7 @@ test("R20 add-catalog через CLI и API, два сеанса, подтвер
     const result=()=>createHash("sha256").update(source()).digest("hex");
     await runCLI(process.argv.slice(1),{core:{
       finishFacts:{criteria:{"T-01":source()==="catalog"}},outcomeFacts:{result:result()},archiveFacts:{required:true},
-      publication:{authorize:(_,route)=>route.mode==="local",assess:()=>({result:result()})}
+      publication:{assess:()=>({result:result()})}
     }});
   `;
   function cli({action,...input},mode,code=0,token=session,client=true) {
@@ -500,7 +498,7 @@ test("R20 add-catalog через CLI и API, два сеанса, подтвер
   assert.equal(cli(retained,"--apply",1,other).status,"BLOCKED");
   const done=ready(cli(retained,"--apply"));
   await compare({action:"history",id});
-  const accepted=apply({action:"accept",id,expected:done.stamp});
+  const accepted=done;
   const close={action:"complete",id,expected:accepted.stamp};
   const {operationId,digest}=ready(cli(close,"--preview"));
   const final=ready(cli({...close,operationId,digest},"--apply"));
@@ -539,7 +537,7 @@ test("R01 подмена графа и удаление привязки не о
 
 test("R05 отключение резервов сохраняет допуск приложения и ручную приёмку",async t=>{
   const {id,unit,api,open,request,put}=await catalog(t,{coordination:{registry:"local"}});
-  request.graph.settings={acceptance:{mode:"manual"}};
+  assert.equal((await open().preview({...request,graph:{...request.graph,settings:{acceptance:{mode:"manual"}}}})).status,"BLOCKED");
   const draft=await call(api,request);
   const {stamp:expected}=await call(api,{id,action:"activate",expected:draft.stamp});
   await call(api,{id,unit,expected,action:"claim"});
@@ -548,30 +546,27 @@ test("R05 отключение резервов сохраняет допуск 
   put(".planstage/core.yaml","version: 4\nproject: store\n");
   let granted=false;
   const next=open({projectBinding:undefined,acceptedPolicy:{policyHash,coordination:{registry:"local"}},
-    observe:()=>({permissions:{finish:granted}}),outcomeFacts:{result:"a".repeat(64),acceptancesComplete:true}});
+    observe:({action})=>({status:action!=="finish"||granted?"READY":"BLOCKED"}),outcomeFacts:{result:"a".repeat(64),acceptancesComplete:true}});
   await call(next,{action:"policy",expectedVersion:version});
   const current=ready(await next.read({id,action:"status"}));
   assert.equal(current.stamp.policyRevision,expected.policyRevision+1);
   assert.equal(current.effective.coordination,undefined);
   const finish={id,unit,expected:current.stamp,action:"finish"};
-  assert.equal((await next.preview(finish)).reasons[0].code,"PERMISSION_DENIED");
+  assert.equal((await next.preview(finish)).reasons[0].code,"ACCESS_UNAVAILABLE");
   granted=true;
   const {stamp}=await call(next,finish);
   const decision=await next.preview({id,expected:stamp,action:"accept"});
   assert.equal(decision.status,"BLOCKED");
-  assert.equal(decision.reasons[0].code,"QUORUM_MISSING");
+  assert.equal(decision.reasons[0].code,"CORE_POLICY_MIGRATION_REQUIRED");
 });
 
 test("R07 R24 добровольная передача правок при неподтверждённой новой редакции",async t=>{
   const {id,unit,open,request,put,git,root,options}=await catalog(t,{coordination:{registry:"local"}});
-  request.graph.settings={review:{rules:[{type:"architecture",source:"user",independent:true,actions:["activate"]}]}};
-  const revisionFacts={authors:["alice"],authorsComplete:true,reviews:[],reviewsComplete:true};
+  const revisionFacts={authors:["alice"],authorsComplete:true};
   const api=open({revisionFacts});
   const draft=await call(api,request);
   const input={id,action:"activate",expected:draft.stamp};
   const {operationId,digest,scope}=ready(await api.preview(input));
-  revisionFacts.reviews.push({target:scope.target,id:"bob",principal:"bob",type:"architecture",authorized:true,
-    source:"user",decision:"approved",independent:true,at:"2025-01-01T10:00:00Z"});
   const {stamp}=ready(await api.apply({...input,operationId,digest}));
   await call(api,{id,unit,action:"claim",expected:stamp});
   const first=await call(api,{id,unit,action:"begin",expected:stamp});
@@ -584,8 +579,8 @@ test("R07 R24 добровольная передача правок при не
   const proposal={id,action:"revise",expected,graph:{units:[{...request.graph.units[0],criterion:"Returns 200"}]}};
   const change=ready(await api.preview(proposal));
   assert.notEqual(change.scope.target,scope.target);
-  const denied=await api.apply({...proposal,operationId:change.operationId,digest:change.digest});
-  assert.equal(denied.reasons[0].code,"QUORUM_MISSING");
+  const denied=await open({revisionFacts:{reviews:[]}}).apply({...proposal,operationId:change.operationId,digest:change.digest});
+  assert.equal(denied.reasons[0].code,"CORE_POLICY_MIGRATION_REQUIRED");
   const actor={...options.actor,id:"carol",session:"c"};
   const other=open({revisionFacts,actor});
   assert.equal(ready(await other.read({id,action:"next"})).choice.id,unit);
@@ -627,11 +622,11 @@ test("UX-03. Чтение черновика и устаревшая редак�
     assert.deepEqual(result.nextActions,["continue","activate"]);
     assert.deepEqual(run(["core",action],1,JSON.stringify({id})),result);
   }
-  const client=permissions=>open({observe:()=>({permissions})});
+  const client=permissions=>open({observe:({action})=>({status:permissions[action]===false?"BLOCKED":permissions[action]===null?"UNKNOWN":"READY"})});
   assert.deepEqual((await client({continue:false}).read({id,action:"next"})).nextActions,["activate"]);
   assert.deepEqual((await client({activate:null}).read({id,action:"next"})).nextActions,["continue"]);
   const denied=await client({next:false}).read({id,action:"next"});
-  assert.equal(denied.reasons[0].code,"PERMISSION_DENIED");
+  assert.equal(denied.reasons[0].code,"ACCESS_UNAVAILABLE");
   assert.deepEqual(denied.nextActions,[]);
   const command={...verify,operationId:"blocked-verify",digest:"a".repeat(64)};
   assert.equal((await api.preview(verify)).reasons[0].code,"ACTIVATION_REQUIRED");
@@ -662,7 +657,7 @@ test("UX-03. Чтение черновика и устаревшая редак�
 function coreOutput(root,{action,...input},flags,code=0,denyStatus=false) {
   const command=denyStatus?["--input-type=module","-e",`
     import {runCLI} from ${JSON.stringify(pathToFileURL(bin).href)};
-    await runCLI(process.argv.slice(1),{core:{observe:()=>({permissions:{status:false}})}});
+    await runCLI(process.argv.slice(1),{core:{observe:({action})=>({status:action==="status"?"BLOCKED":"READY"})}});
   `]:[bin];
   const output=spawnSync(process.execPath,[...command,"core",action,...flags],{
     cwd:root,input:JSON.stringify(input),encoding:"utf8",
@@ -689,7 +684,7 @@ test("core --brief показывает решение без материало
   assert.match(attached,/Далее: planstage core status/);
   const restricted=coreOutput(root,apply,["--apply","--brief"],0,true);
   assert.match(restricted,/^attach: READY · add-catalog/);
-  assert.match(restricted,/status: BLOCKED · PERMISSION_DENIED/);
+  assert.match(restricted,/status: BLOCKED · ACCESS_UNAVAILABLE/);
   assert.doesNotMatch(restricted,/planstage core status|draft|continue/);
   const full=coreOutput(root,status,[]);
   const data=ready(JSON.parse(full));
@@ -703,14 +698,12 @@ test("core --brief показывает решение без материало
   assert.doesNotMatch(denied,/private-token|add-catalog|continue/);
 });
 
-test("Успешное чтение --brief показывает препятствие к допуску",async t=>{
-  const {request,root,id,api}=await catalog(t);
+test("Старое правило не меняет готовность активной редакции",async t=>{
+  const {request,id,api}=await catalog(t);
   const draft=await call(api,request);
   const {stamp:expected}=await call(api,{action:"activate",id,expected:draft.stamp});
   const plan={actions:["activate"],type:"architecture",source:"user",required:true};
-  await call(api,{action:"revise",id,expected,graph:{settings:{review:{plan}}}});
-  const status={action:"status",id};
-  const {scope}=ready(JSON.parse(coreOutput(root,status,["--json"])));
-  assert.notEqual(scope.admission.status,"READY");
-  assert.ok(coreOutput(root,status,["--brief"]).includes("Препятствие: "+scope.admission.reasons[0].code));
+  const result=await api.preview({action:"revise",id,expected,graph:{settings:{review:{plan}}}});
+  assert.equal(result.reasons[0].code,"CORE_POLICY_MIGRATION_REQUIRED");
+  assert.deepEqual(ready(await api.read({id,action:"status"})).stamp,expected);
 });
