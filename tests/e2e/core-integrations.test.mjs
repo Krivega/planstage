@@ -1,0 +1,374 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {execFileSync,spawnSync} from "node:child_process";
+import {createHash} from "node:crypto";
+import {existsSync,readFileSync,renameSync} from "node:fs";
+import {join} from "node:path";
+import {registerHooks} from "node:module";
+import {call,ready} from "../helpers/core-public.mjs";
+import {clones} from "../helpers/core-clones.mjs";
+
+const server="git.example.invalid",project="store";
+const A="a".repeat(40),B="b".repeat(40);
+const report=(target,revoked=false)=>({...target,verified:true,authorsComplete:true,authors:["alice"],
+  reviewer:{kind:"agent",id:"other"},remarks:[],revoked});
+function expect(response,status,code) {
+  assert.equal(response.status,status,JSON.stringify(response.reasons));
+  if(code) assert.ok(response.reasons.some(r=>r.code===code),JSON.stringify(response.reasons));
+}
+
+function guard(t) {
+  const calls=[];
+  t.after(()=>assert.deepEqual(calls,[]));
+  return Object.fromEntries(["members","membership","approvals","approve","publish","authorize","stop","write","create","update","mergeRequest"]
+    .map(name=>[name,()=>{calls.push(name);throw Error(name);}]));
+}
+
+// Миграция отклоняет даже наличие publish, authorize и stop (Reflect.has).
+// Ловим вызов через чтение свойства, сохраняя актуальный интерфейс клиента.
+function guardedPublication(client,forbidden) {
+  return new Proxy(client,{get(target,key,receiver) {
+    return Object.hasOwn(forbidden,key)?forbidden[key]:Reflect.get(target,key,receiver);
+  }});
+}
+
+async function setup(t,shared,noGit=false) {
+  if(!shared) {
+    // Проверяем перехват повторного импорта даже после строки с общей базой.
+    await import("node:sqlite");
+    let attempts=0;
+    const hooks=registerHooks({resolve(name,context,next) {
+      if(name==="node:sqlite") attempts++;
+      return next(name,context);
+    }});
+    t.after(()=>{
+      hooks.deregister();
+      assert.equal(attempts,0,"Локальный маршрут обратился к SQLite");
+    });
+    await import("node:sqlite");
+    assert.equal(attempts,1);
+    attempts=0;
+  }
+  const f=await clones(t,shared?{registry:"shared",exclusivity:"task"}:undefined);
+  if(shared) {
+    if(noGit) renameSync(join(f.root,".git"),f.directory+"-saved-git");
+    ready(f.cli(0,"registry-init"));
+    ready(f.cli(1,"registry-bind"));
+  } else t.after(()=>assert.equal(existsSync(f.db),false));
+  return f;
+}
+
+async function finish(f,api,shared,verify) {
+  const {request,id,unit,git,peer,env}=f;
+  if(request.graph.settings.delivery?.jobs) {
+    const challenge=await api.preview(request);
+    expect(challenge,"BLOCKED","CORE_POLICY_MIGRATION_REQUIRED");
+    Object.assign(request,{operationId:challenge.operationId,ciConfirmation:challenge.ci.digest});
+  }
+  const draft=await call(api,request);
+  let {stamp:expected}=await call(api,{id,action:"activate",expected:draft.stamp});
+  if(shared) {
+    git("add","openspec");
+    git("-c","user.name=t","-c","user.email=t@example.org","commit","-qm","active");
+    execFileSync("git",["pull","-q","--ff-only"],{cwd:peer,env});
+    const second=f.api(1);
+    assert.deepEqual(ready(await second.read({id,action:"status"})).stamp,expected);
+    const claim={id,action:"claim",unit,expected};
+    const {operationId,digest}=ready(await second.preview(claim));
+    const {lease}=await call(api,claim);
+    expect(await second.apply({...claim,operationId,digest}),"BLOCKED");
+    assert.deepEqual(ready(await second.read({id,action:"registry"})).registry.entries,[lease]);
+    ({stamp:expected}=await call(api,{id,action:"begin",unit,expected}));
+  }
+  if(verify) api=await verify(expected);
+  return (await call(api,{id,action:"finish",unit,expected})).stamp;
+}
+
+for(const gitlab of [0,1]) for(const ci of [0,1]) for(const shared of [0,1])
+test(`09. GitLab ${gitlab}, CI ${ci}, SQLite ${shared}`,async t=>{
+  const f=await setup(t,shared);
+  const {pkg,id,request,options,db}=f;
+  const review=gitlab&&ci&&shared;
+  request.graph.settings={
+    ...(review&&{review:{implementation:{required:true,scope:"plan"}}}),
+    ...(gitlab&&{delivery:{strategy:"plan",provider:"gitlab",target:"main",
+      server,...(ci&&{jobs:["build"]})}})};
+  const calls=[],reports=[],forbidden=guard(t);
+  let mr="merged",job=A,revoked=false;
+  const observe=pkg.createGitLabObservations({...forbidden,server,project,
+    link(r){calls.push("link");return {...r,iid:1,input:A,source:"work"};},
+    merge({source,target,input,iid}){
+      calls.push("merge");
+      if(!mr) return;
+      return {server,project,source,target,input,iid,output:mr==="merged"?B:undefined,head:B,state:mr,author:"alice",
+        method:"merge",reachable:mr==="merged",preserved:true,complete:true,revoked:false};
+    },
+    pipeline({input}){calls.push("pipeline");return {server,project,input,id:1,status:"success",complete:true};},
+    jobs(){
+      calls.push("jobs");
+      if(!job) return;
+      return {page:1,total:1,next:null,rows:[{server,project,id:1,pipeline:1,input:job,name:"build",status:"success",retried:false}]};
+    }});
+  const config={finishFacts:options.finishFacts,publication:guardedPublication({observe:forbidden.write},forbidden),
+    revisionFacts:{deliveryCapabilities:{main:{preservation:true,jobs:{build:true}}}},
+    reviewSource(target){calls.push("review");return report(target,revoked);},
+    async deliverySource(r) {
+      reports.push(r);
+      return observe(r);
+    }};
+  const localCI=ci&&!gitlab;
+  let passed=false;
+  if(localCI) {
+    config.outcomeFacts={result:sha("catalog")};
+    config.publication.assess=()=>config.outcomeFacts;
+    request.graph.checks=[{id:"build",type:"build",unit:f.unit}];
+    config.runners={build:{version:"1",source:"ci",run(){
+      calls.push("ci");
+      return {passed,complete:true,observed:passed?"Built":"Failed"};
+    }}};
+  }
+  async function verify(expected) {
+    const input={id,action:"verify",expected};
+    const run=async()=>{
+      const {operationId,digest}=ready(await api.preview(input));
+      return api.apply({...input,operationId,digest});
+    };
+    const finish={id,action:"finish",unit:f.unit,expected};
+    expect(await api.preview(finish),"UNKNOWN");
+    const failed=await run();
+    expect(failed,"BLOCKED");
+    const observed=observations=>f.api(0,{...config,finishFacts:{...options.finishFacts,observations}});
+    expect(await observed(failed.observations).preview(finish),"BLOCKED");
+    passed=true;
+    const {observations}=ready(await run());
+    assert.equal(observations[0].source,"ci");
+    const {stateVersion,...subject}=expected;
+    assert.deepEqual(observations[0].subject,subject);
+    config.finishFacts={...options.finishFacts,observations};
+    config.evidence=observations;
+    return observed(observations);
+  }
+  let api=f.api(0,config);
+  const expected=await finish(f,api,shared,localCI?verify:undefined);
+  const cmd={id,action:"complete",expected};
+  if(localCI) api=f.api(0,config);
+  if(shared) {
+    renameSync(db,db+".offline");
+    expect(await api.preview(cmd),"UNKNOWN");
+    assert.equal(existsSync(db),false);
+    renameSync(db+".offline",db);
+  }
+  if(gitlab) {
+    mr=undefined;
+    expect(await api.preview(cmd),"UNKNOWN");
+    mr="opened";
+    expect(await api.preview(cmd),"BLOCKED","MR_NOT_MERGED");
+    mr="merged";
+  }
+  if(ci&&gitlab) {
+    job=undefined;
+    expect(await api.preview(cmd),"UNKNOWN");
+    job=B;
+    expect(await api.preview(cmd),"BLOCKED");
+    job=A;
+  }
+  if(review) {
+    expect(await f.api(0,{...config,reviewSource:undefined}).preview(cmd),"UNKNOWN");
+    revoked=true;
+    expect(await api.preview(cmd),"BLOCKED","REVIEW_REVOKED");
+    revoked=false;
+  }
+  if(gitlab) {
+    const [proof]=ready(await api.read({id,action:"delivery"})).proof;
+    assert.equal(proof.input,A);
+    assert.equal(proof.source,"gitlab");
+  }
+  const {receipt}=await call(api,cmd);
+  assert.ok(receipt?.sha256);
+  if(shared) assert.deepEqual(ready(await f.api(1).read({id,action:"receipt"})).receipt,receipt);
+  assert.deepEqual(new Set(calls),new Set([...(gitlab?["link","merge"]:[]),...(ci?(gitlab?["pipeline","jobs"]:["ci"]):[]),
+    ...(review?["review"]:[])]));
+  assert.equal(reports.length>0,!!gitlab);
+  for(const r of reports) {
+    assert.equal(r.stamp.intent,expected.intent);
+    assert.equal(r.stamp.revision,expected.revision);
+    assert.deepEqual(r.jobs??[],ci?["build"]:[]);
+  }
+});
+
+test("09. Отзыв отчёта агента между просмотром и активацией в CLI и API",async t=>{
+  const {request,id,open,root,options,env}=await setup(t,false);
+  const api=open();
+  request.graph.settings={review:{plan:{required:true}}};
+  const {stamp:expected}=await call(api,request);
+  const input={id,action:"activate",expected};
+  let saved;
+  const {operationId,digest}=ready(await api.preview(input));
+  const apply={...input,operationId,digest};
+  const adapter=`
+    import {runCoreCli} from "planstage";
+    const {options,review}=JSON.parse(process.argv[1]);
+    process.exitCode=await runCoreCli(["activate","--apply","--json"],{...options,reviewSource:()=>review});
+  `;
+  function cli(review,code) {
+    const out=spawnSync(process.execPath,["--input-type=module","-e",adapter,JSON.stringify({options,review})],
+      {cwd:root,env,encoding:"utf8",input:JSON.stringify(apply)});
+    assert.equal(out.status,code,out.stderr+out.stdout);
+    return JSON.parse(out.stdout);
+  }
+  expect(await api.apply(apply),"UNKNOWN","REVIEW_SOURCE_MISSING");
+  const denied=await open({reviewSource:target=>saved=report(target,true)}).apply(apply);
+  expect(denied,"BLOCKED","REVIEW_REVOKED");
+  assert.equal(saved.reviewer.kind,"agent");
+  const refused=cli({...saved,revoked:true},1);
+  assert.equal(refused.status,denied.status);
+  assert.deepEqual(refused.reasons,denied.reasons);
+  assert.deepEqual(ready(await api.read({id,action:"status"})).stamp,expected);
+  const active=ready(cli({...saved,revoked:false},0));
+  assert.deepEqual(ready(await api.read({id,action:"status"})).stamp,active.stamp);
+});
+
+const sha=bytes=>createHash("sha256").update(bytes).digest("hex");
+const routes=[
+  // Шесть сочетаний из 06, включая общий локальный архив без Git.
+  {mode:"local"},{mode:"mr"},{mode:"included",plan:"included"},
+  {mode:"local",shared:true},{mode:"mr",shared:true},{mode:"external",shared:true},
+  // Остальные четыре маршрута из таблицы «Три решения для одного плана».
+  {mode:"mr",plan:"mr",planTarget:"next"},
+  {mode:"included",plan:"mr",planTarget:"next"},
+  {mode:"included",plan:"mr",planTarget:"epic"},
+  {mode:"included",plan:"git",planTarget:"epic"}
+];
+
+for(const {mode,shared=false,plan="local",planTarget} of routes)
+test(`09. Архив ${mode}, SQLite ${+shared}, план ${plan}${planTarget?" "+planTarget:""}`,async t=>{
+  const {pkg,id,request,root,path,put,api,db}=await setup(t,shared,mode==="local");
+  const local=mode==="local",external=mode==="external",included=mode==="included";
+  const joint=plan==="included",stages=!!planTarget,epic=stages&&included;
+  const target=external?"documents":"next",result=sha("catalog"),base=external?result:A;
+  const settings={planning:{publication:plan,...(planTarget&&{target:planTarget})},
+    closure:{publication:mode,...(mode==="mr"&&{target})}};
+  if(stages||joint) settings.delivery={strategy:joint?"plan":"stage",provider:plan==="git"?"git":"gitlab",
+    server,target,...(epic&&{epic:"epic",stageTarget:"epic",epicMerge:"mr"})};
+  request.graph.settings=settings;
+  put(path+"tasks.md","## 1. API\n- [ ] 1.1 Первый\n- [ ] 1.2 Второй\n");
+  request.graph.units=["S-01","S-02"].map((id,i)=>({id,kind:"stage",criterion:"Works",paths:["src/"+i],
+    ...(i&&{dependsOn:[{id:"S-01",condition:stages?"delivered":"done"}]})}));
+  const reads=[],routesSeen=[],forbidden=guard(t);
+  let published,firstStage,offline=true,wrongHash=false;
+  const ids={"@plan":4,"S-01":1,"S-02":2,"@integration":3,plan:3};
+  const source=iid=>epic&&iid===3?"epic":"work-"+iid;
+  const input=iid=>String(iid).repeat(40);
+  const gitlab=pkg.createGitLabObservations({...forbidden,server,project,
+    link(r){const iid=ids[r.part];return {...r,iid,input:input(iid),source:source(iid)};},
+    merge({source,target,iid,input,materials}){
+      const output=iid===3?B:A;
+      const head=published&&target==="next"?B:output;
+      return {server,project,source,target,iid,input,materials,head,output,state:"merged",
+        method:"merge",author:"alice",reachable:true,preserved:true,complete:true,revoked:false};
+    }});
+  async function deliverySource(r) {
+    reads.push([r.part,r.provider,r.target].join("/"));
+    const manual=r.part==="S-01"&&firstStage==="manual";
+    if(r.part==="S-01"&&firstStage==="missing")
+      return {status:"BLOCKED",reasons:[{code:"DELIVERY_MISSING"}]};
+    if(r.provider!=="git"&&!manual) return gitlab(r);
+    const {basis,part,target,units,results,now,materials}=r;
+    const commit=input(ids[part]);
+    return {status:"READY",value:{head:A,observation:{kind:"delivery",basis,part,target,units,results,
+      source:manual?"manual":"git",input:commit,output:A,id:commit,materials,server,
+      ...(manual&&{human:true,reason:"Delivered",reference:"ticket-5"}),
+      author:"alice",authorVerified:true,authorized:true,revoked:false,
+      integrated:true,reachable:true,preserved:true,complete:true,observedAt:now}}};
+  }
+  const publication=guardedPublication({server,store:target,base,assess:()=>({result}),
+    observe(origin,{before,after},route) {
+      routesSeen.push(route.mode);
+      const effects=[...new Set([...before,...after].map(e=>e.path))].sort().map(path=>({path,
+        before:before.find(e=>e.path===path)?.sha256??null,after:after.find(e=>e.path===path)?.sha256??null}));
+      published??={origin,target,base,reference:"archive",integrated:true,complete:true,diffVerified:true,activeAbsent:true,
+        effects,...(external?{head:sha("archive")}:{server,project,iid:3,source:source(3),input:input(3),
+          head:B,merge:B,method:"merge",...(joint&&{materials:origin.expected.intent})})};
+      if(offline) throw Error("Ответ потерян после публикации");
+      const value=structuredClone(published);
+      if(wrongHash) value.effects.find(e=>e.after).after=sha("changed");
+      return {status:"READY",value};
+    }},forbidden);
+  const open=()=>api(0,{publication,deliverySource,finishFacts:{criteria:{"S-01":true,"S-02":true}},
+    outcomeFacts:{result,targetHeads:{next:published?B:A}}});
+  const client=open();
+  const draft=await call(client,request);
+  let {stamp:expected}=await call(client,{action:"activate",id,expected:draft.stamp});
+  for(const unit of ["S-01","S-02"]) {
+    if(unit==="S-02") {
+      assert.deepEqual(reads.filter(r=>r.startsWith("@integration/")||r.startsWith("plan/")),[]);
+      async function next(state) {
+        firstStage=state;
+        const start=reads.length;
+        const result=await client.read({id,action:"next"});
+        const required=stages?[`S-01/${settings.delivery.provider}/${epic?"epic":"next"}`]:[];
+        assert.deepEqual(new Set(reads.slice(start)),new Set(required));
+        return result;
+      }
+      if(plan==="mr") expect(await next("manual"),"BLOCKED","DELIVERY_SOURCE");
+      if(plan==="git") expect(await next("missing"),"BLOCKED","DELIVERY_MISSING");
+      assert.equal(ready(await next("delivered")).choice.id,unit);
+    }
+    if(shared) {
+      await call(client,{id,action:"claim",unit,expected});
+      ({stamp:expected}=await call(client,{id,action:"begin",unit,expected}));
+    }
+    ({stamp:expected}=await call(client,{id,action:"finish",unit,expected}));
+  }
+  const cmd={id,action:"complete",expected};
+  const names=[".openspec.yaml","design.md","proposal.md","stages.yaml","tasks.md"];
+  const before=names.map(name=>({path:path+name,sha256:sha(readFileSync(join(root,path,name)))}));
+  const {operationId,digest,bundle}=ready(await client.preview(cmd));
+  const key={operationId,digest,expected};
+  const {archive}=bundle;
+  assert.match(archive,/^openspec\/changes\/archive\/\d{4}-\d{2}-\d{2}-add-catalog$/);
+  const archived=names.map((name,i)=>({path:archive+"/"+name,sha256:before[i].sha256}));
+  const effects=[
+    ...before.map(({path,sha256})=>({path,before:sha256,after:null})),
+    ...archived.map(({path,sha256})=>({path,before:null,after:sha256}))
+  ].sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0);
+  assert.deepEqual(bundle.before,before);
+  assert.deepEqual(bundle.after,archived);
+  if(shared) {
+    renameSync(db,db+".offline");
+    expect(await client.apply({...cmd,...key}),"UNKNOWN");
+    assert.ok(existsSync(join(root,path))&&!existsSync(db));
+    renameSync(db+".offline",db);
+  }
+  const first=await client.apply({...cmd,...key});
+  if(!local) {
+    expect(first,"UNKNOWN","PUBLICATION_UNKNOWN");
+    assert.deepEqual(published.origin,key);
+    assert.deepEqual(published.effects,effects);
+    expect(await open().read({id,action:"receipt"}),"UNKNOWN");
+    offline=false;
+    wrongHash=true;
+    expect(await open().recover(key),"UNKNOWN","PUBLICATION_UNKNOWN");
+    expect(await open().read({id,action:"receipt"}),"UNKNOWN");
+    wrongHash=false;
+    published.diffVerified=false;
+    expect(await open().recover(key),"BLOCKED","PUBLICATION_DIFF");
+    expect(await open().read({id,action:"receipt"}),"UNKNOWN");
+    published.diffVerified=true;
+  }
+  const {receipt}=ready(local?first:await open().recover(key));
+  assert.ok(receipt?.sha256);
+  assert.deepEqual(ready(await open().recover(key)).receipt,receipt);
+  assert.equal(ready(await open().read({id,action:"history"})).events.filter(e=>e.type==="complete").length,1);
+  assert.equal(existsSync(join(root,path)),!local);
+  if(local) for(const row of archived) assert.equal(sha(readFileSync(join(root,row.path))),row.sha256);
+  assert.deepEqual(new Set(routesSeen),new Set(local?[]:[mode]));
+  const required=[];
+  if(stages) {
+    required.push(`@plan/${plan}/${planTarget}`);
+    for(const unit of ["S-01","S-02"]) required.push(`${unit}/${settings.delivery.provider}/${epic?"epic":"next"}`);
+    if(epic) required.push("@integration/mr/next");
+  }
+  if(joint) required.push("plan/gitlab/next");
+  assert.deepEqual(new Set(reads),new Set(required));
+});

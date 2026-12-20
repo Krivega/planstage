@@ -94,6 +94,21 @@ test("profiles cover the complete inventory and changes expand conservatively",(
   assert.ok(selectTests({files,changes:[file],complete:true,graph:{complete:false}}).full);
 });
 
+test("Матрица Core проверяется вместе с маршрутами и восстановлением на одном снимке",t=>{
+  const {root,add}=project(t);
+  const names=["integrations","delivery","outcomes","archive-routes","archive","closure","operation-replay","recovery","sqlite","ui"];
+  for(const name of names) add("core-"+name);
+  add("unrelated");
+  const files=suiteFiles(root);
+  const changes=["tests/e2e/core-integrations.test.mjs"];
+  const selection=selectTests({root,files,changes,complete:true});
+  assert.equal(selection.full,false);
+  assert.deepEqual(selection.files,names.map(name=>"tests/e2e/core-"+name+".test.mjs").sort());
+  assert.equal(selection.browser,false);
+  const incomplete=files.filter(file=>!file.endsWith("/core-recovery.test.mjs"));
+  assert.equal(selectTests({root,files:incomplete,changes,complete:true}).full,true);
+});
+
 const specification = "docs/superpowers/specs/design.md";
 const developmentPlan = "docs/superpowers/plans/implementation.md";
 

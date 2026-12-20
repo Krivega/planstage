@@ -195,6 +195,16 @@ export function selectTests({files,changes,complete,pathsKnown=complete,structur
       for (const file of files) if (affected.has(file)) selected.add(file);
     } catch (error) { return all(error.message); }
   }
+  // Матрица опирается на отдельные сценарии того же снимка. Они не
+  // импортируют друг друга, поэтому одного графа модулей недостаточно.
+  if (selected.has("tests/e2e/core-integrations.test.mjs")) {
+    for (const name of ["delivery","outcomes","archive-routes","archive","closure","operation-replay","recovery","sqlite","ui"]) {
+      const file = "tests/e2e/core-" + name + ".test.mjs";
+      if (!files.includes(file)) return all("Не найден сценарий матрицы Core: " + file);
+      selected.add(file);
+    }
+    reasons.push("Матрица Core, маршруты поставки и восстановление");
+  }
   if (!selected.size && !executableChanges.size) {
     reasons.push("Программные тесты не требуются");
     return {files:[],full:false,reasons,browser,documents};

@@ -1,48 +1,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {execFileSync,spawn,spawnSync} from "node:child_process";
-import {existsSync,mkdtempSync,readFileSync,readdirSync,realpathSync,renameSync} from "node:fs";
+import {existsSync,readFileSync,readdirSync,renameSync} from "node:fs";
 import {join} from "node:path";
-import {bin,temp} from "../helpers/packed.mjs";
-import {call,catalog,ready} from "../helpers/core-public.mjs";
+import {clones} from "../helpers/core-clones.mjs";
+import {call,ready} from "../helpers/core-public.mjs";
 
 const shared={registry:"shared",exclusivity:"task"};
-const options=(root,session)=>({root,archiveFacts:{required:true},actor:{id:"alice",workspace:"clone-"+session,session}});
 const localFiles=root=>readdirSync(join(root,".git")).filter(name=>/^planstage-core-[a-f0-9]{64}(\.registered)?$/.test(name));
 const denied=(result,status)=>{
   if(status) assert.equal(result.status,status,JSON.stringify(result));
   else assert.ok(["BLOCKED","UNKNOWN"].includes(result.status),JSON.stringify(result));
 };
-
-async function clones(t,coordination) {
-  const f=await catalog(t,{coordination});
-  const {root,git,pkg}=f;
-  git("add",".planstage/core.yaml","openspec");
-  git("-c","user.name=t","-c","user.email=t@example.org","commit","-qm","project");
-  const home=realpathSync(mkdtempSync(join(temp,"installation ")));
-  const directory=join(home,"registry"),peer=join(home,"peer");
-  const isolated={HOME:home,XDG_STATE_HOME:join(home,"state"),PLANSTAGE_REGISTRY_DIR:directory};
-  for(const [key,value] of Object.entries(isolated)) {
-    const prior=process.env[key];
-    t.after(()=>{if(prior===undefined) delete process.env[key];else process.env[key]=prior;});
-    process.env[key]=value;
-  }
-  const env={PATH:process.env.PATH,...isolated,GIT_CONFIG_NOSYSTEM:"1",GIT_ALLOW_PROTOCOL:"file"};
-  execFileSync("git",["clone","-q","--no-local",root,peer],{env});
-  const clients=[options(root,"a"),options(peer,"b")];
-  const api=(i,extra)=>pkg.createPlanStageCore({...clients[i],...extra});
-  function cli(i,action,input={},extra={},cwd=clients[i].root) {
-    const out=spawnSync(process.execPath,[bin,"core",action,"--json"],{
-      cwd,env:{...env,...extra},encoding:"utf8",timeout:30000,
-      input:action.startsWith("registry-")?"":JSON.stringify(input)
-    });
-    assert.ok(out.stdout,out.error?.message??out.stderr);
-    const result=JSON.parse(out.stdout);
-    assert.equal(out.status,({READY:0,BLOCKED:1,UNKNOWN:2})[result.status],out.stdout+out.stderr);
-    return result;
-  }
-  return {...f,api,cli,env,clients,peer,directory,db:join(directory,"registry.sqlite")};
-}
 
 // Обе заявки готовы до начала записи. Для init и bind отдельного просмотра нет.
 const worker=`

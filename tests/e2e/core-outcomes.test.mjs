@@ -718,6 +718,8 @@ test("05. Встроенный план на основной цели перв�
   const [proof]=ready(verifyParts([part],[row]));
   assert.equal(proof.reason,row.reason);
   assert.equal(proof.reference,row.reference);
+  for(const patch of [{basis:digest("другая редакция")},{units:["S-02"]},{results:[digest("другой результат")]}])
+    status(admission(manual,[{...row,...patch}]),"BLOCKED");
   status(admission(manual,[{...row,reference:undefined}]),"UNKNOWN");
   status(admission(manual,[{...row,source:"gitlab"}]),"BLOCKED");
 });
