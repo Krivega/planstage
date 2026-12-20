@@ -50,6 +50,9 @@ function fixture(t) {
   const env={...process.env,npm_execpath:join(root,"npm.mjs")};
   delete env.NODE_TEST_CONTEXT;
   delete env.PLANSTAGE_ACCEPT_UPGRADE;
+  // Эта фикстура проверяет выпуск собственного мини-пакета версии 1.0.0.
+  delete env.PLANSTAGE_CANDIDATE_ARCHIVE;
+  delete env.PLANSTAGE_CANDIDATE_SHA256;
   const fixtures=structuredClone(pins);
   for (const row of Object.values(fixtures)) {
     env[row.key]=join(root,"package.json");

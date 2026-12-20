@@ -81,5 +81,11 @@
     "sha256": "426342b6565c5bcf0e5291e8b46dc7e3d1153772eea3682654dfe82b1536cc5c",
     "kind": "upgrade",
     "core": 6
+  },
+  "0.16.0-beta.2": {
+    "key": "PLANSTAGE_0160_BETA2_ARCHIVE",
+    "sha256": "bced2b7a6672908a08c376219202b199abe7817abe3b865063d025ccb8872839",
+    "kind": "core",
+    "core": 6
   }
 }

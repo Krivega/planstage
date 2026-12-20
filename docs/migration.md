@@ -266,9 +266,12 @@ Installation and skill manifests from 0.3.2 and 0.6.0 remain readable.
 For an offline upgrade test in the package checkout, point `PLANSTAGE_021_ARCHIVE`,
 `PLANSTAGE_032_ARCHIVE`, `PLANSTAGE_060_ARCHIVE`, `PLANSTAGE_0100_ARCHIVE`,
 `PLANSTAGE_0110_ARCHIVE`, `PLANSTAGE_0121_ARCHIVE`, `PLANSTAGE_0130_ARCHIVE`,
-`PLANSTAGE_0131_ARCHIVE`, `PLANSTAGE_0140_ARCHIVE`, `PLANSTAGE_0150_ARCHIVE`, `PLANSTAGE_0160_ALPHA2_ARCHIVE`, `PLANSTAGE_0160_ALPHA3_ARCHIVE`, `PLANSTAGE_0160_ALPHA4_ARCHIVE`, `PLANSTAGE_0160_ALPHA5_ARCHIVE`, `PLANSTAGE_0160_ALPHA6_ARCHIVE` and `PLANSTAGE_0160_BETA1_ARCHIVE`
-at verified archives of 0.2.1, 0.3.2, 0.6.0, 0.10.0, 0.11.0, 0.12.1, 0.13.0, 0.13.1, 0.14.0, 0.15.0, 0.16.0-alpha.2, 0.16.0-alpha.3, 0.16.0-alpha.4, 0.16.0-alpha.5, 0.16.0-alpha.6 and 0.16.0-beta.1 respectively. Run
+`PLANSTAGE_0131_ARCHIVE`, `PLANSTAGE_0140_ARCHIVE`, `PLANSTAGE_0150_ARCHIVE`, `PLANSTAGE_0160_ALPHA2_ARCHIVE`, `PLANSTAGE_0160_ALPHA3_ARCHIVE`, `PLANSTAGE_0160_ALPHA4_ARCHIVE`, `PLANSTAGE_0160_ALPHA5_ARCHIVE`, `PLANSTAGE_0160_ALPHA6_ARCHIVE`, `PLANSTAGE_0160_BETA1_ARCHIVE` and `PLANSTAGE_0160_BETA2_ARCHIVE`
+at verified archives of 0.2.1, 0.3.2, 0.6.0, 0.10.0, 0.11.0, 0.12.1, 0.13.0, 0.13.1, 0.14.0, 0.15.0, 0.16.0-alpha.2, 0.16.0-alpha.3, 0.16.0-alpha.4, 0.16.0-alpha.5, 0.16.0-alpha.6, 0.16.0-beta.1 and 0.16.0-beta.2 respectively. Run
 `PLANSTAGE_ACCEPT_UPGRADE=1 node --test tests/e2e/public-upgrade.test.mjs` after building.
+
+For [existing Core v6 projects](core-migration.ru.md#действующий-core-v6-beta2), pin the original beta.2 to SHA-256 `bced2b7a6672908a08c376219202b199abe7817abe3b865063d025ccb8872839`. Keep the candidate in another directory even if both versions match. Build once, pack once with `npm pack --ignore-scripts --pack-destination "$tmp"`, then export its absolute path as `PLANSTAGE_CANDIDATE_ARCHIVE` and its recorded SHA-256 as `PLANSTAGE_CANDIDATE_SHA256`. Keep both variables and the original archive paths set for all subsequent checks. Run `node scripts/run-tests.mjs --acceptance C` for A, B, C and the integration matrix. Run `PLANSTAGE_ACCEPT_UPGRADE=1 npm test` for the entire upgrade set and `npm run test:browser` with Chrome. The runner checks the installed candidate against the current build. Repeat acceptance if inputs change.
+
 The 0.16.0-alpha.2 archive from `5c1ae3e` has SHA-256 `c67aec26752a2180757d12ae6689143dcf9fa48ca1d0d0624f5fdd1c34153749`.
 The published 0.16.0-beta.1 archive from npm has SHA-256 `426342b6565c5bcf0e5291e8b46dc7e3d1153772eea3682654dfe82b1536cc5c`.
 The published 0.16.0-alpha.6 archive from npm has SHA-256 `d5aaaa18d56c3aecbe75e27193d88794e2148014a2a2687fbc0150eb3b071484`.

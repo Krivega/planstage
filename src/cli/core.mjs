@@ -126,7 +126,7 @@ export async function runCore(root, args, json, options = {}) {
       else {
         const method = mode === "--apply" ? "apply" : "preview";
         result = await api[method]({...input, action});
-        // Успех attach не доказывает право на status и текущую фазу при повторе.
+        // При повторе attach фаза могла измениться. Доступ к обеим операциям обеспечивает приложение.
         if (brief && action === "attach" && method === "apply" && result.status === "READY")
           status = await api.read({action:"status",id:input.id});
         if (action === "release" && result.nextActions?.includes("resumeLease"))

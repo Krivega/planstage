@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { constants, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { completeProfile } from "../tests/bench/compare.mjs";
 import { preparePackage, candidateArchive } from "../tests/helpers/package-fixture.mjs";
 import { needsPackage, profiles, schedule, suiteFiles } from "./test-suite.mjs";
@@ -23,14 +23,52 @@ function metadata(root,files) {
     inputs:Object.fromEntries(files.map(file=>[file,sha(join(root,file))]))};
 }
 
+const upgradeFile="tests/e2e/public-upgrade.test.mjs";
+const installedFile="tests/e2e/core-installed.test.mjs";
+const integrationsFile="tests/e2e/core-integrations.test.mjs";
+
+// Независимый перечень из плана 09. Другой тест с тем же префиксом
+// не должен компенсировать потерю одной из обязательных комбинаций.
+export const integrationTitles=[
+  ...[0,1].flatMap(gitlab=>[0,1].flatMap(ci=>[0,1].map(shared=>
+    `09. GitLab ${gitlab}, CI ${ci}, SQLite ${shared}`))),
+  "09. Отзыв отчёта агента между просмотром и активацией в CLI и API",
+  ...[
+    ["local",0,"local"],["mr",0,"local"],["included",0,"included"],
+    ["local",1,"local"],["mr",1,"local"],["external",1,"local"],
+    ["mr",0,"mr next"],["included",0,"mr next"],["included",0,"mr epic"],["included",0,"git epic"]
+  ].map(([mode,shared,plan])=>`09. Архив ${mode}, SQLite ${shared}, план ${plan}`)
+];
+
+export function verifyCandidateCases(files,cases,acceptance) {
+  function requirePass(file,prefix,expected) {
+    const rows=cases.filter(row=>row.file===file&&JSON.parse(row.key)[1][0].startsWith(prefix));
+    const names=new Set(rows.map(row=>JSON.parse(row.key)[1][0]));
+    if(!names.size||rows.some(row=>row.outcome!=="PASS")||expected?.some(title=>!names.has(title)))
+      throw Error("Пропуск обязательной проверки "+prefix+" в "+file);
+  }
+  if(acceptance==="A"||acceptance==="B") return requirePass(installedFile,"Приёмка "+acceptance+".");
+  if(acceptance==="C"||files.includes(installedFile))
+    for(const phase of ["A","B","C"]) requirePass(installedFile,"Приёмка "+phase+".");
+  if(acceptance==="C"||files.includes(upgradeFile)) requirePass(upgradeFile,"Приёмка C.");
+  if(acceptance==="C"||files.includes(integrationsFile)) requirePass(integrationsFile,"09.",integrationTitles);
+}
+
 export async function runSuite({root=process.cwd(),files,concurrency=4,profilePath,build=false,stdio='inherit',
   tempRoot=tmpdir(),packageRoot=root,prepare,durations,acceptance}) {
   const start = performance.now();
   if (!files.length || new Set(files).size!==files.length || !Number.isSafeInteger(concurrency) || concurrency<1)
     throw Error("Нужны уникальные файлы и положительное число процессов");
-  const candidate=candidateArchive();
-  if(candidate && !acceptance) throw Error("Для проверки готового архива укажите --acceptance A или --acceptance B");
-  if(acceptance && (!candidate || !["A","B"].includes(acceptance))) throw Error("Для приёмки A или B нужны архив и SHA-256");
+  // Вложенные проверки самого исполнителя собирают собственные мини-проекты.
+  const candidate=resolve(packageRoot)===resolve(fileURLToPath(new URL("..",import.meta.url)))?candidateArchive():null;
+  if(acceptance && (!candidate || !["A","B","C"].includes(acceptance))) throw Error("Для приёмки A, B или C нужны архив и SHA-256");
+  if(candidate&&files.includes(upgradeFile)) {
+    const {archives}=await import("../tests/helpers/upgrade-archives.mjs");
+    const beta=archives.find(row=>row.kind==="core");
+    const original=process.env[beta.key];
+    if(!original||sha(original)!==beta.sha256) throw Error("Нужен проверенный "+beta.key);
+    if(candidate.sha256===beta.sha256) throw Error("Архив кандидата совпадает с исходным");
+  }
   const env = {...process.env};
   const parentCounters = env.PLANSTAGE_TEST_COUNTS;
   delete env.NODE_TEST_CONTEXT;
@@ -78,7 +116,8 @@ export async function runSuite({root=process.cwd(),files,concurrency=4,profilePa
     if (candidate || (prepare ?? (files.length>concurrency && files.filter(f=>needsPackage(root,[f])).length>concurrency))) {
       const dir = join(temp,"installed");
       mkdirSync(dir);
-      const {sha256} = preparePackage(packageRoot,dir);
+      const {sha256} = preparePackage(packageRoot,dir,candidate);
+      if(candidate&&stdio!=="ignore") console.log("Проверена установка "+candidate.path+" SHA-256 "+sha256);
       env.PLANSTAGE_TEST_PACKAGE = dir;
       env.PLANSTAGE_TEST_SHA = sha256;
       if (info) info.packageSHA256 = sha256;
@@ -93,16 +132,14 @@ export async function runSuite({root=process.cwd(),files,concurrency=4,profilePa
     const results = await Promise.allSettled(batches.map(async (batch,i)=>{
       const events = join(temp,"events-"+i+".json");
       const flags = [
-        ...(acceptance ? ["--test-name-pattern=^Приёмка "+acceptance+"[.]"] : []),
+        ...(acceptance==="C"?["--test-name-pattern=^(Приёмка [ABC][.]|09[.])"]:
+          acceptance ? ["--test-name-pattern=^Приёмка "+acceptance+"[.]"] : []),
         ...(env.PLANSTAGE_TEST_COUNTS ? ["--import",new URL("../tests/bench/npm-counts.mjs",import.meta.url).href] : []),
         "--test-reporter=spec","--test-reporter-destination=stdout",
         "--test-reporter="+reporter,"--test-reporter-destination="+events];
       const code = await execute(["--test","--test-concurrency="+(durations?1:concurrency),...flags,...batch]);
       if (signal) return {code};
       const {cases,summary,order,finished,durations:measured} = JSON.parse(readFileSync(events,"utf8"));
-      if (acceptance && code===0 && !cases.some(c=>c.outcome==="PASS" &&
-          JSON.parse(c.key)[1][0].startsWith("Приёмка "+acceptance+".")))
-        throw Error("Сценарий приёмки не выполнен");
       const complete = code===0 && finished && summary?.success===true &&
         summary.counts.tests===cases.length && batch.length===Object.keys(measured).length &&
         batch.every(file=>Object.hasOwn(measured,file));
@@ -115,6 +152,10 @@ export async function runSuite({root=process.cwd(),files,concurrency=4,profilePa
       return result.value;
     });
     const code = runs.find(r=>r.code)?.code ?? 0;
+    if(candidate && code===0) {
+      verifyCandidateCases(files,runs.flatMap(run=>run.cases),acceptance);
+      if(sha(candidate.path)!==candidate.sha256) throw Error("Кандидат изменился во время проверки");
+    }
     if (profilePath) {
       const cases = runs.flatMap(r=>r.cases);
       const groups = runs.map(r=>r.group);
@@ -168,7 +209,7 @@ async function main() {
   let files = all;
   if(acceptance) {
     if(args.length || group) throw Error("Запускайте приёмку отдельно");
-    files=["tests/e2e/core-installed.test.mjs"];
+    files=acceptance==="C"?[installedFile,upgradeFile,integrationsFile]:[installedFile];
   } else if (flag("--affected")) {
     const {changedPaths,selectTests} = await import("./affected-tests.mjs");
     const base = option("--base");

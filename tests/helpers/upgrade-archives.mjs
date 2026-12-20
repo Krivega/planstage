@@ -5,6 +5,7 @@ import pins from "../fixtures/upgrade-archives.json" with {type:"json"};
 export const archives = Object.entries(pins).map(([version,pin])=>({version,...pin}));
 
 export function upgradeTitle({version,kind},target) {
+  if (kind==="core") return "Приёмка C. Восстановление Core и переход с "+version;
   if (kind==="baseline") return "Откат восстанавливает прежние настройки и навыки вместе "+version;
   if (kind==="rollback") return `Чтение и откат к ${version} сохраняют SHA-256 документов и версию реестра`;
   return `Обновление установленного PlanStage ${version} до ${target}`;

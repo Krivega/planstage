@@ -812,3 +812,79 @@ if(process.env.PLANSTAGE_CANDIDATE_ARCHIVE) test("Приёмка A. Локаль
   assert.deepEqual(ready(await open().read(status)).stamp,stamp);
   assert.equal(readdirSync(join(root,".git")).some(name=>name.endsWith(".registered")),false);
 });
+
+test("Приёмка C. Установка вне исходников и принятие копии SQLite",async t=>{
+  withoutGlobalOpenSpec(t);
+  const previous=process.env.XDG_STATE_HOME;
+  process.env.XDG_STATE_HOME=join(realpathSync(temp),"private-state");
+  t.after(()=>{
+    if(previous===undefined) delete process.env.XDG_STATE_HOME;
+    else process.env.XDG_STATE_HOME=previous;
+  });
+  const local=await catalog(t);
+  const {root,request,id,api}=local;
+  const {stamp}=await call(api,request);
+  // Новый процесс разрешает корневой экспорт пакета со стороны потребителя.
+  const env={PATH:process.env.PATH,HOME:temp,XDG_STATE_HOME:process.env.XDG_STATE_HOME,
+    GIT_CONFIG_NOSYSTEM:"1",GIT_ALLOW_PROTOCOL:""};
+  const script=`
+    import {runCoreCli,createGitLabObservations,createPlanStageCore,openSqliteSource,
+      sqliteBinding,adoptSqliteSource} from "planstage";
+    import assert from "node:assert/strict";
+    for(const entry of [createGitLabObservations,createPlanStageCore,openSqliteSource,sqliteBinding,adoptSqliteSource])
+      assert.equal(typeof entry,"function");
+    process.exitCode=await runCoreCli(["status","--json"],{root:process.cwd()});
+  `;
+  const status=JSON.parse(execFileSync(process.execPath,["--input-type=module","-e",script],
+    {cwd:root,env,input:JSON.stringify({id}),encoding:"utf8"}));
+  assert.deepEqual(ready(status).stamp,stamp);
+  // Заполняем прежнюю схему настоящим снимком, включая активную попытку.
+  const config={project:"adopted",coordination:{registry:"shared",exclusivity:"task"}};
+  const shared=await catalog(t,config),origin=await catalog(t,config);
+  const {adoptSqliteSource,openSqliteSource,sqliteBinding,createPlanStageCore}=shared.pkg;
+  const client=(source,workspace=shared)=>createPlanStageCore({root:workspace.root,actor:workspace.options.actor,archiveFacts:{required:true},source});
+  const seed=ready(await openSqliteSource(join(realpathSync(temp),"seed"),origin.root,"init",sqliteBinding(origin.root))).value;
+  let raw,point,started;
+  try {
+    const api=client(seed.source,origin);
+    const draft=await call(api,shared.request);
+    const {stamp:expected}=await call(api,{id,action:"activate",expected:draft.stamp});
+    await call(api,{id,unit:shared.unit,action:"claim",expected});
+    started=await call(api,{id,unit:shared.unit,action:"begin",expected});
+    raw=await seed.source.read();
+    assert.equal(raw.state.registry.entries.length,1);
+    assert.equal(raw.state.registry.attempts.length,1);
+    point={version:raw.state.version,checksum:raw.checksum,observed:seed.source.identity().observed};
+  } finally {seed.close();}
+  cpSync(join(origin.root,"openspec"),join(shared.root,"openspec"),{recursive:true});
+  process.env.XDG_STATE_HOME=join(realpathSync(temp),"adopted-state");
+  const dir=join(realpathSync(temp),"registry-copy");
+  mkdirSync(dir,{mode:0o700});
+  const file=join(dir,"registry.sqlite"),backup=join(realpathSync(temp),"previous.sqlite");
+  const {DatabaseSync}=await import("node:sqlite");
+  writeFileSync(backup,"",{flag:"wx",mode:0o600});
+  const db=new DatabaseSync(backup);
+  try {
+    db.exec("CREATE TABLE ledger(id INTEGER PRIMARY KEY, body TEXT NOT NULL, observed INTEGER NOT NULL);"+
+      "CREATE TABLE workspaces(root TEXT PRIMARY KEY)");
+    db.prepare("INSERT INTO ledger VALUES(1,?,?)").run(JSON.stringify(raw),point.observed);
+    db.prepare("INSERT INTO workspaces VALUES(?)").run(shared.root);
+  } finally {db.close();}
+  cpSync(backup,file);
+  const binding=sqliteBinding(shared.root);
+  const proof={stopped:true,backup,sha256:sha(readFileSync(backup)),roots:[shared.root],
+    point};
+  const open=()=>openSqliteSource(dir,shared.root,"open",binding);
+  assert.equal((await open()).status,"UNKNOWN");
+  const adopted=ready(await adoptSqliteSource(dir,shared.root,binding,proof)).value;
+  try {
+    assert.equal(adopted.source.identity().observed,point.observed);
+    assert.deepEqual(await adopted.source.read(),raw);
+  } finally {adopted.close();}
+  const reopened=ready(await open()).value;
+  try {
+    assert.deepEqual(await reopened.source.read(),raw);
+    assert.deepEqual(ready(await client(reopened.source).read({action:"status",id})).stamp,started.stamp);
+  } finally {reopened.close();}
+  assert.equal(sha(readFileSync(backup)),proof.sha256);
+});

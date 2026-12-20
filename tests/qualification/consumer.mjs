@@ -95,7 +95,7 @@ export async function runConsumerTrial(trial={}) {
       const {root,change:id}=copy;
       try {
         for(const actorRole of roles) {
-          const core=next.createPlanStageCore({root,actor:{...actors[actorRole],session:actorRole,workspace:name}});
+          const core=next.createPlanStageCore({root,actor:{id:actors[actorRole].id,session:actorRole,workspace:name}});
           if(core.migration!==undefined) record(name+"migration","BLOCKED","LEGACY_API");
           for(const effect of actions) {
             const action=effect.slice(6),code=action==="attach"?"UNSUPPORTED_FORMAT":"INVALID_REQUEST";

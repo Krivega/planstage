@@ -4,7 +4,7 @@ import {execFileSync,spawnSync} from "node:child_process";
 import {existsSync,readFileSync,rmSync,renameSync} from "node:fs";
 import {join} from "node:path";
 import {parse} from "yaml";
-import {example,reference} from "../helpers/core-reference.mjs";
+import {example,reference,targetExamples} from "../helpers/core-reference.mjs";
 import {call,catalog,ready} from "../helpers/core-public.mjs";
 import {installedModule,temporaryProject} from "../helpers/openspec.mjs";
 import {temp} from "../helpers/packed.mjs";
@@ -298,4 +298,34 @@ test("C02 C06 C07 после finish API справка доступна сраз
   const workFacts=await apiDelivery(confirmed);
   const admitted=open({runners,finishFacts,workFacts});
   assert.equal((await call(admitted,begin)).canEdit,true);
+});
+
+test("10. Все целевые примеры справочника применяются через публичный API",async t=>{
+  const [config,feature,epic]=targetExamples();
+  const {pkg,root,request,id}=await catalog(t,config);
+  const client=pkg.createPlanStageCore({root,archiveFacts:{required:true}});
+  const attached=await call(client,request);
+  assert.equal(attached.effective.settings.review.plan.independent,true);
+  const activation={id,action:"activate",expected:attached.stamp};
+  const {operationId,digest}=ready(await client.preview(activation));
+  const missing=await client.apply({...activation,operationId,digest});
+  assert.equal(missing.status,"UNKNOWN");
+  assert.equal(missing.reasons[0].code,"REVIEW_SOURCE_MISSING");
+  for(const graph of [feature,epic]) {
+    const f=await catalog(t);
+    f.put(path+"tasks.md",example(11));
+    Object.assign(f.request.graph,example(10),graph);
+    const {effective}=await call(f.api,f.request);
+    const {delivery,closure,planning,review}=effective.settings;
+    assert.equal(closure.publication,graph.settings.closure.publication);
+    assert.equal(delivery.target,graph.settings.delivery.target);
+    if(graph===feature) assert.equal(review.implementation.independent,true);
+    else {
+      assert.equal(planning.publication,"mr");
+      assert.equal(delivery.stageTarget,"epic/catalog");
+    }
+  }
+  const f=await catalog(t);
+  Object.assign(f.request.graph,example(16));
+  rejection(await f.api.preview(f.request),"CORE_POLICY_MIGRATION_REQUIRED");
 });

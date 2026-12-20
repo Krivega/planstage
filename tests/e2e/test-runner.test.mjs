@@ -4,7 +4,7 @@ import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, syml
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { suiteFiles } from "../../scripts/test-suite.mjs";
-import { runSuite } from "../../scripts/run-tests.mjs";
+import { runSuite, verifyCandidateCases, integrationTitles } from "../../scripts/run-tests.mjs";
 import { compareRuns } from "../bench/compare.mjs";
 
 function project(t) {
@@ -409,4 +409,38 @@ test("Общие помощники Core требуют полного набо�
     for(const name of ["core-services","core-installed","core-ui","core-extension-results","standalone","guide-examples"])
       assert.ok(result.files.includes("tests/e2e/"+name+".test.mjs"),name);
   }
+});
+
+test("C требует все установленные сценарии и разные строки матрицы",()=>{
+  const row=(suite,title)=>{
+    const file="tests/e2e/"+suite+".test.mjs";
+    return {file,key:JSON.stringify([file,[title]]),outcome:"PASS"};
+  };
+  const rows=["A","B","C"].map(phase=>row("core-installed","Приёмка "+phase+"."));
+  rows.push(row("public-upgrade","Приёмка C."));
+  assert.equal(new Set(integrationTitles).size,19);
+  for(const name of integrationTitles) rows.push(row("core-integrations",name));
+  assert.throws(()=>verifyCandidateCases([],rows.with(4,row("core-integrations","09. другое")),"C"),/core-integrations/);
+  verifyCandidateCases([],rows,"C");
+  for(const outcome of ["SKIP","TODO","FAIL"])
+    assert.throws(()=>verifyCandidateCases([],rows.with(3,{...rows[3],outcome}),"C"),/public-upgrade/);
+  assert.throws(()=>verifyCandidateCases([],rows.with(3,rows[2]),"C"),/public-upgrade/);
+  assert.throws(()=>verifyCandidateCases([],rows.with(4,rows[5]),"C"),/core-integrations/);
+  assert.throws(()=>verifyCandidateCases([],rows.slice(1),"C"),/core-installed/);
+});
+
+test("C останавливается до установки при отсутствии или подмене beta.2",async t=>{
+  const {root}=project(t);
+  const archive=join(root,"test.tgz");
+  writeFileSync(archive,"candidate");
+  const {createHash}=await import("node:crypto");
+  const previous=process.env;
+  process.env={...previous,PLANSTAGE_CANDIDATE_ARCHIVE:archive,
+    PLANSTAGE_CANDIDATE_SHA256:createHash("sha256").update("candidate").digest("hex")};
+  t.after(()=>{process.env=previous});
+  const run=()=>runSuite({files:["tests/e2e/public-upgrade.test.mjs"],acceptance:"C",stdio:"ignore"});
+  delete process.env.PLANSTAGE_0160_BETA2_ARCHIVE;
+  await assert.rejects(run(),/Нужен проверенный PLANSTAGE_0160_BETA2_ARCHIVE/);
+  process.env.PLANSTAGE_0160_BETA2_ARCHIVE=archive;
+  await assert.rejects(run(),/Нужен проверенный PLANSTAGE_0160_BETA2_ARCHIVE/);
 });

@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, symlinkSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { copyPackage, preparePackage } from "../helpers/package-fixture.mjs";
+import { copyPackage, preparePackage, verifyBuild, verifyInstallation } from "../helpers/package-fixture.mjs";
 import { runSuite } from "../../scripts/run-tests.mjs";
 
 const root = resolve(import.meta.dirname,"../..");
@@ -46,6 +46,12 @@ test("children can edit and delete installed files without changing the source o
     }
     assert.equal(digest(join(dir,bin)),expected);
     assert.equal(digest(archive),source.sha256);
+  }
+  if(process.env.PLANSTAGE_CANDIDATE_ARCHIVE) {
+    const file=join(dir,bin),original=readFileSync(file);
+    writeFileSync(file,"modified");
+    assert.throws(()=>copyPackage(source,temporary(t)),/Сборка отличается/);
+    writeFileSync(file,original);
   }
   writeFileSync(archive,"broken");
   const dest = temporary(t);
@@ -135,4 +141,30 @@ test("проба Desktop привязана к установленным бай
   assert.notEqual(changed.status,0);
   assert.equal(changed.stdout,"");
   assert.match(changed.stderr,/ui[/\\]core.js/);
+});
+
+test("равная версия не скрывает подмену архива или сборки",t=>{
+  const dir=mkdtempSync(join(tmpdir(),"candidate-"));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const pkg=join(dir,"node_modules/planstage"),archive=join(dir,"source.tgz");
+  for(const base of [dir,pkg]) {
+    mkdirSync(join(base,"dist"),{recursive:true});
+    writeFileSync(join(base,"package.json"),JSON.stringify({name:"planstage",version:"1",files:["dist/**"]}));
+    writeFileSync(join(base,"dist/index.js"),"old");
+  }
+  writeFileSync(archive,"candidate");
+  const hash=algorithm=>createHash(algorithm).update(readFileSync(archive));
+  const sha=hash("sha256").digest("hex");
+  const lock=()=>writeFileSync(join(dir,"package-lock.json"),JSON.stringify({
+    packages:{"node_modules/planstage":{integrity:"sha512-"+hash("sha512").digest("base64")}}
+  }));
+  lock();
+  verifyInstallation(dir,archive,sha,"1");
+  writeFileSync(archive,"previous");
+  assert.throws(()=>verifyInstallation(dir,archive,hash("sha256").digest("hex"),"1"),/sha512/);
+  const manifest={version:"1",files:[{path:"dist/index.js"}]};
+  verifyBuild(dir,pkg,manifest);
+  writeFileSync(join(dir,"dist/index.js"),"new");
+  assert.throws(()=>verifyBuild(dir,pkg,manifest),/отличается/);
+  assert.throws(()=>verifyBuild(dir,pkg,{version:"1",files:[]}),/нет файла/);
 });

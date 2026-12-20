@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync,spawnSync } from "node:child_process";
-import { mkdirSync,readFileSync,writeFileSync,cpSync,readdirSync,statSync,rmSync } from "node:fs";
+import { realpathSync,mkdirSync,readFileSync,writeFileSync,cpSync,readdirSync,statSync,rmSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { join,resolve } from "node:path";
 import { temp,emptyProject,manifest,bin,legacyProject } from "../helpers/packed.mjs";
@@ -14,6 +14,8 @@ import { mockDesktop } from "../helpers/planning.mjs";
 import { draft, ready, request } from "../helpers/managed.mjs";
 import { hash, installed } from "../helpers/scenario.mjs";
 import { archives, requireUpgradeArchives, upgradeTitle } from "../helpers/upgrade-archives.mjs";
+import {candidateArchive,verifyInstallation,verifyBuild} from "../helpers/package-fixture.mjs";
+import {exerciseBeta2} from "../helpers/core-beta2.mjs";
 import fixture from "../fixtures/managed-0.1.0.json" with { type:"json" };
 
 function hashes(root) {
@@ -255,6 +257,38 @@ async function checkConnectedUpgrade(old,root,project) {
     assert.deepEqual(desktop.calls,["create","open","enqueue"]);
   };
 }
+
+const beta=archives.find(row=>row.kind==="core");
+test(upgradeTitle(beta),{skip:!process.env[beta.key]&&!candidateArchive()},async t=>{
+  const original=process.env[beta.key];
+  assert.ok(original,"Нужен "+beta.key);
+  const bytes=readFileSync(original);
+  assert.equal(hash(bytes),beta.sha256);
+  const candidate=join(temp,manifest.filename);
+  const digest=hash(readFileSync(candidate));
+  assert.notEqual(digest,beta.sha256,"Архив кандидата совпадает с исходным");
+  const previousDir=join(realpathSync(temp),"previous-core");
+  mkdirSync(previousDir);
+  writeFileSync(join(previousDir,"package.json"),'{"private":true}');
+  const source=join(previousDir,"source.tgz");
+  writeFileSync(source,bytes,{flag:"wx"});
+  function install(file,expected,version) {
+    assert.equal(hash(readFileSync(file)),expected);
+    execFileSync("npm",["install","--offline","--no-audit","--no-fund","--ignore-scripts","--omit=peer","--package-lock=true",file],{cwd:previousDir});
+    return verifyInstallation(previousDir,file,expected,version);
+  }
+  install(source,beta.sha256,beta.version);
+  let replaced=false;
+  await exerciseBeta2({previousDir,replace(){
+    assert.equal(replaced,false);
+    const pkg=install(candidate,digest,manifest.version);
+    verifyBuild(process.cwd(),pkg,manifest);
+    replaced=true;
+  }});
+  assert.equal(replaced,true);
+  assert.equal(hash(readFileSync(original)),beta.sha256);
+  t.diagnostic("Переход "+beta.sha256+" → "+digest);
+});
 
 for (const row of archives.filter(row=>row.kind==="upgrade")) {
   const {version:source,key,sha256:digest}=row;
