@@ -580,6 +580,9 @@ export interface TrustedBinding {
   /** Только независимое подтверждение, что прерванная запись не совершена. */
   reconcile?(record:BindingRecord):"absent"|undefined;
 }
+/** Определения и доверенная привязка для каждого канонического корня. */
+export type SqliteProjectContext = (root:string) =>
+  Pick<CoreOptions,"projectBinding"|"policy"|"policyAuthority"|"openSpec"|"extensions"> | undefined;
 export interface SqliteConnection { source:RevisionSource; close():void }
 export interface SqliteAdoption {
   stopped:true; backup:string; sha256:string; point:SourcePoint; roots:string[];

@@ -15,7 +15,7 @@ export async function runCoreCli(argv, options) {
   const json = args.indexOf("--json");
   if (json !== -1) args.splice(json, 1);
   if (args[0] === "core") args.shift();
-  return runCore(options.root, args, json !== -1, options);
+  return runCore(undefined, args, json !== -1, options);
 }
 
 export {

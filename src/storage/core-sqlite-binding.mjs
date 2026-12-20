@@ -5,7 +5,7 @@ import {dirname,isAbsolute,join,relative,resolve,sep} from "node:path";
 import {setTimeout as delay} from "node:timers/promises";
 import {stat} from "../config/roots.mjs";
 import {digest,failure} from "../kernel/hash.mjs";
-import {configPath,parseProjectConfig} from "../kernel/project.mjs";
+import {configPath,parseProjectHeader} from "../kernel/project.mjs";
 import {CoreRefusal} from "../kernel/refusal.mjs";
 import {claim,durable,syncDirectory} from "./git-files.mjs";
 import {read} from "./transactions.mjs";
@@ -20,7 +20,7 @@ export function scope(root) {
   check(isAbsolute(root)&&realpathSync(root)===root);
   const raw=read(root,configPath);
   known(raw!==null);
-  return {project:parseProjectConfig(root,raw).project,store:"main"};
+  return {project:parseProjectHeader(raw).project,store:"main"};
 }
 
 function contains(parent,path) {
@@ -85,7 +85,9 @@ export function sqliteBinding(root) {
       for(let i=0;!release;i++) {
         try {release=claim(path,{atomicRelease:true});}
         catch(error) {
-          if(i>=80||!["ENOTEMPTY","EEXIST","EPERM","EACCES"].includes(error.code)) throw error;
+          // Владелец мог освободить каталог между stat и чтением имён.
+          const released=error.code==="ENOENT" && error.syscall==="scandir" && error.path===join(path,"lock");
+          if(i>=80||(!released&&!["ENOTEMPTY","EEXIST","EPERM","EACCES"].includes(error.code))) throw error;
           await delay(25);
         }
       }

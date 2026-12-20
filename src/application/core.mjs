@@ -43,14 +43,20 @@ const workActions=new Map([["begin",[prepareBegin,applyBegin]],["finish",[prepar
 // его от перечисления. Уже скопированные геттеры повторно не вызываем.
 export function copyCoreOptions(options) {
   const copy={...options};
-  for(const key of ["source","shared","projectBinding","policy","policyAuthority","extensions","actor","identify",
-    "observe","observeMany","deliverySource","reviewSource","now","resolveOutcome","stageIdle","workspace","inspectAttempt",
-    "confirmAttemptAbsent","runners","desktop","activity","onPause","publication"]) {
-    if(!Object.hasOwn(copy,key)&&key in options) {
-      const value=options[key];
-      copy[key]=typeof value==="function"?value.bind(options):value;
-    }
+  for(const key of ["root","project","openSpec","projectBinding","source","shared","policy","policyAuthority",
+    "acceptedPolicy","extensions","actor","identify","identitySource","identityServer","observe","observeMany",
+    "deliverySource","reviewSource","publication","evidence","archiveFacts","area","proofs","revisionFacts",
+    "outcomeFacts","workFacts","finishFacts","inputs","analysis","sources","requirementClients","workspaceClients",
+    "now","resolveOutcome","stageIdle","workspace","inspectAttempt","confirmAttemptAbsent","runners","desktop",
+    "activity","onPause","onVerification",
+    // Сохраняем также признаки устаревших входов для отказа при миграции.
+    "coordination","facts","plan","beginReviews","migration","legacyAdmission","confirmOwner","resolveAssignee",
+    "commitTransfer","registry"]) {
+    if(!(key in options)) continue;
+    const value=Object.hasOwn(copy,key)?copy[key]:options[key];
+    copy[key]=typeof value==="function"?value.bind(options):value;
   }
+  if("authorize" in options) copy.authorize=undefined;
   return copy;
 }
 
@@ -61,7 +67,7 @@ export function stateRefusal(options) {
 // Настройка реестра использует те же ограничения клиента, что и обычная
 // операция, но не открывает локальное состояние при первом подключении.
 export function setupRegistry(root,mode,options) {
-  return configuredSqlite(root,mode,()=>{
+  try {
     const raw=read(root,configPath);
     if(raw===null) return failure("PROJECT_MISSING","UNKNOWN");
     const projectBinding=options.projectBinding??{root,store:root,project:parse(raw,{maxAliasCount:0}).project,projectHash:sha256(raw)};
@@ -70,8 +76,9 @@ export function setupRegistry(root,mode,options) {
     const context={...options,root,projectBinding};
     const config=readBoundProject(context,{root,store:options.openSpec?.store?.path??root,storeId:options.openSpec?.store?.id});
     if(config.status!=="READY") return config;
-    return checkAuthority(context,policyProof(context,config.value));
-  });
+    const hash=policyProof(context,config.value);
+    return checkAuthority(context,hash)??configuredSqlite(root,mode,context,{expectedHash:hash,ledgerHash:hash});
+  } catch {return failure("SOURCE_UNCONFIRMED","UNKNOWN");}
 }
 
 // Без привязки от приложения доступен только простой локальный проект.
@@ -121,7 +128,8 @@ export async function bind(options,input,method,makeState=createBoundStateClient
   if(config.extensions?.required?.some(id=>!options.extensions?.inspect(id)?.enabled))
     return failure("EXTENSION_REQUIRED","UNKNOWN");
   if(source===undefined&&(shared||config.coordination?.registry==="shared")&&onClose) {
-    const opened=valueOf(await configuredSqlite(root,"open"));
+    const opened=valueOf(await configuredSqlite(root,"open",{...options,projectBinding},
+      {expectedHash:policyHash,ledgerHash:accepted?accepted.policyHash:policyHash}));
     onClose(opened.close);
     source=opened.source;
   }
@@ -474,12 +482,12 @@ export function createCoreWithClient(options,makeState) {
     const reject=async()=>reply(structuredClone(refusal));
     return Object.freeze({read:reject,preview:reject,apply:reject,recover:reject});
   }
-  const local={id:userInfo().username,source:"local",session:randomUUID(),workspace:digest(options.root)};
   const base=copyCoreOptions(options);
+  const local={id:userInfo().username,source:"local",session:randomUUID(),workspace:digest(base.root)};
   async function invoke(method,raw) {
     let close;
     try {
-      const legacy=migration(options)??migration(base)??migration(raw)??base.extensions?.migration;
+      const legacy=migration(base)??migration(raw)??base.extensions?.migration;
       if(legacy) return reply(legacy);
       if(raw?.action==="accept") return reply(obsolete("action.accept"));
       const input=structuredClone(raw);

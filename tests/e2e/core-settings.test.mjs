@@ -1,3 +1,4 @@
+import {clientRule} from "../helpers/core-clones.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {join} from "node:path";
@@ -650,4 +651,11 @@ test("Core 06. Совместное закрытие требует единст
   const joint=ready(resolveSettings(project,undefined,{settings:{planning:{publication:"included"},
     closure,delivery:plan},units:[units[0]]}));
   assert.equal(closureSettings(joint.settings).target,"main");
+});
+
+test("12. Полная проверка привязки разрешает правило только с определениями клиента",t=>{
+  const {root}=temporaryProject(t);
+  const {host}=clientRule(root);
+  blocked(readProjectConfig(root,host.projectBinding),"DECLARATION_DEPENDENCY");
+  ready(readProjectConfig(root,host.projectBinding,undefined,host.policy.declarations));
 });

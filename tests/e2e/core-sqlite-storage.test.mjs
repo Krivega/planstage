@@ -1,7 +1,11 @@
+import {clientRule} from "../helpers/core-clones.mjs";
+import fs from "node:fs";
+import {syncBuiltinESMExports} from "node:module";
+import {installedModule} from "../helpers/openspec.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {DatabaseSync} from "node:sqlite";
-import {chmodSync,copyFileSync,existsSync,mkdirSync,mkdtempSync,readFileSync,realpathSync,renameSync,statSync,symlinkSync} from "node:fs";
+import {writeFileSync,readdirSync,chmodSync,copyFileSync,existsSync,mkdirSync,mkdtempSync,readFileSync,realpathSync,renameSync,statSync,symlinkSync} from "node:fs";
 import {join} from "node:path";
 import {digest,sha256} from "../../src/kernel/hash.mjs";
 import {temp} from "../helpers/packed.mjs";
@@ -320,4 +324,136 @@ test("08. Схема старой базы не должна препятств�
   status(result,"BLOCKED");
   assert.deepEqual(readFileSync(file),bytes);
   await call(api,request);
+});
+
+test("12. Прямой SQLite без контекста полностью проверяет локальные определения",async t=>{
+  const {root,connect,file,put}=await setup(t);
+  const {config}=clientRule(root);
+  status(await connect("init"),"UNKNOWN");
+  assert.ok(!existsSync(file));
+  config.declarations.checks=["checks/own.yaml"];
+  put(".planstage/core.yaml",JSON.stringify(config));
+  put(".planstage/checks/own.yaml","version: 1\nid: client-check\ntype: unit\n");
+  ready(await connect("init")).value.close();
+  ready(await connect()).value.close();
+});
+
+test("12. Принятие непустой SQLite сверяет все корни до первой метки",async t=>{
+  const {pkg,root,directory,binding,proof,file,sql,ledger}=await legacy(t);
+  const peer=(await catalog(t)).root;
+  const first=clientRule(root),second=clientRule(peer);
+  const policyHash=pkg.policyProof({root,...first.host},first.config);
+  const saved={...state,policyHash};
+  proof.point.checksum=digest(saved);
+  proof.roots.push(peer);
+  sql(db=>{
+    db.prepare("INSERT INTO workspaces VALUES(?)").run(peer);
+    db.prepare("UPDATE ledger SET body=?").run(JSON.stringify({state:saved,checksum:proof.point.checksum}));
+  });
+  copyFileSync(file,proof.backup);
+  const before=readFileSync(file),rows=ledger();
+  proof.sha256=sha256(before);
+  const adopt=host=>pkg.adoptSqliteSource(directory,root,binding,proof,path=>path===root?first.host:host);
+  async function reject(host,code) {
+    const result=await adopt(host);
+    assert.equal(result.reasons?.[0]?.code,code,JSON.stringify(result.reasons??result.status));
+    assert.deepEqual(readFileSync(file),before);
+    assert.deepEqual(readFileSync(proof.backup),before);
+    assert.equal(binding.read(),null);
+    for(const dir of proof.roots)
+      assert.ok(!readdirSync(join(dir,".git")).some(name=>name.startsWith("planstage-")));
+  }
+  await reject(undefined,"PROJECT_UNCONFIRMED");
+  await reject({...second.host,policy:undefined},"DECLARATION_DEPENDENCY");
+  await reject({...second.host,policyAuthority:()=>undefined},"POLICY_SOURCE_UNKNOWN");
+  for(const [id,code] of [["all","DECLARATION_CONFLICT"],["loop","DECLARATION_CYCLE"]])
+    await reject({...second.host,policy:{declarations:{...second.host.policy.declarations,rules:[{id,checks:[id]}]}}},code);
+  writeFileSync(second.path,second.rule+"# edited\n");
+  await reject(second.host,"DECLARATION_CHANGED");
+  writeFileSync(second.path,second.rule);
+  const alternate={declarations:{checks:[{id:"client-check",type:"manual"}]}};
+  await reject({...second.host,policy:alternate},"POLICY_CHANGED");
+  ready(await adopt(second.host)).value.close();
+  assert.deepEqual(ledger(),rows);
+  assert.deepEqual(readFileSync(proof.backup),before);
+  let reads=0;
+  ready(await pkg.openSqliteSource(directory,peer,"open",binding,()=>new class {
+    get projectBinding(){reads++;return second.host.projectBinding;}
+    get policy(){return second.host.policy;}
+  })).value.close();
+  assert.equal(reads,1);
+  const third=(await catalog(t)).root;
+  const {host}=clientRule(third);
+  const record=binding.read(),installed=readFileSync(file);
+  const mismatch=await pkg.openSqliteSource(directory,third,"bind",binding,()=>({...host,policy:alternate}));
+  assert.equal(mismatch.reasons?.[0]?.code,"POLICY_CHANGED");
+  assert.deepEqual(binding.read(),record);
+  assert.deepEqual(readFileSync(file),installed);
+  assert.ok(!readdirSync(join(third,".git")).some(name=>name.startsWith("planstage-")));
+});
+
+test("12. Освобождение блокировки SQLite между stat и scandir предшествует проверке проекта",async t=>{
+  const {binding,connect}=await setup(t);
+  ready(await connect("init")).value.close();
+  const {claim}=await installedModule("storage/git-files");
+  const path=join(process.env.XDG_STATE_HOME,"planstage/sqlite",digest({project:"store",store:"main"}));
+  const release=claim(path,{atomicRelease:true});
+  const original=fs.readdirSync;
+  let released=false;
+  const mock=t.mock.method(fs,"readdirSync",(dir,...args)=>{
+    if(!released && dir===join(path,"lock")) {
+      released=true;
+      release();
+    }
+    return original(dir,...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    let calls=0;
+    await binding.exclusive(()=>{calls++;});
+    assert.ok(released);
+    assert.equal(calls,1);
+  } finally {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+    if(!released) release();
+  }
+});
+
+test("12. До подтверждения прерванного COMMIT автоматический open проверяет действующую политику",async t=>{
+  const {binding,using,directory,open,ledger}=await setup(t);
+  const old=process.env.PLANSTAGE_REGISTRY_DIR;
+  process.env.PLANSTAGE_REGISTRY_DIR=directory;
+  t.after(()=>{
+    if(old===undefined) delete process.env.PLANSTAGE_REGISTRY_DIR;
+    else process.env.PLANSTAGE_REGISTRY_DIR=old;
+  });
+  await using("init",async source=>{
+    await assert.rejects(async()=>source.compareAndSwap(null,snapshot),/interrupted/);
+  },{...binding,confirm(){throw Error("interrupted");}});
+  const before=binding.read(),rows=ledger();
+  assert.ok(before.pending);
+  const options={shared:true,policy:{declarations:{checks:[{id:"client-check",type:"unit"}]}}};
+  const changed=await open(options).read({action:"list"});
+  assert.equal(changed.reasons[0]?.code,"POLICY_CHANGED");
+  assert.deepEqual(binding.read(),before);
+  assert.deepEqual(ledger(),rows);
+  const client=open({...options,acceptedPolicy:{policyHash:state.policyHash}});
+  ready(await client.preview({action:"policy",expectedVersion:state.version}));
+  assert.equal(binding.read().pending,undefined);
+});
+
+test("12. bind нового корня восстанавливает pending и подключает его за один вызов",async t=>{
+  const {root,pkg,directory,binding,using,ledger}=await setup(t);
+  await using("init",async source=>{
+    await assert.rejects(async()=>source.compareAndSwap(null,snapshot),/interrupted/);
+  },{...binding,confirm(){throw Error("interrupted");}});
+  const before=binding.read(),rows=ledger();
+  assert.ok(before.pending);
+  const peer=await catalog(t);
+  ready(await pkg.openSqliteSource(directory,peer.root,"bind",binding,()=>peer.options)).value.close();
+  const {pending,...record}=before;
+  assert.deepEqual(binding.read(),{...record,point:pending,roots:[root,peer.root].sort()});
+  assert.deepEqual(ledger(),rows);
+  ready(await pkg.openSqliteSource(directory,peer.root,"open",binding,()=>peer.options)).value.close();
 });

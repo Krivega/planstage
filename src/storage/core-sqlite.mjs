@@ -4,10 +4,12 @@ import {dirname,join} from "node:path";
 import {pathToFileURL} from "node:url";
 import {stat} from "../config/roots.mjs";
 import {checkRegistry} from "../kernel/decision/registry.mjs";
-import {configPath,parseProjectConfig} from "../kernel/project.mjs";
+import {checkAuthority,policyProof} from "../kernel/policy.mjs";
+import {migration} from "../kernel/migration.mjs";
+import {configPath,parseProjectConfig,readBoundProject} from "../kernel/project.mjs";
 import {read} from "./transactions.mjs";
 import {digest,failure,sha256} from "../kernel/hash.mjs";
-import {refusalOf} from "../kernel/refusal.mjs";
+import {CoreRefusal,refusalOf} from "../kernel/refusal.mjs";
 import {registerTransactionalSource} from "../kernel/source-binding.mjs";
 import {installSources,sourceInstallation} from "../kernel/store.mjs";
 import {syncDirectory} from "./git-files.mjs";
@@ -58,10 +60,11 @@ function resource(db,key,binding,instance) {
     check(same(ids,[{id,project,store,generation}])&&same(roots(db),row.roots));
     return row;
   }
-  function inspect(recover=false) {
+  function inspect(recover=false,verifyPolicy=undefined) {
     const row=verify();
     const snapshot=ledger(db,key);
     known(snapshot.raw!==null||row.point.version===0);
+    verifyPolicy?.(snapshot.raw?.state);
     if(row.pending) {
       known(recover);
       if(!same(snapshot.point,row.pending)) {
@@ -169,7 +172,29 @@ function checkBackup(proof,file,root) {
   check(proof.roots.includes(root));
 }
 
-async function connect(directory,root,mode,binding,proof,authorize) {
+// Ключ установки не подтверждает ни определения, ни их происхождение.
+// Считываем каждый корень под блокировкой, до обращения к самой базе.
+function projectForSqlite(root,context,expectedHash) {
+  if(context===undefined) return {config:parseProjectConfig(root,read(root,configPath))};
+  const host=context(root);
+  const {projectBinding,policy,openSpec,extensions}=host??{};
+  check(projectBinding,"PROJECT_UNCONFIRMED","UNKNOWN");
+  const options={root,projectBinding,policy,openSpec,extensions};
+  const legacy=migration(options)??extensions?.migration;
+  if(legacy) throw new CoreRefusal(legacy);
+  check((projectBinding.storeId??"main")==="main","PROJECT_BINDING");
+  const config=readBoundProject(options,{root,store:openSpec?.store?.path??root,storeId:openSpec?.store?.id});
+  if(config.status!=="READY") throw new CoreRefusal(config);
+  const hash=policyProof(options,config.value);
+  const refusal=checkAuthority(host,hash);
+  if(refusal) throw new CoreRefusal(refusal);
+  if(expectedHash!==undefined) check(hash===expectedHash,"POLICY_CHANGED");
+  for(const id of config.value.extensions?.required??[])
+    check(extensions?.inspect(id)?.enabled,"EXTENSION_REQUIRED","UNKNOWN");
+  return {config:config.value,hash};
+}
+
+async function connect(directory,root,mode,binding,proof,context,policy) {
   let db;
   try {
     known(directory&&binding);
@@ -181,8 +206,17 @@ async function connect(directory,root,mode,binding,proof,authorize) {
     const {DatabaseSync}=await import("node:sqlite");
     return await binding.exclusive(async()=>{
       check(same(scope(root),area));
-      const refusal=authorize?.();
-      if(refusal) return refusal;
+      const projects=new Map();
+      function verifyProject(path) {
+        const project=projectForSqlite(path,context,policy?.expectedHash);
+        check(project.config.project===area.project);
+        projects.set(path,project);
+      }
+      function verifyPolicy(state) {
+        if(!state||context===undefined) return;
+        for(const {hash} of projects.values()) check(state.policyHash===(policy?policy.ledgerHash:hash),"POLICY_CHANGED");
+      }
+      verifyProject(root);
       const prior=structuredClone(binding.read());
       const creating=mode==="init"||mode==="adopt";
       if(creating) check(prior===null);
@@ -222,6 +256,7 @@ async function connect(directory,root,mode,binding,proof,authorize) {
           outside(directory,path);
           outside(dirname(proof.backup),path);
           check(same(scope(path),area));
+          if(path!==root) verifyProject(path);
         }
       }
       if(mode!=="init") {
@@ -241,13 +276,20 @@ async function connect(directory,root,mode,binding,proof,authorize) {
             known(state.format===1&&integer(state.policyRevision)&&/^[a-f0-9]{64}$/.test(state.policyHash));
             for(const name of ["data","snapshots","changes","registrations","plan","lease"])
               known(state[name]&&typeof state[name]==="object"&&!Array.isArray(state[name]));
-            for(const path of workspaces)
-              checkRegistry(state,parseProjectConfig(path,read(path,configPath)).coordination,check);
+            verifyPolicy(state);
+            for(const {config} of projects.values()) checkRegistry(state,config.coordination,check);
           }
           checkpoint=snapshot.point;
           check(same(checkpoint,proof.point)&&same(workspaces,roots(db)));
         } else {
-          checkpoint=resource(db,key,binding,instance).inspect(true).point;
+          // Подтверждение pending меняет доверенную запись установки.
+          checkpoint=resource(db,key,binding,instance).inspect(true,verifyPolicy).point;
+          if(prior.pending) {
+            // После confirm меняются только точка и наличие намерения.
+            prior.point=checkpoint;
+            delete prior.pending;
+            known(same(binding.read(),prior));
+          }
           workspaces=[...new Set([...prior.roots,root])].sort();
         }
       }
@@ -299,11 +341,12 @@ async function connect(directory,root,mode,binding,proof,authorize) {
  * @param {string} root
  * @param {"init"|"bind"|"open"} mode
  * @param {import("../kernel/types.js").TrustedBinding} binding
+ * @param {import("../kernel/types.js").SqliteProjectContext} [context]
  * @returns {Promise<import("../kernel/types.js").CoreOperationResult<import("../kernel/types.js").SqliteConnection>>}
  */
-export async function openSqliteSource(directory,root,mode,binding) {
+export async function openSqliteSource(directory,root,mode,binding,context) {
   if(!["init","bind","open"].includes(mode)) return failure("INVALID_REQUEST");
-  return connect(directory,root,mode,binding);
+  return connect(directory,root,mode,binding,undefined,context);
 }
 
 /**
@@ -311,16 +354,16 @@ export async function openSqliteSource(directory,root,mode,binding) {
  * @param {string} root
  * @param {import("../kernel/types.js").TrustedBinding} binding
  * @param {import("../kernel/types.js").SqliteAdoption} proof
+ * @param {import("../kernel/types.js").SqliteProjectContext} [context]
  * @returns {Promise<import("../kernel/types.js").CoreOperationResult<import("../kernel/types.js").SqliteConnection>>}
  */
-export async function adoptSqliteSource(directory,root,binding,proof) {
-  return connect(directory,root,"adopt",binding,proof);
+export async function adoptSqliteSource(directory,root,binding,proof,context) {
+  return connect(directory,root,"adopt",binding,proof,context);
 }
 
-export async function configuredSqlite(root,mode,authorize=undefined) {
+export async function configuredSqlite(root,mode,options,policy) {
   try {
-    const refusal=authorize?.();
-    if(refusal) return refusal;
-    return await connect(process.env.PLANSTAGE_REGISTRY_DIR,root,mode,sqliteBinding(root),undefined,authorize);
+    return await connect(process.env.PLANSTAGE_REGISTRY_DIR,root,mode,sqliteBinding(root),undefined,
+      path=>path===root?options:undefined,policy);
   } catch {return failure("SOURCE_UNCONFIRMED","UNKNOWN");}
 }

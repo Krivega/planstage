@@ -1,9 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {execFileSync,spawn,spawnSync} from "node:child_process";
-import {existsSync,readFileSync,readdirSync,renameSync} from "node:fs";
+import {writeFileSync,existsSync,readFileSync,readdirSync,renameSync} from "node:fs";
 import {join} from "node:path";
-import {clones} from "../helpers/core-clones.mjs";
+import {clones,clientRule} from "../helpers/core-clones.mjs";
 import {call,ready} from "../helpers/core-public.mjs";
 
 const shared={registry:"shared",exclusivity:"task"};
@@ -235,4 +235,36 @@ test("08. Утрата доверенной записи исключает init
   denied(cli(0,"list"),"UNKNOWN");
   denied(cli(1,"registry-init",{},{PLANSTAGE_REGISTRY_DIR:directory+"-new"}),"UNKNOWN");
   assert.equal(existsSync(join(directory+"-new","registry.sqlite")),false);
+});
+
+test("12. CLI и автоматическое открытие в двух клонах сохраняют определения хоста",async t=>{
+  const {root,peer,env,pkg,db,api,request}=await clones(t,shared);
+  const first=clientRule(root,shared),second=clientRule(peer,shared);
+  function setup(path,action,host) {
+    return JSON.parse(execFileSync(process.execPath,["--input-type=module","-e",`
+      import {runCoreCli} from "planstage";
+      const host=JSON.parse(process.argv[2]);
+      await runCoreCli([process.argv[1],"--json"],new class {
+        get root(){return process.cwd();}
+        get policy(){return host.policy;}
+        get projectBinding(){return host.projectBinding;}
+      });
+    `,action,JSON.stringify(host)],{cwd:path,env,encoding:"utf8"}));
+  }
+  ready(setup(root,"registry-init",first.host));
+  ready(setup(peer,"registry-bind",second.host));
+  ready(await api(0,first.host).preview(request));
+  ready(setup(peer,"list",second.host));
+  const before=readFileSync(db),binding=pkg.sqliteBinding(peer),record=binding.read();
+  let changed=false;
+  const policyHash=pkg.policyProof({...second.host,root:peer},second.config);
+  const result=await api(1,{...second.host,policyAuthority(){
+    if(!changed) writeFileSync(second.path,second.rule+"# changed\n");
+    changed=true;
+    return {policyHash,checkerVerified:true,dependenciesVerified:true};
+  }}).read({action:"list"});
+  assert.ok(changed);
+  assert.equal(result.reasons[0]?.code,"DECLARATION_CHANGED");
+  assert.deepEqual(binding.read(),record);
+  assert.deepEqual(readFileSync(db),before);
 });

@@ -119,9 +119,14 @@ function configError(path,error){
     path+" — "+error.message);
 }
 
-export function parseProjectConfig(root,raw,inputs=new Map(),client){
+export function parseProjectHeader(raw) {
   const project=strictYaml(raw,configPath);
   validateProjectConfig(project);
+  return project;
+}
+
+export function parseProjectConfig(root,raw,inputs=new Map(),client){
+  const project=parseProjectHeader(raw);
   if(!project.declarations && client===undefined) return project;
   const rows=[];
   for(const [kind,paths] of Object.entries(project.declarations??{})) for(const file of paths){

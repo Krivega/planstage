@@ -546,9 +546,23 @@ export function hasSourceInstallation(root,scope,area=revisionArea(root)) {
   return indexes(root,area,scope).some(([base,name])=>read(base,name)!==null);
 }
 
-function chooseMode(area,run) {
-  const release=claim(area.base,{name:"planstage-core-mode-lock",atomicRelease:true});
-  try {return run();} finally {release();}
+function priorLocal(root,area) {
+  return area.base!==root && [".registered","/project.json","/clock"].some(suffix=>
+    stat(safe(root,".planstage/local-core"+suffix)));
+}
+
+// Корень остаётся общим при git init, common — для разных worktree.
+// Единый порядок нужен и при принятии нескольких клонов.
+function chooseMode(roots,areas,run) {
+  const bases=[...new Set([...roots,...areas.map(area=>area.base)])].sort();
+  const releases=[];
+  try {
+    for(const base of bases) releases.push(claim(base,{name:"planstage-core-mode-lock",atomicRelease:true}));
+    if(digest(roots.map(revisionArea))!==digest(areas)) throw Error("ROOT_CHANGED");
+    return run();
+  } finally {
+    for(const release of releases.reverse()) release();
+  }
 }
 
 function excludeHistory({base,name,identity},key,check) {
@@ -580,16 +594,12 @@ function excludeHistory({base,name,identity},key,check) {
 // Рабочие деревья одного клона разделяют блокировку режима.
 export function installSources(roots,key,check,setup) {
   const areas=roots.map(revisionArea);
-  const bases=[...new Set(areas.map(a=>a.base))].sort();
-  function install(index) {
-    if(index<bases.length) return chooseMode({base:bases[index]},()=>install(index+1));
-    check(digest(roots.map(revisionArea))===digest(areas),"SOURCE_MISMATCH");
+  chooseMode(roots,areas,()=>{
     const installers=roots.map(root=>sourceInstallation(root,check));
     for(const apply of installers) apply(key,false);
     for(const apply of installers) apply(key,true,true);
     setup();
-  }
-  install(0);
+  });
 }
 
 export function sourceInstallation(root,check) {
@@ -602,8 +612,7 @@ export function sourceInstallation(root,check) {
     const [local,physical,location,scope,hostScope]=values;
     check(local===location && scope===hostScope && (!physical||local) && (!local||scope),
       "SOURCE_UNCONFIRMED","UNKNOWN");
-    if(area.base!==root && (stat(safe(root,".planstage/local-core.registered")) ||
-      stat(safe(root,".planstage/local-core/project.json")))) {
+    if(priorLocal(root,area)) {
       excludeHistory({base:root,name:".planstage/local-core",identity:read(root,".planstage/local-core.registered")},key,check);
     }
     excludeHistory(area,key,check);
@@ -625,7 +634,7 @@ export function sourceInstallation(root,check) {
         syncDirectory(dirname(path));
       }
     };
-    return locked?write():chooseMode(area,write);
+    return locked?write():chooseMode([root],[area],write);
   };
 }
 
@@ -649,6 +658,7 @@ export function localRevisionSource(root,scope) {
   const anchor=name+".registered",file=name+"/project.json";
   function guard() {
     if(digest(revisionArea(root))!==digest(origin)) throw Error("ROOT_CHANGED");
+    if(priorLocal(root,origin)) throw Error("JOURNAL_LOST");
     if(hasSourceInstallation(root,scope,origin)) throw Error("SHARED_SOURCE_REQUIRED");
   }
   function load() {
@@ -724,7 +734,7 @@ export function localRevisionSource(root,scope) {
       writing=true;
       try {return compareAndSwapTimed(expected,prepare);} finally {writing=false;}
     };
-    return stat(safe(base,anchor))?run():chooseMode(origin,run);
+    return stat(safe(base,anchor))?run():chooseMode([root],[origin],run);
   }
   return {
     file:safe(base,file),
@@ -733,7 +743,7 @@ export function localRevisionSource(root,scope) {
     checkTime(now,floor) {guard();return now>=(clock(floor)??0);},
     observeTime(now,floor) {
       const run=()=>observeTime(now,floor);
-      return writing||stat(safe(base,anchor))?run():chooseMode(origin,run);
+      return writing||stat(safe(base,anchor))?run():chooseMode([root],[origin],run);
     },
     compareAndSwap(expected,next) {return publish(expected,()=>next);},
     compareAndSwapTimed:publish

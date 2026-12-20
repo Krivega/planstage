@@ -3,6 +3,7 @@ import fs from "node:fs";
 import {syncBuiltinESMExports} from "node:module";
 import assert from "node:assert/strict";
 import {execFileSync,spawn} from "node:child_process";
+import {pathToFileURL} from "node:url";
 import {join} from "node:path";
 import {existsSync,mkdtempSync,readFileSync,readdirSync,realpathSync,renameSync,writeFileSync} from "node:fs";
 import {catalog,ready,call} from "../helpers/core-public.mjs";
@@ -279,4 +280,59 @@ test("07. Фиксация без резервов ждёт освобожден
     syncBuiltinESMExports();
     if(!released) release();
   }
+});
+
+for(const file of ["local-core.registered","local-core/project.json","local-core/clock"])
+test("12. Смена области запрещена при единственном файле "+file,async t=>{
+  const {root,api,request}=await catalog(t);
+  fs.mkdirSync(join(root,".planstage/local-core"),{recursive:true});
+  writeFileSync(join(root,".planstage",file),"retained");
+  assert.equal((await api.preview(request)).status,"UNKNOWN");
+  assert.deepEqual(stateFiles(root),[]);
+});
+
+test("12. Два процесса не публикуют первые записи в разных областях при git init",t=>{
+  const root=scratch(),source=localRevisionSource(root);
+  const original=fs.openSync;
+  let second;
+  // Второй процесс запускается после последнего guard перед созданием метки.
+  fs.openSync=function(path,...args) {
+    if(path===join(root,".planstage/local-core.registered")){
+      execFileSync("git",["init","-q"],{cwd:root,env:isolated(root)});
+      second=execFileSync(process.execPath,["--input-type=module","-e",`
+        import {localRevisionSource} from ${JSON.stringify(pathToFileURL(join(temp,"node_modules/planstage/dist/kernel/store.mjs")).href)};
+        try {console.log(localRevisionSource(process.cwd()).compareAndSwap(null,{state:{},checksum:"second"}))}
+        catch(error) {console.log(["EEXIST","ENOTEMPTY","EBUSY"].includes(error.code)?"denied":error.message)}
+      `],{cwd:root,env:isolated(root),encoding:"utf8"}).trim();
+    }
+    return original(path,...args);
+  };
+  syncBuiltinESMExports();
+  try {
+    assert.equal(source.compareAndSwap(null,{state:{},checksum:"first"}),true);
+    assert.equal(second,"denied");
+    assert.deepEqual(stateFiles(root),[]);
+  } finally {fs.openSync=original;syncBuiltinESMExports();}
+});
+
+test("12. Наблюдение времени до первой версии сохраняется при git init",()=>{
+  const root=scratch();
+  assert.ok(localRevisionSource(root).observeTime(99,0));
+  execFileSync("git",["init","-q"],{cwd:root,env:isolated(root)});
+  assert.throws(()=>localRevisionSource(root).observeTime(1,0),/JOURNAL_LOST/);
+  assert.deepEqual(stateFiles(root),[]);
+  assert.equal(JSON.parse(readFileSync(join(root,".planstage/local-core/clock"))).time,99);
+});
+
+test("12. При двух историях Git не получает приоритет",async t=>{
+  const {root,api,request}=await catalog(t);
+  await call(api,request);
+  const files=stateFiles(root);
+  const saved=join(scratch(),"saved");
+  renameSync(join(root,".git"),saved);
+  await call(api,request);
+  // Вернуть исходный Git-каталог с уже существующим журналом.
+  renameSync(saved,join(root,".git"));
+  assert.equal((await api.preview(request)).status,"UNKNOWN");
+  assert.deepEqual(stateFiles(root),files);
 });

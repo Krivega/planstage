@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {execFileSync,spawnSync} from "node:child_process";
-import {mkdtempSync,realpathSync} from "node:fs";
+import {sha256} from "../../src/kernel/hash.mjs";
+import {mkdirSync,writeFileSync,mkdtempSync,realpathSync} from "node:fs";
 import {join} from "node:path";
 import {bin,temp} from "./packed.mjs";
 import {catalog} from "./core-public.mjs";
@@ -35,4 +36,17 @@ export async function clones(t,coordination) {
     return result;
   }
   return {...f,api,cli,env,clients,peer,directory,db:join(directory,"registry.sqlite")};
+}
+
+// Правило из проекта зависит от проверки, доступной только приложению.
+export function clientRule(root,coordination) {
+  const config={version:4,project:"store",coordination,declarations:{rules:["rules/all.yaml"]}};
+  const raw=JSON.stringify(config);
+  const path=".planstage/rules/all.yaml",rule="version: 1\nid: all\nchecks: [client-check]\n";
+  mkdirSync(join(root,".planstage/rules"),{recursive:true});
+  writeFileSync(join(root,".planstage/core.yaml"),raw);
+  writeFileSync(join(root,path),rule);
+  const policy={declarations:{checks:[{id:"client-check",type:"unit"}]}};
+  const projectBinding={root,store:root,project:"store",projectHash:sha256(raw),files:{[path]:sha256(rule)}};
+  return {host:{policy,projectBinding},config:JSON.parse(raw),path:join(root,path),rule};
 }

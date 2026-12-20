@@ -239,3 +239,50 @@ test("04. Появление Git не скрывает историю локал
   renameSync(join(dir,"saved"),join(root,".git"));
   assert.equal((await run()).reasons[0].code,"LOCAL_HISTORY");
 });
+
+test("12. git init не скрывает активный резерв при чтении, просмотре и записи",async t=>{
+  const {root,request,id,unit,api,open,git}=await catalog(t,{coordination:{registry:"local",exclusivity:"task"}});
+  const {dir}=fixture([root]);
+  renameSync(join(root,".git"),join(dir,"original"));
+  const draft=await call(api,request);
+  const {stamp:expected}=await call(api,{id,action:"activate",expected:draft.stamp});
+  const {lease}=await call(api,{id,unit,action:"claim",expected});
+  const renew={id,unit,expected,action:"renew"};
+  const {operationId,digest}=ready(await api.preview(renew));
+  const local=join(root,".planstage/local-core");
+  const files=[local+".registered",join(local,"project.json"),join(local,"clock")];
+  const before=files.map(path=>readFileSync(path));
+  git("init","-q");
+  for(const result of [await open().read({id,action:"status"}),await open().preview(request),
+      await api.apply({...renew,operationId,digest})]) assert.equal(result.status,"UNKNOWN");
+  assert.deepEqual(readdirSync(join(root,".git")).filter(n=>n.startsWith("planstage-core-")),[]);
+  assert.deepEqual(files.map(path=>readFileSync(path)),before);
+  renameSync(join(root,".git"),join(dir,"new-git"));
+  assert.deepEqual(ready(await api.read({id,action:"registry"})).registry.entries,[lease]);
+});
+
+test("12. Унаследованный openSpec и скрытая привязка направляют запись в указанный store",async t=>{
+  const {pkg,options,put,path,root,request}=await catalog(t);
+  const external=await catalog(t);
+  put("openspec/config.yaml","store: team\n");
+  external.put(".openspec-store/store.yaml","version: 1\nid: team\n");
+  const openSpec={store:{id:"team",path:external.root}};
+  const projectBinding={...options.projectBinding,store:external.root,storeId:"team"};
+  class Host {
+    get root(){return root;}
+    get openSpec(){return openSpec;}
+    get project(){return "store";}
+    get actor(){return options.actor;}
+  }
+  const host=Object.defineProperty(new Host(),"projectBinding",{value:projectBinding});
+  const plain=pkg.createPlanStageCore({...options,projectBinding,openSpec});
+  ready(await plain.preview(request));
+  const client=pkg.createPlanStageCore(host);
+  const draft=await call(client,request);
+  assert.equal(draft.stamp.store,"team");
+  assert.ok(existsSync(join(external.root,path,"stages.yaml")));
+  assert.equal(existsSync(join(root,path,"stages.yaml")),false);
+  ready(await client.read({action:"status",id:request.id}));
+  external.put(".openspec-store/store.yaml","version: 1\nid: wrong\n");
+  for(const api of [plain,client]) assert.notEqual((await api.read({action:"status",id:request.id})).status,"READY");
+});

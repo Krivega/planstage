@@ -1642,3 +1642,28 @@ test("runCoreCli отвергает state до обращения к источ�
     assert.doesNotMatch(out.stdout+out.stderr,/private-provider|provider called/);
   }
 });
+
+test("12. Класс хоста сохраняет ограничения и исходного получателя методов",async t=>{
+  const {catalog,ready,snapshot}=await import("../helpers/core-public.mjs");
+  const {root,options,pkg,request}=await catalog(t);
+  for(const create of [pkg.createPlanStageCore,pkg.createCoreClient]) {
+    const before=snapshot(root);
+    for(const host of [{root,project:"other"},new class {get root(){return root;} get project(){return "other";}}]) {
+      const result=await create(host).preview(request);
+      assert.equal(result.reasons?.[0]?.code,"PROJECT_BINDING");
+    }
+    assert.deepEqual(snapshot(root),before);
+    const reads={root:0,actor:0};
+    class Host {
+      #session=options.actor;
+      get root(){reads.root++;return root;}
+      get actor(){reads.actor++;return undefined;}
+      identify(){return this.#session;}
+    }
+    const host=new Host();
+    Object.defineProperty(host,"identify",{value:host.identify,enumerable:true});
+    ready(await create(host).preview(request));
+    assert.deepEqual(reads,{root:1,actor:1});
+    assert.throws(()=>create(new class {root=root;get project(){throw Error("broken");}}),/broken/);
+  }
+});

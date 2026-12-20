@@ -78,6 +78,13 @@ test("Строгий TypeScript-потребитель видит типы ве�
   const {cwd}=emptyProject();
   writeFileSync(join(cwd,"consumer.mts"),`
     import {runCoreCli, type RevisionSource, coreRecoveryKey, type CoreApplication, createPlanStageCore, createCoreClient, type CoreClient, createExtensions, type ExtensionByKind, type ExtensionInput, type CoreOptions, type CoreChange} from "planstage";
+    import {type SqliteProjectContext,type SqliteAdoption,sqliteBinding,openSqliteSource,adoptSqliteSource} from "planstage";
+    const sqliteContext:SqliteProjectContext=root=>({projectBinding:{root,store:root,project:"store",projectHash:"hash"}});
+    function connect(directory:string,root:string,proof:SqliteAdoption) {
+      const binding=sqliteBinding(root);
+      return proof.stopped ? adoptSqliteSource(directory,root,binding,proof,sqliteContext)
+        : openSqliteSource(directory,root,"open",binding,sqliteContext);
+    }
     const compare=(input:Extract<ExtensionInput<"requirements">,{capability:"compare"|"preview"}>)=>input.delta.rule;
     const source:ExtensionByKind["requirements"]={id:"src",kind:"requirements",version:"1",apiVersion:1,
       capabilities:["read","search","compare","preview","apply","lookup"],invoke(method,input) {
@@ -887,4 +894,22 @@ test("Приёмка C. Установка вне исходников и при
     assert.deepEqual(ready(await client(reopened.source).read({action:"status",id})).stamp,started.stamp);
   } finally {reopened.close();}
   assert.equal(sha(readFileSync(backup)),proof.sha256);
+});
+
+test("12. Установленный runCoreCli сохраняет ограничения класса и читает геттер один раз",async t=>{
+  const {root}=await catalog(t);
+  for(const action of ["list","registry-init"]) {
+    const output=execFileSync(process.execPath,["--input-type=module","-e",`
+      import {runCoreCli} from "planstage";
+      import assert from "node:assert/strict";
+      let reads=0;
+      class Host {
+        get root(){assert.equal(++reads,1);return process.cwd();}
+        get project(){return "other";}
+      }
+      await runCoreCli([process.argv[1],"--json"],new Host());
+    `,action],{cwd:root,encoding:"utf8",env:{...process.env,HOME:temp,XDG_STATE_HOME:join(temp,"registry12"),
+      PLANSTAGE_REGISTRY_DIR:join(temp,"reject12")}});
+    assert.equal(JSON.parse(output).reasons[0]?.code,"PROJECT_BINDING",output);
+  }
 });

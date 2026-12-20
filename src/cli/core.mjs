@@ -33,13 +33,14 @@ export const coreHelp = [
 export function client(root, options = {}, defaults = {}) {
   // Передаём отказ приложению без копирования настроек и обращения к провайдерам.
   if (stateRefusal(options)) return options;
+  options = copyCoreOptions(options);
   const token = process.env.PLANSTAGE_SESSION;
   if (token === undefined || options.identify || options.actor !== undefined || options.extensions?.provider("identity"))
-    return { ...defaults, ...copyCoreOptions(options), root };
+    return { ...defaults, ...options, root };
   if (!/^[a-f0-9]{64}$/i.test(token)) throw Error(sessionHelp);
   const id = userInfo().username;
   const actor = { id, source: "local", workspace: digest(root), session: digest({id, root, token}) };
-  return { ...defaults, ...copyCoreOptions(options), actor, root };
+  return { ...defaults, ...options, actor, root };
 }
 
 // Только эти ошибки содержат безопасное описание входа. JSON.parse может раскрыть его фрагмент.
@@ -91,6 +92,8 @@ export async function runCore(root, args, json, options = {}) {
   }
   let result, status, explanation;
   try {
+    options = copyCoreOptions(options);
+    root ??= options.root;
     if (action==="registry-init"||action==="registry-bind") {
       if (!json||brief||args.length!==1||options.source!==undefined)
         throw new InvalidCall("Используйте planstage core "+action+" --json без другого источника.");
