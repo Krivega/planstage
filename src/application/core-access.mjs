@@ -1,3 +1,4 @@
+import {refusalOf} from "../kernel/refusal.mjs";
 import {migration} from "../kernel/migration.mjs";
 import {evaluateOutcome} from "../kernel/decision/decide.mjs";
 import {digest,failure} from "../kernel/hash.mjs";
@@ -31,7 +32,9 @@ export async function accessFor(options,input,phase,stamp) {
   if(legacy) return legacy;
   const {project}=options.projectBinding??{};
   const {id=stamp?.id,action,unit,operationId}=input;
-  const now=(options.now?.()??new Date()).toISOString();
+  let now;
+  try {now=(options.now?.()??new Date()).toISOString();}
+  catch {return failure("ACCESS_UNAVAILABLE","UNKNOWN");}
   const subject=input.subject;
   const scope={project,id,action,unit,subject,operationId,phase,now,stamp};
   let actor;
@@ -72,5 +75,5 @@ export async function accessFor(options,input,phase,stamp) {
     for(const key of ["revisionFacts","finishFacts","outcomeFacts","workFacts","evidence","archiveFacts","proofs"])
       if(Object.hasOwn(facts,key)) result.value[key]=facts[key];
     return migration(result.value)??result;
-  } catch(error) {return error.result??failure("ACCESS_UNAVAILABLE","UNKNOWN");}
+  } catch(error) {return refusalOf(error)??failure("ACCESS_UNAVAILABLE","UNKNOWN");}
 }

@@ -1,3 +1,4 @@
+import {CoreRefusal,refusalOf} from "../kernel/refusal.mjs";
 import {conditionsOf} from "../kernel/policy.mjs";
 import {savedCI} from "./core-ci.mjs";
 import {revisionAdmission} from "../kernel/decision/review.mjs";
@@ -21,7 +22,7 @@ import {inspectTaskSelection,withSelectionSnapshot,readTracking,withVerifiedBind
 export const unsupported=()=>failure("UNSUPPORTED_FORMAT","BLOCKED","Прежний формат PlanStage не поддерживается. Подключите изменение OpenSpec.");
 export const ready=value=>({status:"READY",value});
 export function valueOf(result) {
-  if(result.status!=="READY") throw Object.assign(Error(),{result});
+  if(result.status!=="READY") throw new CoreRefusal(result);
   return result.value;
 }
 const key=(options,id)=>({project:options.projectBinding.project,store:options.projectBinding.storeId??"main",id});
@@ -133,7 +134,7 @@ export async function withWork(options,input,purpose,run) {
       work.outcome=()=>outcomeSnapshot(work,options);
       work.check=()=>verifyCurrent(options,work.binding,work.snapshot,"before");
       return await run(work);
-    } catch(error) {return error.result??failure("WORK_UNAVAILABLE","UNKNOWN");}
+    } catch(error) {return refusalOf(error)??failure("WORK_UNAVAILABLE","UNKNOWN");}
   });
 }
 

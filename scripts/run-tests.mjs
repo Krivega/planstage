@@ -60,6 +60,7 @@ export async function runSuite({root=process.cwd(),files,concurrency=4,profilePa
   }
   const temp = mkdtempSync(join(tempRoot,"planstage-run-"));
   env.PLANSTAGE_TEST_TMP = temp;
+  env.XDG_STATE_HOME = join(temp,"state");
   const times = {};
   let report;
   try {

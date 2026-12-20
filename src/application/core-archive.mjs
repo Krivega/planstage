@@ -1,3 +1,4 @@
+import {CoreRefusal,refusalOf} from "../kernel/refusal.mjs";
 import {cpSync,readdirSync,readFileSync} from "node:fs";
 import {basename,join} from "node:path";
 import {safe,stat} from "../config/roots.mjs";
@@ -15,7 +16,7 @@ import {bindingOptions,trackVerified,verifiedStore,withVerifiedBinding} from "./
 const ok=value=>({status:"READY",value});
 const same=(a,b)=>digest(a)===digest(b);
 const unwrap=result=>{
-  if(result.status!=="READY") throw Object.assign(Error(),{result});
+  if(result.status!=="READY") throw new CoreRefusal(result);
   return result.value;
 };
 
@@ -187,7 +188,7 @@ export function prepareArchive(binding,expected,options=bindingOptions(binding),
   const trusted={...options,openSpec:{...options.openSpec,expected:structuredClone(binding)}};
   return withVerifiedBinding(trusted,{id:binding.id},async context=>{
     try {return await archiveCopy(context,request,options,closure,cancelled);}
-    catch(error) {return error.result??failure("ARCHIVE_UNAVAILABLE","UNKNOWN");}
+    catch(error) {return refusalOf(error)??failure("ARCHIVE_UNAVAILABLE","UNKNOWN");}
   });
 }
 

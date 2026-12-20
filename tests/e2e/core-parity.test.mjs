@@ -7,7 +7,6 @@ import {catalog,ready,snapshot,call} from "../helpers/core-public.mjs";
 
 import {spawnSync} from "node:child_process";
 import {randomBytes} from "node:crypto";
-import {pathToFileURL} from "node:url";
 import {bin} from "../helpers/packed.mjs";
 
 test("P44 add-catalog через публичный API, новая сессия сохраняет разметку и не наследует свидетельства",async t=>{
@@ -296,10 +295,7 @@ test("Настоящий обработчик verify исполняется то
 
 for(const operation of ["register","activate","revise","prepare-graph"])
 test("Отзыв прав после "+operation+" защищает файлы и при повторном применении",async t=>{
-  const {request,id,options,open,root,api,pkg,put,original}=await catalog(t);
-  const {createStateClient}=await installedModule("kernel/revisions");
-  const config={version:4,project:"store"};
-  const state=createStateClient({root,project:"store",store:"main",policyHash:pkg.policyProof(options,config)});
+  const {request,id,open,root,api,put,original}=await catalog(t);
   let input=request;
   if(operation==="prepare-graph") {
     const id="prepare-draft";
@@ -314,18 +310,22 @@ test("Отзыв прав после "+operation+" защищает файлы �
   const command={...input,operationId,digest};
   const files=()=>snapshot(join(root,"openspec/changes",input.id));
   const before=files();
-  let denied=false;
+  let denied=false,observations=0;
   const client=open({
-    state:{...state,inspect:async key=>{
-      const result=await state.inspect(key);
-      if(result.value?.pending.some(row=>row.request.operationId===operationId)) denied=true;
-      return result;
-    }},
-    observe:()=>({status:denied?"BLOCKED":"READY"})
+    observe:async()=>{
+      // На повторе намерение уже есть. Сначала разрешаем вход в команду,
+      // отзываем доступ только при повторной сверке перед записью.
+      if(++observations===1) return {status:"READY"};
+      const result=await api.read({id:input.id,action:"history"});
+      if(result.pending?.some(row=>row.operationId===operationId)) denied=true;
+      return {status:denied?"BLOCKED":"READY"};
+    }
   });
   for(let n=0;n<2;n++) {
     denied=false;
+    observations=0;
     const failure=await client.apply(command);
+    assert.ok(observations>1);
     assert.ok(denied);
     assert.equal(failure.reasons[0]?.code,"ACCESS_UNAVAILABLE",JSON.stringify(failure.reasons));
     const status=ready(await api.read({action:"status",id:input.id}));
@@ -419,15 +419,15 @@ test("R20 add-catalog через CLI и API, два сеанса, подтвер
   const session=randomBytes(32).toString("hex"),other=randomBytes(32).toString("hex");
   // Обёртка доверенного клиента отделена от stdin команды.
   const adapter=`
-    import {runCLI} from ${JSON.stringify(pathToFileURL(bin).href)};
+    import {runCoreCli} from "planstage";
     import {createHash} from "node:crypto";
     import {existsSync,readFileSync} from "node:fs";
     const source=()=>existsSync("src/a")?readFileSync("src/a","utf8"):"";
     const result=()=>createHash("sha256").update(source()).digest("hex");
-    await runCLI(process.argv.slice(1),{core:{
+    process.exitCode=await runCoreCli(process.argv.slice(1),{root:process.cwd(),
       finishFacts:{criteria:{"T-01":source()==="catalog"}},outcomeFacts:{result:result()},archiveFacts:{required:true},
       publication:{assess:()=>({result:result()})}
-    }});
+    });
   `;
   function cli({action,...input},mode,code=0,token=session,client=true) {
     const command=client?["--input-type=module","-e",adapter]:[bin];
@@ -656,8 +656,8 @@ test("UX-03. Чтение черновика и устаревшая редак�
 
 function coreOutput(root,{action,...input},flags,code=0,denyStatus=false) {
   const command=denyStatus?["--input-type=module","-e",`
-    import {runCLI} from ${JSON.stringify(pathToFileURL(bin).href)};
-    await runCLI(process.argv.slice(1),{core:{observe:({action})=>({status:action==="status"?"BLOCKED":"READY"})}});
+    import {runCoreCli} from "planstage";
+    process.exitCode=await runCoreCli(process.argv.slice(1),{root:process.cwd(),observe:({action})=>({status:action==="status"?"BLOCKED":"READY"})});
   `]:[bin];
   const output=spawnSync(process.execPath,[...command,"core",action,...flags],{
     cwd:root,input:JSON.stringify(input),encoding:"utf8",

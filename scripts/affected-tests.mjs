@@ -150,7 +150,7 @@ function reverseImports(root,files,onlyTests,changes) {
 export function selectTests({files,changes,complete,pathsKnown=complete,structuralChanges,root=process.cwd(),graph}) {
   const browser = !pathsKnown || changes.some(path=>
     /^(ui\/|src\/cli\/ui\.|tests\/browser\/)/.test(path) ||
-    /^tests\/helpers\/(openspec|core-public|core-publication|core-finish)\.mjs$/.test(path));
+    /^tests\/helpers\/(openspec|core-public|core-publication|core-finish|core-source)\.mjs$/.test(path));
   const all = reason=>({files,full:true,reasons:[reason],browser});
   if (!pathsKnown) return all("Не удалось определить все изменения Git, нужен полный набор с Chrome");
   const docs = new Map(changes.map(path => [path, documentationTests(path)]));

@@ -1,3 +1,4 @@
+import {CoreRefusal} from "./refusal.mjs";
 import {digest,failure} from "./hash.mjs";
 
 // Единый отпечаток обязательных условий для доверенного StateClient и
@@ -67,6 +68,6 @@ export function confirmProposal(choice,stamp,operationId,snapshot,previous) {
   }
   const {ciConfirmation,...request}=input;
   const ci=ciProposal(binding,operationId,{request,snapshot});
-  if(ciConfirmation!==ci.digest) throw Object.assign(Error(path),{result:requireCI(path,ci)});
+  if(ciConfirmation!==ci.digest) throw new CoreRefusal(requireCI(path,ci),path);
   choice.ciConfirmation=binding;
 }

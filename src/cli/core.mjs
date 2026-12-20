@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { parseArgs } from "node:util";
-import { createPlanStageCore, transientSession } from "../application/core.mjs";
+import { copyCoreOptions, createPlanStageCore, stateRefusal, transientSession } from "../application/core.mjs";
 import { createCoreClient } from "../application/core-client.mjs";
 import { invalidInput, operationCatalog } from "../application/core-catalog.mjs";
 import { installation, refusal } from "../application/installation.js";
@@ -11,7 +11,7 @@ import { managedHelp, runManaged } from "./managed.js";
 
 const sessionHelp = "На один сеанс задайте PLANSTAGE_SESSION случайной строкой из 64 шестнадцатеричных цифр. " +
   "В новой оболочке или чате создайте другой ключ.";
-const trustHelp = "Критерии, правила архива, наблюдения и разрешение на публикацию передаёт доверенный клиент через runCLI(argv, {core}). " +
+const trustHelp = "Критерии, правила архива, наблюдения и разрешение на публикацию передаёт доверенный клиент через runCoreCli(argv, options). " +
   "Если подтверждений нет, операция недоступна. Не передавайте их в JSON.";
 const operations = operationCatalog();
 const commands = kind => operations.filter(op => op.kind === kind).map(op => op.id).join("|");
@@ -29,14 +29,16 @@ export const coreHelp = [
 
 // В проект и в ответ попадает только отпечаток сеанса. Личность от
 // приложения проверяет библиотека, переменные окружения её не заменяют.
-export function client(root, options = {}) {
+export function client(root, options = {}, defaults = {}) {
+  // Передаём отказ приложению без копирования настроек и обращения к провайдерам.
+  if (stateRefusal(options)) return options;
   const token = process.env.PLANSTAGE_SESSION;
   if (token === undefined || options.identify || options.actor !== undefined || options.extensions?.provider("identity"))
-    return { ...options, root };
+    return { ...defaults, ...copyCoreOptions(options), root };
   if (!/^[a-f0-9]{64}$/i.test(token)) throw Error(sessionHelp);
   const id = userInfo().username;
   const actor = { id, source: "local", workspace: digest(root), session: digest({id, root, token}) };
-  return { ...options, actor, root };
+  return { ...defaults, ...copyCoreOptions(options), actor, root };
 }
 
 // Только эти ошибки содержат безопасное описание входа. JSON.parse может раскрыть его фрагмент.
@@ -62,13 +64,18 @@ function formatBrief(result, status, preview, explanation) {
   ].join("\n");
 }
 
-export async function runCore(root, args, json, options) {
+export async function runCore(root, args, json, options = {}) {
   const brief = args.includes("--brief");
   if (brief) args = args.toSpliced(args.indexOf("--brief"), 1);
   const [action = "list", mode] = args;
   const route = operations.find(op => op.id === action);
   const isHelp = arg => ["--help", "-h"].includes(arg);
   const canBrief = ["status","attach"].includes(action);
+  const denied = stateRefusal(options);
+  if (denied) {
+    console.log(brief && !json ? formatBrief(denied) : JSON.stringify({...denied,nextActions:[]}, null, json ? 0 : 2));
+    return 1;
+  }
   if (!brief && (args.length === 1 && isHelp(action) || args.length === 2 && route && isHelp(mode))) {
     const help = route ? [
       `planstage core ${route.id}${route.kind === "change" ? " [--preview | --apply]" : ""} [${canBrief ? "--brief | " : ""}--json] < input.json`,
@@ -79,8 +86,7 @@ export async function runCore(root, args, json, options) {
       "Общая справка — planstage core --help."
     ].join("\n") : coreHelp.join("\n");
     console.log(json ? JSON.stringify({help}) : help);
-    process.exitCode = 0;
-    return;
+    return 0;
   }
   let result, status, explanation;
   try {
@@ -133,7 +139,7 @@ export async function runCore(root, args, json, options) {
   if (!json && result.status === "UNKNOWN" && result.reasons.some(reason =>
       ["CRITERION_REQUIRED","ARCHIVE_POLICY","PUBLICATION_UNAVAILABLE","PUBLICATION_IMPACT","POLICY_UNCONFIRMED"].includes(reason.code)))
     console.error(trustHelp);
-  process.exitCode = ({READY:0,BLOCKED:1,UNKNOWN:2})[result.status] ?? 2;
+  return ({READY:0,BLOCKED:1,UNKNOWN:2})[result.status] ?? 2;
 }
 
 export const createUsage = "planstage create --slug ID [--name TITLE] [--issue GOAL] [--schema-version 6] " +

@@ -3,8 +3,9 @@ import {randomUUID} from "node:crypto";
 import {cpSync,mkdirSync,readFileSync,renameSync,writeFileSync} from "node:fs";
 import {dirname,join} from "node:path";
 import {installedModule,temporaryProject} from "./openspec.mjs";
+import {testSource} from "./core-source.mjs";
 
-const {createStateClient}=await installedModule("kernel/revisions");
+const {createStateClient,createBoundStateClient}=await installedModule("kernel/revisions");
 const {localRevisionSource}=await installedModule("kernel/store");
 const {sha256}=await installedModule("kernel/hash");
 const {policyProof}=await installedModule("kernel/project");
@@ -18,12 +19,12 @@ export const stage={id:"S",kind:"stage",criterion:"Shop works"};
 export const start=async(o,expected,unit="T-01")=>ready(await applyBegin(o,ready(await prepareBegin(o,{expected,unit})))).stamp;
 
 export async function activeFinish(t,{exclusivity,limit,archiveRequired=true,units=[stage,task("T-01"),task("T-02")],
-    checks=[],marked=[],settings,deliveryCapabilities,constraints,research,plain=false,rows=units.filter(u=>u.kind==="task"),schema}={}) {
+    checks=[],marked=[],settings,deliveryCapabilities,constraints,research,publicApi=false,plain=false,rows=units.filter(u=>u.kind==="task"),schema}={}) {
   const {root,git,put,id,changeDir}=temporaryProject(t,schema);
   if(plain) renameSync(join(root,".git"),join(temporaryProject(t).root,"preserved-git"));
   const control={now:1_000_000};
   const base=localRevisionSource(temporaryProject(t).root);
-  const source=plain?undefined:{...base,time:()=>control.now,
+  let source=plain?undefined:{...base,time:()=>control.now,
     compareAndSwapTimed:(expected,prepare)=>base.compareAndSwapTimed(expected,()=>prepare(control.now))};
   const coordination=exclusivity&&{registry:plain?"local":"shared",exclusivity,...(limit&&{limit})};
   const project="shop",config={version:4,project,coordination,constraints};
@@ -31,10 +32,11 @@ export async function activeFinish(t,{exclusivity,limit,archiveRequired=true,uni
   mkdirSync(dirname(file),{recursive:true});
   writeFileSync(file,JSON.stringify(config));
   const projectBinding={root,store:root,project,projectHash:sha256(JSON.stringify(config))};
-  const state=createStateClient({root,project,store:"main",source,coordination,policyHash:policyProof({projectBinding},config)});
+  if(publicApi&&source) source=testSource(t,root,source,project);
+  const state=(publicApi?createBoundStateClient:createStateClient)({root,project,store:"main",source,coordination,policyHash:policyProof({projectBinding},config)});
   const criteria=Object.fromEntries(units.map(u=>[u.id,true]));
   function client(session,copy=root) {
-    return {root:copy,state,archiveFacts:{required:archiveRequired},projectBinding:{...projectBinding,root:copy,store:copy},
+    return {root:copy,state,...(publicApi&&source&&{source}),archiveFacts:{required:archiveRequired},projectBinding:{...projectBinding,root:copy,store:copy},
       actor:{id:"alice",session,workspace:session},stageIdle:()=>true,
       revisionFacts:{deliveryCapabilities,sizes:Object.fromEntries(units.map(u=>[u.id,{actual:1,allowed:true}]))},
       finishFacts:{criteria:{...criteria},checks:{},sizes:{}}};
@@ -42,6 +44,7 @@ export async function activeFinish(t,{exclusivity,limit,archiveRequired=true,uni
   function clone(session) {
     const {root:copy}=temporaryProject(t);
     for(const dir of [".planstage","openspec"]) cpSync(join(root,dir),join(copy,dir),{recursive:true});
+    if(publicApi) source?.addRoot(copy);
     return client(session,copy);
   }
   const registry=o=>state.registry({actor:o.actor.id,session:o.actor.session,workspace:o.actor.workspace});
@@ -70,5 +73,25 @@ export async function activeFinish(t,{exclusivity,limit,archiveRequired=true,uni
   const preview=ready(await prepareRevision(o,{id,action:"activate",expected:draft.stamp}));
   const stamp=ready(await applyRevision(o,{...preview.input,operationId:preview.operationId,digest:preview.digest})).stamp;
   const read=(o,path="tasks.md")=>readFileSync(join(o.root,"openspec/changes",id,path));
-  return {root,changeDir,git,control,put,client,clone,registry,lease,state,stamp,read,original,source};
+  const publicClient=(session,copy)=>publicOptions(t,client(session,copy));
+  return {root,changeDir,git,control,put,client,publicClient,clone,registry,lease,state,stamp,read,original,source};
+}
+
+export function publicOptions(t,{state,...options}) {
+  return options;
+}
+
+export function afterSave(source,callback) {
+  return {...source,
+    async compareAndSwap(expected,next) {
+      const saved=await source.compareAndSwap(expected,next);
+      if(saved) await callback(next.state);
+      return saved;
+    },
+    async compareAndSwapTimed(expected,prepare) {
+      let next;
+      const saved=await source.compareAndSwapTimed(expected,now=>next=prepare(now));
+      if(saved&&next) await callback(next.state);
+      return saved;
+    }};
 }

@@ -1,3 +1,4 @@
+import {refusalOf} from "../kernel/refusal.mjs";
 import {checkAuthority} from "../kernel/policy.mjs";
 import {confirmCI,checkSavedCI,checkArchivePolicy} from "./core-ci.mjs";
 import {migration,obsolete,policyMigration,priorRules} from "../kernel/migration.mjs";
@@ -5,9 +6,10 @@ import {randomUUID} from "node:crypto";
 import {userInfo} from "node:os";
 import {parse} from "yaml";
 import {read} from "../storage/transactions.mjs";
+import {hasSourceInstallation} from "../kernel/store.mjs";
 import {installation} from "./installation.js";
 import {configPath,readBoundProject,policyProof,singleObserver} from "../kernel/project.mjs";
-import {createStateClient,coreEvent} from "../kernel/revisions.mjs";
+import {createBoundStateClient,coreEvent} from "../kernel/revisions.mjs";
 import {digest,sha256,failure,operationFingerprint} from "../kernel/hash.mjs";
 import {selectWork} from "../kernel/context.mjs";
 import {scopeIds} from "../kernel/decision/common.mjs";
@@ -35,9 +37,30 @@ const requestKey=({expected,operationId,digest,confirmedExpected})=>({expected:c
 const workActions=new Map([["begin",[prepareBegin,applyBegin]],["finish",[prepareFinish,applyFinish]],
   ["progress",[prepareProgress,applyProgress]]]);
 
+// Класс приложения может хранить источник в прототипе или закрывать
+// его от перечисления. Уже скопированные геттеры повторно не вызываем.
+export function copyCoreOptions(options) {
+  const copy={...options};
+  for(const key of ["source","shared","projectBinding","policy","policyAuthority","extensions","actor","identify",
+    "observe","observeMany","reviewSource","now","resolveOutcome","stageIdle","workspace","inspectAttempt",
+    "confirmAttemptAbsent","runners","desktop","activity","onPause","publication"]) {
+    if(!Object.hasOwn(copy,key)&&key in options) {
+      const value=options[key];
+      copy[key]=typeof value==="function"?value.bind(options):value;
+    }
+  }
+  return copy;
+}
+
+export function stateRefusal(options) {
+  if("state" in options) return failure("INVALID_STATE_CLIENT","BLOCKED","Передайте source вместо state.");
+}
+
 // Без привязки от приложения доступен только простой локальный проект.
 // Требования к доверенной политике и внешним определениям не угадываем.
-export async function bind(options,input,method) {
+export async function bind(options,input,method,makeState=createBoundStateClient) {
+  const refusalState=stateRefusal(options);
+  if(refusalState) return refusalState;
   const legacy=migration(options)??options.extensions?.migration??migration(input)??policyMigration(input.graph?.settings,"graph.settings")??
     policyMigration(options.policy?.constraints,"policy.constraints");
   if(legacy) return legacy;
@@ -52,7 +75,10 @@ export async function bind(options,input,method) {
   if(raw!==null&&local?.version!==4) return unsupported();
   if(!local) {
     if(read(root,".planstage/config.yaml")!==null||read(root,".planflow/config.yaml")!==null) return unsupported();
-    if(ordinary&&!options.projectBinding) return ready(options);
+    if(ordinary&&!options.projectBinding) {
+      if(source!==undefined||shared||hasSourceInstallation(root)) return failure("STATE_UNAVAILABLE","UNKNOWN");
+      return ready(options);
+    }
     if(["create","propose","attach"].includes(input.action)) {
       const prior=installation(root);
       if(prior.kind==="uncertain") return failure(prior.reason,"UNKNOWN");
@@ -75,7 +101,7 @@ export async function bind(options,input,method) {
   if(changing&&!accepted) return failure("POLICY_UNCONFIRMED","UNKNOWN","Укажите действующий отпечаток политики в доверенном клиенте.");
   if(config.extensions?.required?.some(id=>!options.extensions?.inspect(id)?.enabled))
     return failure("EXTENSION_REQUIRED","UNKNOWN");
-  const state=options.state??createStateClient({root,project:config.project,store:projectBinding.storeId??"main",
+  const state=makeState({root,project:config.project,store:projectBinding.storeId??"main",
     coordination:accepted?accepted.coordination:config.coordination,source,shared,policyHash:accepted?accepted.policyHash:policyHash});
   if((config.coordination?.registry==="shared"||shared)&&!state.shared) return failure("STATE_UNAVAILABLE","UNKNOWN");
   const policy=valueOf(await state.project());
@@ -305,7 +331,7 @@ async function verify(options,input,apply) {
         work.check();
         return currentInputs()===expectedInputs?
           ready(true):failure("STALE_PREVIEW");
-      } catch(error) {return error.result??failure("CHECK_UNAVAILABLE","UNKNOWN");}
+      } catch(error) {return refusalOf(error)??failure("CHECK_UNAVAILABLE","UNKNOWN");}
     };
     valueOf(guard());
     if(!retry) {
@@ -339,7 +365,7 @@ async function verify(options,input,apply) {
       valueOf(await options.state.commit(request,[event(checks)],undefined,()=>guard(after)));
       return {...request.verification.result,...(result.pendingChecks && {recovery:request})};
     } catch(error) {
-      return {...(error.result??failure("OUTCOME_UNKNOWN","UNKNOWN")),recovery:request};
+      return {...(refusalOf(error)??failure("OUTCOME_UNKNOWN","UNKNOWN")),recovery:request};
     }
   });
 }
@@ -413,8 +439,17 @@ function change(options,input,apply) {
  * @returns {import("../kernel/types.js").PlanStageCore}
  */
 export function createPlanStageCore(options) {
+  return createCoreWithClient(options,createBoundStateClient);
+}
+
+export function createCoreWithClient(options,makeState) {
+  const refusal=stateRefusal(options);
+  if(refusal) {
+    const reject=async()=>reply(structuredClone(refusal));
+    return Object.freeze({read:reject,preview:reject,apply:reject,recover:reject});
+  }
   const local={id:userInfo().username,source:"local",session:randomUUID(),workspace:digest(options.root)};
-  const base={...options};
+  const base=copyCoreOptions(options);
   async function invoke(method,raw) {
     try {
       const legacy=migration(options)??migration(base)??migration(raw)??base.extensions?.migration;
@@ -429,7 +464,7 @@ export function createPlanStageCore(options) {
       if(input.action==="catalog") return reply(ready({operations:operationCatalog()}));
       if(input.action==="evaluate") return invoke("preview",input.request);
       const connected=base.extensions?connectProviders(singleObserver(base)):base;
-      const project=valueOf(await bind({...connected,actor:connected.actor??local},input,method));
+      const project=valueOf(await bind({...connected,actor:connected.actor??local},input,method,makeState));
       // evaluate входит сюда как preview. При отсутствии сеанса сначала
       // возвращаем диагностику формата и привязки, не вызывая операцию.
       if(base[transientSession] && !connected.actor && !connected.identify &&
@@ -446,7 +481,7 @@ export function createPlanStageCore(options) {
       const result=await change(context,input,apply);
       return reply(result,{action:input.action,id:input.id,operationId:input.operationId,...(apply&&{digest:input.digest})});
     } catch(error) {
-      return reply(error.result??failure("CORE_UNAVAILABLE","UNKNOWN","Не удалось подтвердить состояние проекта."));
+      return reply(refusalOf(error)??failure("CORE_UNAVAILABLE","UNKNOWN","Не удалось подтвердить состояние проекта."));
     }
   }
   return Object.freeze({read:(input={})=>invoke("read",input),preview:input=>invoke("preview",input),
@@ -458,7 +493,7 @@ import {advanceClosure,advanceCancelledArchive} from "../kernel/closure.mjs";
 
 /**
  * @param {import("../kernel/types.js").Request} input
- * @param {import("../kernel/types.js").CoreOptions} options
+ * @param {import("../kernel/types.js").CoreOptions & {state:import("../kernel/types.js").StateClient}} options
  * @returns {Promise<import("../kernel/types.js").CoreOperationResult<import("../kernel/types.js").CoreResult>>}
  */
 export async function reconcile(input,options) {

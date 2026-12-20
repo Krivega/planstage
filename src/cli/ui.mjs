@@ -30,7 +30,7 @@ const actions = new Set(["catalog", "sections", "preview", "create", "previewPre
  */
 export async function startUI(root, options = {}) {
   const { desktop, registry, config, trusted, provider, hooks } = options;
-  const core=options.core && createCoreClient(client(root,{desktop,...options.core}));
+  const core=options.core && createCoreClient(client(root,options.core,{desktop}));
   const files=core?coreAssets:assets;
   const settings = { root, desktop, registry, config, trusted, provider, hooks };
   if ("authority" in options) throw Error("Параметр authority удалён");

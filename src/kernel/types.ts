@@ -323,7 +323,7 @@ export interface CoreOptions {
   publication?:PublicationClient; evidence?:Observation[];
   archiveFacts?: {required:boolean; skips?:Record<string,string>; obligations?:string[]};
   area?:string; proofs?:{decisions?:Record<string,string>; sources?:Fields[]};
-  state?: StateClient; revisionFacts?: RevisionFacts; outcomeFacts?:Partial<OutcomePlan["facts"]>;
+  revisionFacts?: RevisionFacts; outcomeFacts?:Partial<OutcomePlan["facts"]>;
   identitySource?:CoreActor["source"]; identityServer?:string; workFacts?:WorkFacts; finishFacts?:FinishFacts;
   confirmAttemptAbsent?:(attempt:Attempt)=>CoreOperationResult<{absent:true;operationsConfirmed:true;proof:string}>;
   inspectAttempt?:(attempt:Attempt,request:{expected:Stamp;unit:string;scope:LeaseScope;baseline:WorkSnapshot;
@@ -539,7 +539,28 @@ export interface CoreEvent extends Fields {
   type:string; subject:string; actor:string; operationId:string; expected:Stamp; digest:CoreEventDigest;
   intent?:string; paths?:string[]; receipt?:{id:string; sha256:string};
 }
+export interface SourceIdentity {
+  id:string; address:string; generation:number;
+}
+export interface SourcePoint {
+  version:number; checksum:string|null; observed:number;
+}
+export interface BindingRecord extends SourceIdentity {
+  project:string; store:string; roots:string[];
+  point:SourcePoint; pending?:SourcePoint;
+}
+/** Реализация установки. Записи синхронны и устойчивы до возврата из метода. */
+export interface TrustedBinding {
+  exclusive<T>(run:()=>Promise<T>):Promise<T>;
+  read():BindingRecord|null;
+  intent(next:SourcePoint):void;
+  confirm(point:SourcePoint):void;
+  /** Только независимое подтверждение, что прерванная запись не совершена. */
+  reconcile?(record:BindingRecord):"absent"|undefined;
+}
 export interface RevisionSource {
+  readonly binding:TrustedBinding;
+  identity():SourceIdentity & {observed:number};
   readonly caseSensitive?:boolean;
   time?():number;
   observeTime?(now:number,floor:number):boolean;

@@ -3,7 +3,7 @@ import {userInfo} from "node:os";
 import {holdsLease} from "../kernel/decision/authority.mjs";
 import {singleObserver} from "../kernel/project.mjs";
 import {checkpoint,saveCheckpoint} from "./core-continuation.mjs";
-import {bind,createPlanStageCore,sessionGuard,beforeRelease,leaseReplay} from "./core.mjs";
+import {copyCoreOptions,stateRefusal,bind,createCoreWithClient,sessionGuard,beforeRelease,leaseReplay} from "./core.mjs";
 import {clientTools} from "./core-desktop.mjs";
 import {accessFor} from "./core-access.mjs";
 import {connectProviders} from "./core-extension-results.mjs";
@@ -23,14 +23,24 @@ const confirmation=(input,{operationId,digest,confirmation})=>({...input,operati
  * @returns {import("../kernel/types.js").CoreClient}
  */
 export function createCoreClient(options) {
+  return createClientWithFactory(options);
+}
+
+export function createClientWithFactory(options,makeState) {
+  const refusal=stateRefusal(options);
+  if(refusal) {
+    const reject=async()=>({...structuredClone(refusal),nextActions:[]});
+    return Object.freeze({read:reject,preview:reject,apply:reject,recover:reject,maintain:reject,resumeLease:reject,
+      tools:reject,recoverDesktop:reject,close(){}});
+  }
   const local={id:userInfo().username,source:"local",session:randomBytes(32).toString("hex"),workspace:digest(options.root)};
   let uncertain,closed=false,inFlight=false,registryIdle;
-  const base={...options,[sessionGuard]:()=>closed||uncertain?paused():undefined};
+  const base={...copyCoreOptions(options),[sessionGuard]:()=>closed||uncertain?paused():undefined};
   if("authorize" in options && !Object.hasOwn(base,"authorize")) base.authorize=undefined;
   const transient=!base.actor&&!base.identify&&!base.extensions?.provider("identity");
   if(transient) base.actor=local;
-  const api=createPlanStageCore(base);
-  const desktop=clientTools(base,transient);
+  const api=createCoreWithClient(base,makeState);
+  const desktop=clientTools(base,transient,makeState);
   const reports=new Map();
   async function read(input) {
     const view=await api.read(input);
@@ -135,14 +145,14 @@ export function createCoreClient(options) {
     }
     let result;
     try {
-      const executor=action==="release"?createPlanStageCore({...base,[beforeRelease]:(held,facts,view)=>{
+      const executor=action==="release"?createCoreWithClient({...base,[beforeRelease]:(held,facts,view)=>{
         if(digest(history.stamp)!==digest(expected)||automatic&&
           (held.leaseId!==automatic.leaseId||facts?.runnableChecks?.some(id=>held.scope.members.includes(id))))
           return failure("STALE_PREVIEW");
         if(automatic&&options.stageIdle?.(structuredClone(held),structuredClone(view))!==true)
           return failure("WORK_IN_PROGRESS");
         return saveCheckpoint(options.root,input,held,history,reports.get(id),facts);
-      }}):api;
+      }},makeState):api;
       result=observeRelease(await executor.apply(input));
       if(registry && result.status==="UNKNOWN") {
         uncertain={input:structuredClone(input)};
@@ -258,9 +268,9 @@ export function createCoreClient(options) {
       // Сеанс остаётся закрыт для всех прочих записей. Изолированный
       // экземпляр может проверить и воспроизвести только сохранённую
       // команду, после штатной проверки прав и ключа в журнале Core.
-      const one=createPlanStageCore({...base,[leaseReplay]:replay,
-        [sessionGuard]:()=>closed||uncertain!==pending?paused():undefined});
-      let result=cleanup?await releaseOutcome(base,cleanup):input.digest?await one.apply(input):await api.preview(input);
+      const one=createCoreWithClient({...base,[leaseReplay]:replay,
+        [sessionGuard]:()=>closed||uncertain!==pending?paused():undefined},makeState);
+      let result=cleanup?await releaseOutcome(base,cleanup,makeState):input.digest?await one.apply(input):await api.preview(input);
       if(cleanup&&result.reasons?.[0]?.code==="OPERATION_NOT_FOUND") {
         replay.absent=true;
         result=failure("OPERATION_NOT_FOUND");
@@ -335,12 +345,12 @@ export function createCoreClient(options) {
 
 // После обрыва defer не вызываем release заново. Исход принадлежит
 // журналу реестра, а не журналу изменений плана.
-async function releaseOutcome(options,command) {
+async function releaseOutcome(options,command,makeState) {
   try {
     const {expected,unit,operationId,leaseId,leaseGeneration}=command;
     const input={id:expected.id,action:"release",expected,unit,operationId};
     const connected=options.extensions?connectProviders(singleObserver(options)):options;
-    const bound=await bind(connected,input,"recover");
+    const bound=await bind(connected,input,"recover",makeState);
     if(bound.status!=="READY") return bound;
     const access=await accessFor(bound.value,input,"recover",expected);
     if(access.status!=="READY") return access;

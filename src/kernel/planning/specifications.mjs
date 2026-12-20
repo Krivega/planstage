@@ -1,3 +1,4 @@
+import {CoreRefusal} from '../refusal.mjs';
 import {readdirSync} from 'node:fs';
 import {fromMarkdown} from 'mdast-util-from-markdown';
 import {safe,stat} from '../../config/roots.mjs';
@@ -43,8 +44,8 @@ export function uniqueSpecName(root,{path,name,areas}) {
 
 // Эти функции читают снимок. Фактическое преобразование принадлежит OpenSpec.
 export function requireSpec(ok,code,detail={},status='BLOCKED') {
-  if(!ok) throw Object.assign(Error(code),{result:{status,reasons:[{code,
-    message:[code,detail.path,detail.area,detail.name].filter(Boolean).join(' '),...detail}]}});
+  if(!ok) throw new CoreRefusal({status,reasons:[{code,
+    message:[code,detail.path,detail.area,detail.name].filter(Boolean).join(' '),...detail}]},code);
 }
 
 export function areasInProposal(text) {

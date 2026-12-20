@@ -1,3 +1,4 @@
+import {CoreRefusal,refusalOf} from "./refusal.mjs";
 import {migration,policyMigration,savedMigration,obsolete,priorRules} from "./migration.mjs";
 import {randomUUID} from "node:crypto";
 import {activeSnapshot,activeWork} from "../application/core-actions.mjs";
@@ -24,16 +25,16 @@ import {policyProof,readBoundProject} from "./project.mjs";
 const ok=value=>({status:"READY",value});
 const same=(a,b)=>digest(a)===digest(b);
 const unwrap=result=>{
-  if(result?.status!=="READY") throw Object.assign(Error(),{result});
+  if(result?.status!=="READY") throw new CoreRefusal(result);
   return result.value;
 };
 async function attempt(run) {
   try {return await run();}
-  catch(error) {return {version:1,...(error.result??failure("CLOSURE_UNKNOWN","UNKNOWN"))};}
+  catch(error) {return {version:1,...(refusalOf(error)??failure("CLOSURE_UNKNOWN","UNKNOWN"))};}
 }
 const guard=run=>()=>{
   try {run();return ok(true);}
-  catch(error) {return error.result??failure("CLOSURE_UNKNOWN","UNKNOWN");}
+  catch(error) {return refusalOf(error)??failure("CLOSURE_UNKNOWN","UNKNOWN");}
 };
 
 function access(options,expected,policy,identity,action="complete") {

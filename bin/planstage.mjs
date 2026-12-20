@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { existsSync, realpathSync, readFileSync } from "node:fs";
 import { migrateDelivery, verifyDeliveryBoundary } from "../dist/index.js";
 import { createInterface } from "node:readline";
-import { coreHelp, createUsage, runCreate } from "../dist/cli/core.mjs";
+import { coreHelp, createUsage, runCore, runCreate } from "../dist/cli/core.mjs";
 import { planCommand, planHelp, runPlan, formatVerification } from "../dist/cli/plans.mjs";
 import { managedCommand, managedHelp, runManaged } from "../dist/cli/managed.js";
 import { setupCommand } from "../dist/cli/setup.js";
@@ -65,7 +65,10 @@ const help = [
   "      --json     Вывести ответ в формате JSON",
 ].join("\n");
 
-if (command==="core") return (await import("../dist/cli/core.mjs")).runCore(process.cwd(),args.slice(1),json,options.core);
+if (command==="core") {
+  process.exitCode = await runCore(process.cwd(),args.slice(1),json,options.core);
+  return;
+}
 const boundary = command === "verify-delivery-boundary";
 const migration = command === "migrate-delivery";
 const agent = command === "agent";

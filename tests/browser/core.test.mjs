@@ -112,7 +112,7 @@ test("C06. После просмотра чужая правка сохраня�
 
 test("R20 R24. Второй сеанс не может начать до сверки оставленных изменений",async t=>{
   const {activeFinish}=await import("../helpers/core-finish.mjs");
-  const {client,stamp,control,lease,put}=await activeFinish(t,{exclusivity:"task"});
+  const {publicClient:client,stamp,control,lease,put}=await activeFinish(t,{publicApi:true,exclusivity:"task"});
   const one=client("a"),two=client("b"),id=stamp.id,unit="T-01";
   const {createPlanStageCore}=await installedModule("application/core");
   const held=await lease(one,stamp,unit);
@@ -330,17 +330,13 @@ test("P44. Отметка OpenSpec не подменяет подтверждё�
 });
 
 for(const action of ["attach","revise"]) test("C06. После отзыва права остаётся исходный запрос "+action,async t=>{
-  const {api,options,id,request,root,pkg}=await catalog(t);
-  const {createStateClient}=await installedModule("kernel/revisions");
-  const config={version:4,project:"store"};
-  const state=createStateClient({root,project:"store",store:"main",policyHash:pkg.policyProof(options,config)});
+  const {api,options,id,request}=await catalog(t);
   if(action==="revise") await call(api,request);
   let deny=false,intercept=true;
-  const {page,click,fill,form,idle,apply}=await open(t,{...options,state:{...state,inspect:async key=>{
-    const row=await state.inspect(key);
-    if(intercept&&row.value?.pending.length) deny=true;
-    return row;
-  }},observe:({action:op})=>({status:deny&&op===action?"BLOCKED":"READY"})});
+  const {page,click,fill,form,idle,apply}=await open(t,{...options,observe:async({action:op})=>{
+    if(intercept&&(await api.read({id,action:"history"})).pending?.length) deny=true;
+    return {status:deny&&op===action?"BLOCKED":"READY"};
+  }});
   await click(action==="attach"?"Подключить":"Изменить план");
   const graph=action==="attach"?request.graph:{settings:{checks:{policy:"strict"}}};
   await fill("Граф (JSON)",JSON.stringify(graph));
@@ -362,7 +358,7 @@ test("B06. Сравнение и граф учитывают фильтр, кл�
   const {activeFinish,stage}=await import("../helpers/core-finish.mjs");
   const units=[{...stage,id:"A",criterion:"Alpha"},{...stage,id:"B",criterion:"Bravo"},
     {...stage,id:"C",criterion:"Charlie",dependsOn:[{id:"A",condition:"done"},{id:"B",condition:"delivered"}]}];
-  const {client}=await activeFinish(t,{units,rows:units,settings:{delivery:{strategy:"stage",provider:"git",target:"main"}}});
+  const {publicClient:client}=await activeFinish(t,{publicApi:true,units,rows:units,settings:{delivery:{strategy:"stage",provider:"git",target:"main"}}});
   const {page,field,fill,b,click,size}=await open(t,client("worker"));
   const content=page.locator("[data-units]");
   for(const [w,h] of [[1360,910],[375,754]]) {
@@ -396,7 +392,7 @@ test("B05. Выбор этапа в verify запускает один обра�
   const {activeFinish,stage}=await import("../helpers/core-finish.mjs");
   const units=[{...stage,id:"S1",paths:["src/a"]},{...stage,id:"S2",paths:["src/b"]}];
   const checks=units.map(({id:unit})=>({id:"check-"+unit,unit,type:"contract"}));
-  const {client,root}=await activeFinish(t,{units,rows:units,checks});
+  const {publicClient:client,root}=await activeFinish(t,{publicApi:true,units,rows:units,checks});
   writeFileSync(join(root,"version"),"1");
   const calls=[];
   const runners=Object.fromEntries(checks.map(({id})=>[id,{version:"1",files:["version"],run:()=>{
@@ -420,7 +416,7 @@ test("B05. Выбор этапа в verify запускает один обра�
 
 for(const change of ["перестановка","удаление"]) test("P44. Нарушение привязки OpenSpec · "+change,async t=>{
   const {activeFinish}=await import("../helpers/core-finish.mjs");
-  const {client,put,read}=await activeFinish(t,{exclusivity:"task"});
+  const {publicClient:client,put,read}=await activeFinish(t,{publicApi:true,exclusivity:"task"});
   const worker=client("worker");
   const {page,click,b}=await open(t,worker);
   assert.equal(await b("T-01").count(),1);
@@ -440,17 +436,14 @@ for(const change of ["перестановка","удаление"]) test("P44. 
 });
 
 test("C06. Переход на доступный план B при отзыве чтения A сохраняет повтор A",async t=>{
-  const {api,options,id,request,root,pkg}=await catalog(t);
-  const {createStateClient}=await installedModule("kernel/revisions");
-  const state=createStateClient({root,project:"store",store:"main",policyHash:pkg.policyProof(options,{version:4,project:"store"})});
+  const {api,options,id,request}=await catalog(t);
   const other="available";
   await call(api,{action:"create",id:other});
   let deny=false,intercept=true;
-  const {page,click,fill,field,form,idle,apply}=await open(t,{...options,state:{...state,inspect:async key=>{
-    const row=await state.inspect(key);
-    if(intercept&&key.id===id&&row.value?.pending.length) deny=true;
-    return row;
-  }},observe:({id:target})=>({status:deny&&target===id?"BLOCKED":"READY"})});
+  const {page,click,fill,field,form,idle,apply}=await open(t,{...options,observe:async({id:target})=>{
+    if(intercept&&(await api.read({id,action:"history"})).pending?.length) deny=true;
+    return {status:deny&&target===id?"BLOCKED":"READY"};
+  }});
   const select=async name=>{await field("Изменение").selectOption(name);await idle();};
   await select(id);
   await click("Подключить");

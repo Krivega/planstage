@@ -1,3 +1,4 @@
+import {CoreRefusal,refusalOf} from "../kernel/refusal.mjs";
 import {reviewBlocks} from "../kernel/decision/independent.mjs";
 export {operationCatalog} from "./core-catalog.mjs";
 import {digest,failure} from "../kernel/hash.mjs";
@@ -24,12 +25,12 @@ import {workspaceOrigin,inspectWorkspace,resultFingerprint,finishOrigin} from ".
 const ok=value=>({status:"READY",value});
 const same=(a,b)=>digest(a)===digest(b);
 const unwrap=result=>{
-  if(result.status!=="READY") throw Object.assign(Error(),{result});
+  if(result.status!=="READY") throw new CoreRefusal(result);
   return result.value;
 };
 async function workResult(run) {
   try {return await run();}
-  catch(error) {return error.result??failure("WORK_UNAVAILABLE","UNKNOWN");}
+  catch(error) {return refusalOf(error)??failure("WORK_UNAVAILABLE","UNKNOWN");}
 }
 function workClock(options) {
   return (options.now?.()??new Date()).toISOString();
@@ -389,7 +390,7 @@ export function applyBegin(options,input) {
           return lost;
         }
         return current.preview.digest===fingerprint?ok(true):failure("STALE_PREVIEW");
-      } catch(error) {return error.result??failure("WORK_UNAVAILABLE","UNKNOWN");}
+      } catch(error) {return refusalOf(error)??failure("WORK_UNAVAILABLE","UNKNOWN");}
     };
     const committed=await options.state.commit(request,[event],undefined,verify);
     if(lost && committed.status===lost.status && same(committed.reasons,lost.reasons))
@@ -545,7 +546,7 @@ async function persistFinish(options,work,preview,files,lock,confirmed) {
       requireChange(same(actual,phase==="after"?replacements:identities),"CHANGE_CHANGED");
       const current=observeFinish(options,work,operationId);
       return current.digest===preview.digest?ok(true):failure("STALE_PREVIEW");
-    } catch(error) {return error.result??failure("WORK_UNAVAILABLE","UNKNOWN");}
+    } catch(error) {return refusalOf(error)??failure("WORK_UNAVAILABLE","UNKNOWN");}
   };
   const started=await workResult(()=>state.start(request,[event],()=>verify("before"),files.saved));
   if(started.status!=="READY") return started.status==="UNKNOWN"?{...started,recovery:request}:started;
@@ -668,7 +669,7 @@ export function applyProgress(options,input) {
     const verify=()=>{
       try {
         return progressReview(options,work,operationId).digest===fingerprint?ok(true):failure("STALE_PREVIEW");
-      } catch(error) {return error.result??failure("WORK_UNAVAILABLE","UNKNOWN");}
+      } catch(error) {return refusalOf(error)??failure("WORK_UNAVAILABLE","UNKNOWN");}
     };
     unwrap(verify());
     const request={operationId,expected,digest:fingerprint,lease,releaseLease,projectVersion,
@@ -724,7 +725,7 @@ export async function recoverFinish(options,row,identity,authorize) {
       if(row.localPhase==="written") return failure("OUTCOME_UNKNOWN","UNKNOWN");
       return state.commit(request,events,{...proof,status:"BLOCKED"},()=>{
         try {current("before");return ok(true);}
-        catch(error) {return error.result??failure("OUTCOME_UNKNOWN","UNKNOWN");}
+        catch(error) {return refusalOf(error)??failure("OUTCOME_UNKNOWN","UNKNOWN");}
       });
     }
     if(!["writing","written"].includes(row.localPhase)) return failure("OUTCOME_UNKNOWN","UNKNOWN");
@@ -750,7 +751,7 @@ export async function recoverFinish(options,row,identity,authorize) {
         requireChange(same(acceptedChecks(plan,[unit,...decision.doneUnits]),event.checkProofs??[]),"STALE_PREVIEW");
         if(original && request.releaseLease) requireChange(decision.releaseLease,"ACTIVE_ATTEMPT");
         return ok(true);
-      } catch(error) {return error.result??failure("OUTCOME_UNKNOWN","UNKNOWN");}
+      } catch(error) {return refusalOf(error)??failure("OUTCOME_UNKNOWN","UNKNOWN");}
     };
     unwrap(verify(disposition));
     const fence=await recoveryFence(work,row);

@@ -24,6 +24,15 @@ const fail=(result,code,status="BLOCKED")=>{
   assert.equal(result.status,status,JSON.stringify(result.reasons));
   assert.ok(result.reasons.some(r=>r.code===code),JSON.stringify(result.reasons));
 };
+test("Проверка архива сохраняет причину отказа только для штатной ошибки Core",async()=>{
+  const {verifySpecs}=await installedModule("kernel/planning/sync");
+  const {refusalOf}=await installedModule("kernel/refusal");
+  assert.throws(()=>verifySpecs("timer",[{area:"timer",name:"Limit",proposed:"new"}],{},{}),error=>{
+    fail(refusalOf(error),"ARCHIVE_SPEC_MISSING");
+    assert.equal(refusalOf({result:error.result}),undefined);
+    return true;
+  });
+});
 const finish=async(o,expected,unit)=>ready(await applyFinish(o,ready(await prepareFinish(o,{expected,unit})))).stamp;
 const binding=async(o,{id})=>ready(await resolveBinding(o,{id}));
 test("P20 P26 P33 две области внешнего store, удаление и правка, независимый повтор и коллизия",async t=>{

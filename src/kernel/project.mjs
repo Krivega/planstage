@@ -1,4 +1,5 @@
-import {migration,replacementBase} from "./migration.mjs";
+import {refusalOf} from "./refusal.mjs";
+import {migration,checkMigration,replacementBase} from "./migration.mjs";
 import {parseDocument} from "yaml";
 import {join} from "node:path";
 import {safe,stat} from "../config/roots.mjs";
@@ -87,11 +88,11 @@ export async function observations(options,project,actor,revision,scopes) {
         row.revision!==undefined && row.revision!==revision ||
         row.facts!==undefined && !record(row.facts)) return;
       const legacy=migration({facts:row.facts??row})??migration(row.facts??row);
-      if(legacy) throw Object.assign(Error(),{result:legacy});
+      checkMigration(legacy);
       const {key:responseKey,revision:responseRevision,...observation}=row;
       return structuredClone(observation);
     });
-  } catch(error) {if(error.result) throw error;return [];}
+  } catch(error) {if(refusalOf(error)) throw error;return [];}
 }
 
 export function singleObserver(options) {

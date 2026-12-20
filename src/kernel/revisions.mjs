@@ -6,7 +6,8 @@ import {overlappingPaths} from "./recovery.mjs";
 import {executableUnits} from "./document.mjs";
 import {cleanupLease,deferWork,checkRegistry,initialRegistry,registryView,leaseTransition,guardPlan,recordAttempts,policyTransition} from "./decision/registry.mjs";
 import {pathParts,safe} from "../config/roots.mjs";
-import {journalOperation,localRevisionSource} from "./store.mjs";
+import {withBoundSource} from "./source-binding.mjs";
+import {journalOperation,localRevisionSource,sourceInstallation} from "./store.mjs";
 import {operationKey,pendingConflict} from "./operations.mjs";
 import {digest,operationFingerprint,sha256} from "./hash.mjs";
 import {coreEvent,latestVerification,publicationKey} from "./events.mjs";
@@ -476,7 +477,18 @@ function transition(state,request,events,start,proof,now,context) {
  * @param {import("./types.js").StateClientOptions} options
  * @returns {import("./types.js").StateClient}
  */
-export function createStateClient({root,project,store,source,shared=false,coordination,policyHash}) {
+export function createStateClient(options) {
+  return clientFor(options,false);
+}
+
+// Публичные клиенты всегда проходят установочную привязку. Внутренние
+// проверки журнала могут работать с транспортом отдельно от установки.
+export function createBoundStateClient(options) {
+  return clientFor(options,true);
+}
+
+function clientFor(options,bound) {
+  const {root,project,store,source,shared=false,coordination,policyHash}=options;
   const required=shared || coordination?.registry==="shared" || source!==undefined;
   let backend=source;
   const context={
@@ -500,8 +512,14 @@ export function createStateClient({root,project,store,source,shared=false,coordi
       check(text(project) && text(store) && hash(policyHash),"INVALID_BINDING");
       if(key!==null) check(key?.project===project && key.store===store && typeof key.id==="string" &&
         /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(key.id),"INVALID_BINDING");
-      if(!required) backend??=localRevisionSource(root);
+      if(!required) backend??=localRevisionSource(root,{project,store});
       check(backend,"STATE_UNAVAILABLE","UNKNOWN");
+      if(bound && source) return await withBoundSource(options,sourceInstallation(root,check),check,process);
+      return await process(backend);
+    } catch(error) {
+      return error instanceof StateError?error.result:failure("STATE_UNAVAILABLE","UNKNOWN");
+    }
+    async function process(backend) {
       for(let attempt=0;attempt<4;attempt++) {
         const raw=await backend.read();
         if(raw!==null) check(object(raw?.state) && raw.checksum===digest(raw.state),"JOURNAL_CORRUPT","UNKNOWN");
@@ -536,7 +554,7 @@ export function createStateClient({root,project,store,source,shared=false,coordi
               }
             }
           }
-          value=run(state,raw===null,now);
+          value=run(state,raw===null,now,backend);
           if(!write || raw!==null && raw.checksum===digest(state)) return null;
           state.version++;
           state.registryDigest=digest(state.registry);
@@ -564,8 +582,6 @@ export function createStateClient({root,project,store,source,shared=false,coordi
         check(saved===false,"STATE_UNAVAILABLE","UNKNOWN");
       }
       return failure("STATE_BUSY","UNKNOWN");
-    } catch(error) {
-      return error instanceof StateError?error.result:failure("STATE_UNAVAILABLE","UNKNOWN");
     }
   }
   function operation(input,run,events,proof,verify) {
@@ -630,7 +646,7 @@ export function createStateClient({root,project,store,source,shared=false,coordi
     // по истёкшему праву даже посреди многофайловой операции.
     async writeFinish(input,recoveryLease,verify,prepareFiles,write) {
       const key=structuredClone(input),fence=structuredClone(recoveryLease);
-      const step=prepare=>access(key?.expected,true,(state,fresh,now)=>{
+      const step=prepare=>access(key?.expected,true,(state,fresh,now,backend)=>{
         const row=lookupOperation(state,{...key,expected:key.confirmedExpected??key.expected});
         const {request,events}=row;
         check(row.phase==="pending" && row.localPhase!=="written" && events[0].type==="finish" &&

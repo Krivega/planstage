@@ -2,6 +2,22 @@ import manifest from "../package.json" with { type: "json" };
 
 export const version = manifest.version;
 
+/**
+ * Запускает одну команду Core с вводом и выводом процесса.
+ * Префикс core необязателен. Код выхода устанавливает вызывающее приложение.
+ * @param {string[]} argv
+ * @param {import("./kernel/types.js").CoreOptions} options
+ * @returns {Promise<number>}
+ */
+export async function runCoreCli(argv, options) {
+  const { runCore } = await import("./cli/core.mjs");
+  const args = [...argv];
+  const json = args.indexOf("--json");
+  if (json !== -1) args.splice(json, 1);
+  if (args[0] === "core") args.shift();
+  return runCore(options.root, args, json !== -1, options);
+}
+
 export {
   parseDocument,
   markdown,

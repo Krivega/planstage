@@ -1,10 +1,11 @@
+import {refusalOf} from "../kernel/refusal.mjs";
 import {realpathSync} from "node:fs";
 import {isAbsolute} from "node:path";
 import {randomUUID} from "node:crypto";
 import {read} from "../storage/transactions.mjs";
 import {bindingInputs,changeFiles} from "./core-change-files.mjs";
 import {accessFor} from "./core-access.mjs";
-import {bind,createPlanStageCore,sessionActor,sessionGuard} from "./core.mjs";
+import {bind,createCoreWithClient,sessionActor,sessionGuard} from "./core.mjs";
 import {connectProviders} from "./core-extension-results.mjs";
 import {singleObserver,readBoundProject} from "../kernel/project.mjs";
 import {pendingEntries,recover,localArea,withDesktopJournal} from "../kernel/store.mjs";
@@ -345,7 +346,7 @@ function proposeFromChat(scope,input,authorize,api) {
 const invalid=()=>failure("INVALID_REQUEST","BLOCKED","Проверьте параметры клиента.");
 const fields=(data,keys)=>Object.keys(data).every(key=>keys.includes(key));
 const response=result=>({nextActions:[],...result});
-export function clientTools(base,transient=false) {
+export function clientTools(base,transient=false,makeState) {
   const {root,desktop:adapter}=base;
   async function invoke(input,restoring=false) {
     if(!input||typeof input!=="object"||Array.isArray(input)) return invalid();
@@ -365,7 +366,7 @@ export function clientTools(base,transient=false) {
     const phase=restoring?"recover":mode==="apply"?"apply":"preview";
     const action=restoring?"desktop":tool;
     const request={action,id,unit,operationId};
-    const bound=await bind(connected,request,phase);
+    const bound=await bind(connected,request,phase,makeState);
     if(bound.status!=="READY") return bound;
     const projectOptions=bound.value;
     const {project,projectHash}=projectOptions.projectBinding;
@@ -410,7 +411,7 @@ export function clientTools(base,transient=false) {
       const {id,unit,intent,stamp}=entry.access;
       return authorize({id,unit,intent,action:"desktop",operationId:entry.operationId},stamp);
     };
-    const api=createPlanStageCore({...base,[sessionActor]:actor});
+    const api=createCoreWithClient({...base,[sessionActor]:actor},makeState);
     if(restoring) return recover(root,{...input,project,actor},async(op,phase,entry)=>{
       const access=entry.access;
       if(access.intent==="plan") {
@@ -482,7 +483,7 @@ export function clientTools(base,transient=false) {
   }
   async function run(input,recovery=false) {
     try {return response(await withDesktopJournal(root,()=>invoke(structuredClone(input),recovery)));}
-    catch(error) {return response(error.result??failure("CLIENT_UNAVAILABLE","UNKNOWN"));}
+    catch(error) {return response(refusalOf(error)??failure("CLIENT_UNAVAILABLE","UNKNOWN"));}
   }
   return {tools:input=>run(input),recover:input=>run(input,true)};
 }

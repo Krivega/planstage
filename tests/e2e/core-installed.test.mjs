@@ -1,3 +1,4 @@
+import {testSource} from "../helpers/core-source.mjs";
 import {createHash} from "node:crypto";
 import {installedModule,withoutGlobalOpenSpec} from "../helpers/openspec.mjs";
 import {catalog,ready,call,snapshot} from "../helpers/core-public.mjs";
@@ -76,7 +77,7 @@ test("Установленный архив содержит оба API, тип�
 test("Строгий TypeScript-потребитель видит типы версии 6 и различает просмотр и запись",()=>{
   const {cwd}=emptyProject();
   writeFileSync(join(cwd,"consumer.mts"),`
-    import {coreRecoveryKey, type CoreApplication, createPlanStageCore, createCoreClient, type CoreClient, createExtensions, type ExtensionByKind, type ExtensionInput, type CoreOptions, type CoreChange} from "planstage";
+    import {runCoreCli, type RevisionSource, coreRecoveryKey, type CoreApplication, createPlanStageCore, createCoreClient, type CoreClient, createExtensions, type ExtensionByKind, type ExtensionInput, type CoreOptions, type CoreChange} from "planstage";
     const compare=(input:Extract<ExtensionInput<"requirements">,{capability:"compare"|"preview"}>)=>input.delta.rule;
     const source:ExtensionByKind["requirements"]={id:"src",kind:"requirements",version:"1",apiVersion:1,
       capabilities:["read","search","compare","preview","apply","lookup"],invoke(method,input) {
@@ -131,6 +132,11 @@ test("Строгий TypeScript-потребитель видит типы ве�
     createExtensions({modules:[{...report,kind:"unknown"}]});
     // @ts-expect-error Модуль отчёта не подтверждает личность
     const invalid:ExtensionByKind["report"]={...report,capabilities:["identify"]};
+    function launch(options:CoreOptions,source:RevisionSource):Promise<number> {
+      // @ts-expect-error Только внутренний клиент создаёт state.
+      createPlanStageCore({...options,state:undefined});
+      return runCoreCli(["settings","--json"],{...options,source});
+    }
     const options:CoreOptions={root:".",actor:{id:"alice",source:"local",session:"a",workspace:"clone"}};
     options.revisionFacts={deliveryCapabilities:{main:{preservation:true,jobs:{tests:true},allJobs:true}}};
     const app=createPlanStageCore(options);
@@ -259,7 +265,7 @@ test("A2 A3 A5 add-catalog в двух клонах, сверка попытки
   const home=realpathSync(emptyProject().cwd);
   const base=localRevisionSource(realpathSync(emptyProject().cwd));
   let now=1_000_000;
-  const source={...base,time:()=>now,compareAndSwapTimed:(version,prepare)=>base.compareAndSwapTimed(version,()=>prepare(now))};
+  const source=testSource(t,root,{...base,time:()=>now,compareAndSwapTimed:(version,prepare)=>base.compareAndSwapTimed(version,()=>prepare(now))});
   const repo=checkout(root,home);
   repo.git("switch","-qc",target);
   put(spec,title+before);
@@ -290,6 +296,7 @@ test("A2 A3 A5 add-catalog в двух клонах, сверка попытки
   function clone(session) {
     const dir=join(home,session);
     repo.git("clone","-q","--no-local",root,dir);
+    source.addRoot(dir);
     const copy=checkout(dir,home);
     const actor={id:"alice",session,workspace:session};
     const runners={C:{version:"1",targets:[host],run:()=>{

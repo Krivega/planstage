@@ -5,7 +5,7 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {installedModule} from "../helpers/openspec.mjs";
 import {once} from "node:events";
-import {spawn} from "node:child_process";
+import {spawn,spawnSync} from "node:child_process";
 import {parse} from "yaml";
 import * as api from "../../dist/index.js";
 
@@ -76,7 +76,6 @@ test("Общий путь Codex записывается один раз, руч
 });
 
 import {catalog,ready,call} from "../helpers/core-public.mjs";
-import {bin} from "../helpers/packed.mjs";
 
 test("Клиент выполняет просмотр и подтверждение, исходный запрос воспроизводим",async t=>{
   const {request,options,root}=await catalog(t);
@@ -103,6 +102,13 @@ test("Экспорт показывает семь соответствий и �
 });
 
 const desktopRequest={tool:"desktop",mode:"preview",thread:"bound",intent:"execute",id:"add-catalog",unit:"T-01"};
+// Моделируем потерю ответа конкретного метода после штатной привязки источника.
+async function faultClient(options,wrap) {
+  const {createClientWithFactory}=await installedModule("application/core-client");
+  const {createBoundStateClient}=await installedModule("kernel/revisions");
+  return createClientWithFactory(options,input=>wrap(createBoundStateClient(input)));
+}
+
 async function desktopProject(t,observe,identify) {
   const {root,options,request,api:setup,id}=await catalog(t);
   const {stamp}=await call(setup,request);
@@ -119,9 +125,10 @@ async function desktopProject(t,observe,identify) {
   };
   const {createCoreClient}=await installedModule("application/core-client");
   const connect=extra=>createCoreClient({...options,desktop,observe,identify,...extra});
+  const fault=(extra,wrap)=>faultClient({...options,desktop,observe,identify,...extra},wrap);
   const core=connect();
   const change=input=>call(core,{expected:active.stamp,...input});
-  return {root,core,connect,state,desktop,change,options};
+  return {root,core,connect,fault,state,desktop,change,options};
 }
 
 describe("Desktop и сеанс",{concurrency:3},()=>{
@@ -609,7 +616,7 @@ const confirmBinding=({digest,operationId})=>({...bindRequest,mode:"apply",diges
 
 function anotherProcess(t,root,vote) {
   const script=`
-    import {createCoreClient} from ${JSON.stringify(join(bin,"../../dist/index.js"))};
+    import {createCoreClient} from "planstage";
     const [root,vote]=JSON.parse(process.argv[1]);
     const desktop={
       probe:async()=>({profileHash:"local",permissions:"desktop-current",canOpen:true,canPlan:true,canImplement:true,canDiscuss:true}),
@@ -621,7 +628,7 @@ function anotherProcess(t,root,vote) {
     process.on("message",async input=>process.send(await (input.tool?core.tools(input):core.recoverDesktop(input))));
   `;
   const child=spawn(process.execPath,["--input-type=module","-e",script,JSON.stringify([root,vote])],
-    {stdio:["ignore","ignore","inherit","ipc"]});
+    {cwd:root,stdio:["ignore","ignore","inherit","ipc"]});
   t.after(()=>child.kill());
   return async input=>{
     child.send(input);
@@ -805,16 +812,14 @@ for(const permission of ["desktop","begin","unchanged"]) test("ARCH-10r. Пол�
 });
 
 for(const mode of ["missing","collision","pending"]) test("C16. Восстановление propose · "+mode,async t=>{
-  const {options,connect}=await planningDesktop(t);
-  const {bind}=await installedModule("application/core");
-  const {state}=ready(await bind(options,{action:"desktop"},"preview")).value;
+  const {fault}=await planningDesktop(t);
   let offline=true;
-  const core=connect({state:{...state,
+  const core=await fault({},state=>({...state,
     register:async request=>{
       if(!offline||mode==="pending") return state.register(request);
       return {status:"UNKNOWN",reasons:[{code:"OFFLINE"}]};
     },
-    commit:async(...args)=>offline?{status:"UNKNOWN",reasons:[{code:"OFFLINE"}]}:state.commit(...args)}});
+    commit:async(...args)=>offline?{status:"UNKNOWN",reasons:[{code:"OFFLINE"}]}:state.commit(...args)}));
   const request=confirmPlanning(ready(await core.tools(planningRequest)));
   const {operationId}=request;
   assert.equal((await core.tools(request)).status,"UNKNOWN");
@@ -832,24 +837,23 @@ for(const mode of ["missing","collision","pending"]) test("C16. Восстано
 
 test("R11 R12 R20 R33. Выбор, рабочий сеанс и потеря подтверждения до истечения резерва",async t=>{
   const {activeFinish,task,stage}=await import("../helpers/core-finish.mjs");
-  const {client,stamp,control,state}=await activeFinish(t,{exclusivity:"task",units:[
+  const {publicClient:client,stamp,control}=await activeFinish(t,{publicApi:true,exclusivity:"task",units:[
     stage,task("B",{assignee:"bob"}),task("C"),task("A",{assignee:"alice"})]});
   const id=stamp.id;
   const options=client("first");
-  const registry=state.registry;
   let lost=false,down=false,transitions=0,renew=true;
   options.observe=({action})=>({status:action!=="renew"||renew?"READY":"BLOCKED"});
-  options.state={...state,registry(identity){
-    const original=registry(identity);
+  const one=await faultClient(options,state=>({...state,registry(identity){
+    const original=state.registry(identity);
     return {...original,transition:async input=>{
       const reply=await original.transition(input);
       transitions++;
       if(lost) return {status:"UNKNOWN",reasons:[{code:"OFFLINE"}]};
       return reply;
     },read:()=>down?{status:"UNKNOWN",reasons:[{code:"OFFLINE"}]}:original.read()};
-  }};
+  }}));
   const {createCoreClient}=await installedModule("application/core-client");
-  const one=createCoreClient(options),two=createCoreClient(client("second"));
+  const two=createCoreClient(client("second"));
   const bob=createCoreClient({...client("bob"),actor:{...client("bob").actor,id:"bob"}});
   const next=async c=>ready(await c.read({id,action:"next"})).choice.id;
   assert.equal(await next(one),"A");
@@ -923,7 +927,7 @@ for(const code of ["ACCESS_UNAVAILABLE","THREAD_NOT_IDLE","STALE_PREVIEW"]) test
 test("R12. Одинаковый ID в двух планах, истечение, фактическое авторство и неизменные предпочтения",async t=>{
   const {activeFinish,stage,task}=await import("../helpers/core-finish.mjs");
   const unit="T-01";
-  const {stamp,root,client,control,original}=await activeFinish(t,{exclusivity:"task",units:[stage,task(unit,{assignee:"alice"})]});
+  const {stamp,root,publicClient:client,control,original}=await activeFinish(t,{publicApi:true,exclusivity:"task",units:[stage,task(unit,{assignee:"alice"})]});
   const {createCoreClient}=await installedModule("application/core-client");
   const options=client("a");
   const alice=createCoreClient(options);
@@ -971,7 +975,7 @@ test("R12. Одинаковый ID в двух планах, истечение,
 
 async function monitoredLease(t,activity,extra={}) {
   const {activeFinish}=await import("../helpers/core-finish.mjs");
-  const {client,stamp,control,registry}=await activeFinish(t,{exclusivity:"task"});
+  const {publicClient:client,stamp,control,registry}=await activeFinish(t,{publicApi:true,exclusivity:"task"});
   const {createCoreClient}=await installedModule("application/core-client");
   const options=client("worker");
   const api=createCoreClient({...options,activity,...extra});
@@ -991,12 +995,11 @@ async function monitoredLease(t,activity,extra={}) {
 for(const [mode,monitored] of [["live",false],["expired",true],["reclaimed",false],["same-session",true],["unavailable",true]])
 test("B2 begin сверяет право правок после фиксации · "+mode,async t=>{
   const {activeFinish}=await import("../helpers/core-finish.mjs");
-  const {client,stamp,state,control,lease,registry}=await activeFinish(t,{exclusivity:"task"});
-  const {createCoreClient}=await installedModule("application/core-client");
+  const {publicClient:client,stamp,control,lease,registry}=await activeFinish(t,{publicApi:true,exclusivity:"task"});
   const options=client("worker");
   const step={id:stamp.id,unit:"T-01",expected:stamp};
   let expiresAt,committed;
-  const delayed={...state,async commit(...args){
+  const delayed=state=>({...state,async commit(...args){
     const reply=await state.commit(...args);
     if(reply.status==="READY"&&args[0].work?.action==="begin") {
       committed=reply.value;
@@ -1009,8 +1012,8 @@ test("B2 begin сверяет право правок после фиксаци�
     const current=state.registry(identity);
     if(!committed||mode!=="unavailable") return current;
     return {...current,read:async()=>({status:"UNKNOWN",reasons:[{code:"REGISTRY_UNAVAILABLE"}]})};
-  }};
-  const api=createCoreClient({...options,state:delayed,activity:monitored?()=>({working:true}):undefined});
+  }});
+  const api=await faultClient({...options,activity:monitored?()=>({working:true}):undefined},delayed);
   t.after(()=>api.close());
   const held=await call(api,{...step,action:"claim"});
   expiresAt=held.lease.expiresAt;
@@ -1157,12 +1160,11 @@ test("F3 ручной renew во время опроса исключает па
 
 test("F3 запоздалый UNKNOWN при просмотре renew сохраняет ключ потерянного release",async t=>{
   const {activeFinish}=await import("../helpers/core-finish.mjs");
-  const {client,state,stamp}=await activeFinish(t,{exclusivity:"task"});
-  const {createCoreClient}=await installedModule("application/core-client");
+  const {publicClient:client,stamp}=await activeFinish(t,{publicApi:true,exclusivity:"task"});
   const started=Promise.withResolvers(),answer=Promise.withResolvers();
   const lost={status:"UNKNOWN",reasons:[{code:"OFFLINE"}]};
   let reads;
-  const api=createCoreClient({...client("worker"),state:{...state,registry:identity=>{
+  const api=await faultClient(client("worker"),state=>({...state,registry:identity=>{
     const real=state.registry(identity);
     return {...real,read:()=>{
       // Первое чтение в maintain получает состояние, второе проверяет renew.
@@ -1175,7 +1177,7 @@ test("F3 запоздалый UNKNOWN при просмотре renew сохра
       const result=await real.transition(...args);
       return args[0].action==="release"?lost:result;
     }};
-  }}});
+  }}));
   t.after(()=>api.close());
   const step={id:stamp.id,unit:"T-01",expected:stamp};
   await call(api,{...step,action:"claim"});
@@ -1196,7 +1198,7 @@ test("F3 запоздалый UNKNOWN при просмотре renew сохра
 
 test("R23 R33. Таймер ждёт треть срока, без активности не продлевает, после закрытия не остаётся",async t=>{
   const {activeFinish}=await import("../helpers/core-finish.mjs");
-  const {client,stamp,control,registry}=await activeFinish(t,{exclusivity:"task"});
+  const {publicClient:client,stamp,control,registry}=await activeFinish(t,{publicApi:true,exclusivity:"task"});
   const {createCoreClient}=await installedModule("application/core-client");
   const options=client("worker");
   const sign=t.mock.fn(()=>({working:false}));
@@ -1247,14 +1249,14 @@ test("C16. Для отправки нужен воспроизводимый с�
 });
 
 test("R16. Клиент освобождает ожидающий этап после finish и сохраняет точку перед уходом",async t=>{
-  const {activeFinish,stage,task,start}=await import("../helpers/core-finish.mjs");
+  const {activeFinish,stage,task,start,publicOptions}=await import("../helpers/core-finish.mjs");
   const units=[stage,task("T-01"),task("T-02",{dependsOn:["X"]}),{...stage,id:"X"}];
-  const {client,stamp,lease,registry}=await activeFinish(t,{units,rows:units.slice(1),exclusivity:"stage",limit:1});
+  const {client,stamp,lease,registry}=await activeFinish(t,{publicApi:true,units,rows:units.slice(1),exclusivity:"stage",limit:1});
   const options=client("worker");
   const first=await lease(options,stamp);
   const expected=await start(options,stamp);
   const {createCoreClient}=await installedModule("application/core-client");
-  const api=createCoreClient(options);
+  const api=createCoreClient(publicOptions(t,options));
   const result=await call(api,{action:"finish",unit:"T-01",id:stamp.id,expected});
   assert.equal(ready(await registry(options).read()).value.entries.length,0);
   assert.equal(result.queue.choice.id,"X");
@@ -1283,18 +1285,16 @@ test("R16. Клиент освобождает ожидающий этап по�
 });
 
 test("R24. Известный отказ defer не ожидает несуществующего исхода",async t=>{
-  const {activeFinish,start}=await import("../helpers/core-finish.mjs");
-  const {client,stamp,lease,control,state}=await activeFinish(t,{exclusivity:"task"});
+  const {activeFinish,start,publicOptions}=await import("../helpers/core-finish.mjs");
+  const {client,stamp,lease,control}=await activeFinish(t,{publicApi:true,exclusivity:"task"});
   const one=client("a"),two=client("b"),id=stamp.id,unit="T-01";
   const held=await lease(one,stamp);
   const expected=await start(one,stamp);
   control.now=held.expiresAt;
   await lease(two,expected);
   two.inspectAttempt=()=>({status:"UNKNOWN",reasons:[{code:"OFFLINE"}]});
-  two.state={...state,registry:identity=>({...state.registry(identity),
-    defer:async()=>({status:"BLOCKED",reasons:[{code:"STALE_PROJECT"}]})})};
-  const {createCoreClient}=await installedModule("application/core-client");
-  const api=createCoreClient(two);
+  const api=await faultClient(publicOptions(t,two),state=>({...state,registry:identity=>({...state.registry(identity),
+    defer:async()=>({status:"BLOCKED",reasons:[{code:"STALE_PROJECT"}]})})}));
   const input={id,unit,action:"begin",expected};
   const {operationId,digest,confirmation}=ready(await api.preview(input));
   const denied=await api.apply({...input,operationId,digest,confirmation});
@@ -1305,19 +1305,19 @@ test("R24. Известный отказ defer не ожидает несуще�
 
 test("R33 C16. Связь потеряна после начала Desktop, до внешней записи",async t=>{
   const {activeFinish}=await import("../helpers/core-finish.mjs");
-  const {client,stamp,control,state:store,lease}=await activeFinish(t,{exclusivity:"task"});
+  const {publicClient:client,stamp,control,lease}=await activeFinish(t,{publicApi:true,exclusivity:"task"});
   const options=client("worker");
   const held=await lease(options,stamp);
-  const {desktop,state,connect}=await desktopProject(t);
+  const {desktop,state,fault}=await desktopProject(t);
   state.cwd=options.root;
   state.intent="discuss";
-  const core=connect({...options,state:{...store,registry:identity=>{
+  const core=await fault(options,store=>({...store,registry:identity=>{
     const registry=store.registry(identity);
     return {...registry,transition:async input=>{
       ready(await registry.transition(input));
       return {status:"UNKNOWN",reasons:[{code:"OFFLINE"}]};
     }};
-  }}});
+  }}));
   const input={...desktopRequest,id:stamp.id,intent:"discuss"};
   const {digest,operationId}=ready(await core.tools(input));
   let lost;
@@ -1334,11 +1334,10 @@ test("R33 C16. Связь потеряна после начала Desktop, до
 
 test("R33. Операция соседнего резерва не выключает таймер продления",async t=>{
   const {activeFinish}=await import("../helpers/core-finish.mjs");
-  const {client,stamp,control,state,registry}=await activeFinish(t,{exclusivity:"task"});
-  const {createCoreClient}=await installedModule("application/core-client");
+  const {publicClient:client,stamp,control,registry}=await activeFinish(t,{publicApi:true,exclusivity:"task"});
   const options=client("worker");
   const started=Promise.withResolvers(),resume=Promise.withResolvers();
-  const api=createCoreClient({...options,activity:()=>({working:true}),state:{...state,registry:identity=>{
+  const api=await faultClient({...options,activity:()=>({working:true})},state=>({...state,registry:identity=>{
     const real=state.registry(identity);
     return {...real,transition:async input=>{
       if(input.unit==="T-02") {
@@ -1347,7 +1346,7 @@ test("R33. Операция соседнего резерва не выключ�
       }
       return real.transition(input);
     }};
-  }}});
+  }}));
   t.after(()=>api.close());
   const input={id:stamp.id,unit:"T-01",action:"claim",expected:stamp};
   t.mock.timers.enable({apis:["setTimeout"]});
@@ -1366,16 +1365,15 @@ test("R33. Операция соседнего резерва не выключ�
 
 for(const fault of ["read","renew"]) test("R33. До отправки или до подтверждения выдачи · "+fault,async t=>{
   const {activeFinish}=await import("../helpers/core-finish.mjs");
-  const {client,state,registry,stamp,control}=await activeFinish(t,{exclusivity:"task"});
-  const {createCoreClient}=await installedModule("application/core-client");
+  const {publicClient:client,registry,stamp,control}=await activeFinish(t,{publicApi:true,exclusivity:"task"});
   const options=client("worker");
   let down=false;
   const lost={status:"UNKNOWN",reasons:[{code:"OFFLINE"}]};
-  const api=createCoreClient({...options,state:{...state,registry:identity=>{
+  const api=await faultClient(options,state=>({...state,registry:identity=>{
     const real=state.registry(identity);
     return {...real,read:()=>down&&fault==="read"?lost:real.read(),
       transition:input=>down?lost:real.transition(input)};
-  }}});
+  }}));
   const step={id:stamp.id,unit:"T-01",expected:stamp};
   const {lease}=await call(api,{...step,action:"claim"});
   control.now=lease.renewAt;
@@ -1398,18 +1396,17 @@ for(const fault of ["read","renew"]) test("R33. До отправки или д�
 
 test("R33. Соседние таймеры переживают паузу и begin из другого сеанса",async t=>{
   const {activeFinish,task,stage,start}=await import("../helpers/core-finish.mjs");
-  const {client,state,stamp,control,registry,lease}=await activeFinish(t,{exclusivity:"task",
+  const {publicClient:client,client:internal,stamp,control,registry,lease}=await activeFinish(t,{publicApi:true,exclusivity:"task",
     units:[stage,task("A"),task("B"),task("C")]});
-  const {createCoreClient}=await installedModule("application/core-client");
   const options=client("one");
   let lost=false;
-  const api=createCoreClient({...options,activity:()=>({working:true}),state:{...state,registry:identity=>{
+  const api=await faultClient({...options,activity:()=>({working:true})},state=>({...state,registry:identity=>{
     const real=state.registry(identity);
     return {...real,transition:async input=>{
       const result=await real.transition(input);
       return lost?{status:"UNKNOWN",reasons:[{code:"OFFLINE"}]}:result;
     }};
-  }}});
+  }}));
   t.after(()=>api.close());
   t.mock.timers.enable({apis:["setTimeout"]});
   const step={id:stamp.id,unit:"A",expected:stamp};
@@ -1430,7 +1427,7 @@ test("R33. Соседние таймеры переживают паузу и be
   assert.ok((await entry("B")).expiresAt>b.lease.expiresAt);
   const two=client("two");
   await lease(two,stamp,"C");
-  const current=await start(two,stamp,"C");
+  const current=await start(internal("two"),stamp,"C");
   const renewed=await entry("A");
   control.now=renewed.renewAt;
   await tick(control.now-renewed.now);
@@ -1440,15 +1437,15 @@ test("R33. Соседние таймеры переживают паузу и be
 });
 
 test("R16. Занятость этапа при последней авторизации удерживает резерв",async t=>{
-  const {activeFinish,stage,task,start}=await import("../helpers/core-finish.mjs");
+  const {activeFinish,stage,task,start,publicOptions}=await import("../helpers/core-finish.mjs");
   const units=[stage,task("T-01"),task("T-02",{dependsOn:["X"]}),{...stage,id:"X"}];
-  const {client,stamp,lease,registry}=await activeFinish(t,{units,rows:units.slice(1),exclusivity:"stage",limit:1});
+  const {client,stamp,lease,registry}=await activeFinish(t,{publicApi:true,units,rows:units.slice(1),exclusivity:"stage",limit:1});
   const options=client("worker");
   const first=await lease(options,stamp);
   const expected=await start(options,stamp);
   const {createCoreClient}=await installedModule("application/core-client");
   let idle=true;
-  const api=createCoreClient({...options,stageIdle:()=>idle,observe:({action,phase})=>{
+  const api=createCoreClient({...publicOptions(t,options),stageIdle:()=>idle,observe:({action,phase})=>{
     if(action==="release"&&phase==="apply") idle=false;
     return {};
   }});
@@ -1460,14 +1457,15 @@ test("R16. Занятость этапа при последней автори�
 });
 
 test("R12. Точки одного задания не переходят в соседнее рабочее дерево Git",async t=>{
-  const {activeFinish}=await import("../helpers/core-finish.mjs");
-  const {client,stamp,git,root}=await activeFinish(t,{exclusivity:"task"});
+  const {activeFinish,publicOptions}=await import("../helpers/core-finish.mjs");
+  const {client,stamp,git,root,source}=await activeFinish(t,{publicApi:true,exclusivity:"task"});
   const {createCoreClient}=await installedModule("application/core-client");
   const {cpSync}=await import("node:fs");
   const second=join(root,"other");
   git("worktree","add","--quiet","--detach",second);
   for(const name of ["openspec",".planstage"]) cpSync(join(root,name),join(second,name),{recursive:true});
-  const a=createCoreClient(client("a")),b=createCoreClient(client("b",second));
+  source.addRoot(second);
+  const a=createCoreClient(publicOptions(t,client("a"))),b=createCoreClient(publicOptions(t,client("b",second)));
   const history=async api=>ready(await api.read({id:stamp.id,action:"history"})).continuation;
   const leave=async api=>{
     const step={id:stamp.id,unit:"T-01",expected:stamp};
@@ -1484,19 +1482,18 @@ test("R12. Точки одного задания не переходят в с�
 for(const code of ["UNIT_BUSY","PATH_BUSY","SLOT_LIMIT"])
 test("R11 R33. Выбор после неподтверждённого claim и конфликта "+code,async t=>{
   const {activeFinish,stage,task}=await import("../helpers/core-finish.mjs");
-  const {createCoreClient}=await installedModule("application/core-client");
-  const {client,stamp,state,lease,registry}=await activeFinish(t,{
+  const {publicClient:client,stamp,lease,registry}=await activeFinish(t,{publicApi:true,
     exclusivity:code==="PATH_BUSY"?"files":"task",limit:code==="SLOT_LIMIT"?1:undefined,
     units:[stage,task("T-01"),task("T-02"),task("T-03",{paths:["src/T-01"]})]});
   const first=client("a"),other=client("b");
   let fault="before-write";
   const offline={status:"UNKNOWN",reasons:[{code:"OFFLINE"}]};
-  const api=createCoreClient({...first,state:{...state,
+  const api=await faultClient(first,state=>({...state,
     outcome:(...args)=>fault==="no-answer"?offline:state.outcome(...args),
     registry:identity=>{
       const real=state.registry(identity);
       return {...real,transition:input=>fault==="before-write"?offline:real.transition(input)};
-    }}});
+    }}));
   const input={id:stamp.id,expected:stamp,action:"claim",unit:"T-01"};
   const second={...input,unit:"T-02"};
   const {operationId,digest}=ready(await api.preview(input));
@@ -1521,14 +1518,14 @@ test("R11 R33. Выбор после неподтверждённого claim и
 });
 
 test("R16 доступная T-03 сохраняет место S при ожидании X и лимите 1",async t=>{
-  const {activeFinish,stage,task,start}=await import("../helpers/core-finish.mjs");
+  const {activeFinish,stage,task,start,publicOptions}=await import("../helpers/core-finish.mjs");
   const units=[stage,task("T-01"),task("T-02",{dependsOn:["X"]}),task("T-03"),{...stage,id:"X"}];
-  const {client,stamp,lease,registry}=await activeFinish(t,{units,rows:units.slice(1),exclusivity:"stage",limit:1});
+  const {client,stamp,lease,registry}=await activeFinish(t,{publicApi:true,units,rows:units.slice(1),exclusivity:"stage",limit:1});
   const options=client("worker");
   const first=await lease(options,stamp);
   const expected=await start(options,stamp);
   const {createCoreClient}=await installedModule("application/core-client");
-  const api=createCoreClient(options);
+  const api=createCoreClient(publicOptions(t,options));
   const result=await call(api,{action:"finish",unit:"T-01",id:stamp.id,expected});
   assert.equal(result.release,undefined);
   assert.deepEqual(ready(await registry(options).read()).value.entries,[first]);
@@ -1543,7 +1540,7 @@ test("R16 доступная T-03 сохраняет место S при ожи�
 test("R21 проигравший одновременный claim повторно выбирает свободную задачу",async t=>{
   const {activeFinish}=await import("../helpers/core-finish.mjs");
   const {createCoreClient}=await installedModule("application/core-client");
-  const {client,stamp,registry}=await activeFinish(t,{exclusivity:"task"});
+  const {publicClient:client,stamp,registry}=await activeFinish(t,{publicApi:true,exclusivity:"task"});
   const clients=["one","two"].map(session=>createCoreClient(client(session)));
   const input={id:stamp.id,unit:"T-01",expected:stamp,action:"claim"};
   const requests=await Promise.all(clients.map(async api=>{
@@ -1568,16 +1565,16 @@ test("R21 проигравший одновременный claim повторн
 
 for(const activity of ["checking","runnableChecks"])
 test("R16 автоматический клиент после finish сохраняет резерв этапа при лимите 1 и "+activity,async t=>{
-  const {activeFinish,stage,task,start}=await import("../helpers/core-finish.mjs");
+  const {activeFinish,stage,task,start,publicOptions}=await import("../helpers/core-finish.mjs");
   const units=[stage,task("T-01"),task("T-02",{dependsOn:["X"]}),{...stage,id:"X"}];
   const checks=[{id:"C",unit:"S",type:"contract",required:true}];
-  const {client,stamp,lease,registry}=await activeFinish(t,{units,checks,rows:units.slice(1),exclusivity:"stage",limit:1});
+  const {client,stamp,lease,registry}=await activeFinish(t,{publicApi:true,units,checks,rows:units.slice(1),exclusivity:"stage",limit:1});
   const options=client("worker");
   const first=await lease(options,stamp);
   const expected=await start(options,stamp);
   const {createCoreClient}=await installedModule("application/core-client");
   options.finishFacts[activity]=["S"];
-  const api=createCoreClient(options);
+  const api=createCoreClient(publicOptions(t,options));
   t.after(()=>api.close());
   const id=stamp.id;
   const result=await call(api,{action:"finish",unit:"T-01",id,expected});
@@ -1590,4 +1587,58 @@ test("R16 автоматический клиент после finish сохра
   const choice=ready(await api.read({id,action:"next"})).choice;
   assert.equal(choice.action,"release");
   assert.equal(choice.lease.leaseId,first.leaseId);
+});
+
+test("Установленный runCoreCli возвращает код приложению и не раскрывает вход или ошибку источника",async t=>{
+  const {root}=await catalog(t);
+  const script=`
+    import {runCoreCli} from "planstage";
+    process.exitCode=77;
+    const argv=Object.freeze(process.argv.slice(1));
+    const code=await runCoreCli(argv,{root:process.cwd(),
+      extensions:{provider(){throw Error("private-provider")}}});
+    if(process.exitCode!==77) throw Error("process.exitCode");
+    process.exitCode=code;
+  `;
+  for(const input of ['{"private-input":','{}']) {
+    const out=spawnSync(process.execPath,["--input-type=module","-e",script,"status","--json"],{
+      cwd:root,input,encoding:"utf8"
+    });
+    assert.equal(out.status,2,out.stderr);
+    assert.doesNotMatch(out.stdout+out.stderr,/private-input|private-provider/);
+    assert.equal(JSON.parse(out.stdout).status,"UNKNOWN");
+  }
+});
+
+test("runCoreCli отвергает state до обращения к источникам при чтении, повторе и восстановлении",async t=>{
+  const {root,request,api}=await catalog(t);
+  const {operationId,digest}=ready(await api.preview(request));
+  const command={...request,operationId,digest};
+  ready(await api.apply(command));
+  const script=`
+    import {runCoreCli} from "planstage";
+    let calls=0;
+    const forbidden=()=>{calls++;throw Error("private-provider")};
+    const options={root:process.cwd(),source:{read:forbidden,compareAndSwap:forbidden},extensions:{provider:forbidden}};
+    if(process.argv[1]==="status") options.state=undefined;
+    else if(process.argv[1]==="recover") Object.defineProperty(options,"state",{get:forbidden});
+    else options.state={project:forbidden};
+    const code=await runCoreCli(process.argv.slice(1),options);
+    if(calls) throw Error("provider called");
+    process.exitCode=code;
+  `;
+  for(const [args,input] of [
+    [["status"],{id:request.id}],
+    [["attach","--apply"],command],
+    [["recover"],{action:request.action,operationId,digest}]
+  ]) {
+    const out=spawnSync(process.execPath,["--input-type=module","-e",script,...args,"--json"],{
+      cwd:root,input:JSON.stringify(input),encoding:"utf8"
+    });
+    assert.equal(out.status,1,out.stderr);
+    const result=JSON.parse(out.stdout);
+    assert.equal(result.status,"BLOCKED");
+    assert.equal(result.reasons[0].code,"INVALID_STATE_CLIENT");
+    assert.doesNotMatch(out.stdout+out.stderr,/private-provider|provider called/);
+  }
 });

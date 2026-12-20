@@ -3,8 +3,8 @@ import {ownerChallenge} from "./decision/authority.mjs";
 import {uniqueSpecName} from "./planning/specifications.mjs";
 import {migrationRecord} from "./migration-guard.mjs";
 import {mkdirSync,writeFileSync,unlinkSync,realpathSync,linkSync,readdirSync,renameSync} from "node:fs";
-import {hostname} from "node:os";
-import {dirname,relative} from "node:path";
+import {homedir,hostname} from "node:os";
+import {dirname,relative,join,isAbsolute} from "node:path";
 import {randomUUID} from "node:crypto";
 import {safe,stat,pathParts} from "../config/roots.mjs";
 import {read,replace} from "../storage/transactions.mjs";
@@ -518,19 +518,101 @@ export function savedPlans(root,plan) {
 
 // Источник новой модели отделён от local-v5. Одна замена публикует и
 // состояние, и оба журнала. Потеря одного из двух файлов требует сверки.
-export function localRevisionSource(root) {
-  function locate() {
-    if(realpathSync(root)!==root) throw Error("ROOT_CHANGED");
-    if(!marker(root)) return {base:root,name:".planstage/local-core",identity:binding(root)};
-    const {common,location,clone}=gitIdentity(root);
-    const {dev,ino,birthtimeMs}=stat(common);
-    return {base:common,name:"planstage-core-"+digest(location),identity:digest([clone,dev,ino,birthtimeMs])};
+function revisionArea(root) {
+  if(realpathSync(root)!==root) throw Error("ROOT_CHANGED");
+  if(!marker(root)) return {base:root,name:".planstage/local-core",identity:binding(root)};
+  const {common,location,clone}=gitIdentity(root);
+  const {dev,ino,birthtimeMs}=stat(common);
+  return {base:common,name:"planstage-core-"+digest(location),identity:digest([clone,dev,ino,birthtimeMs])};
+}
+
+// Признаки в каталоге установки и клоне независимы от сменного источника.
+// Первый находит прежний корень и после появления или утраты .git.
+// Второй связывает рабочие деревья, включая другой путь проекта в клоне.
+function indexes(root,{base,name},scope) {
+  const home=process.env.XDG_STATE_HOME||join(homedir(),".local","state");
+  if(!isAbsolute(home)) throw Error("SOURCE_UNCONFIRMED");
+  const area=[base,name+".shared"];
+  const host=key=>[home,"planstage/sources/"+digest(key)];
+  const entries=[area,host({root}),host({base,name})];
+  if(scope) {
+    const {project,store}=scope;
+    entries.push([base,(base===root?".planstage/":"")+"planstage-source-"+digest({project,store})+".shared"],host({base,project,store}));
   }
-  const origin=locate();
+  return entries;
+}
+
+export function hasSourceInstallation(root,scope,area=revisionArea(root)) {
+  return indexes(root,area,scope).some(([base,name])=>read(base,name)!==null);
+}
+
+function chooseMode(area,run) {
+  const release=claim(area.base,{name:"planstage-core-mode-lock",atomicRelease:true});
+  try {return run();} finally {release();}
+}
+
+function excludeHistory({base,name,identity},key,check) {
+  const names=new Set([name]);
+  if(name.startsWith("planstage-core-")) for(const file of readdirSync(base)) {
+    const match=/^(planstage-core-[a-f0-9]{64})(?:\.registered)?$/.exec(file);
+    if(match) names.add(match[1]);
+  }
+  for(const path of names) {
+    const anchor=read(base,path+".registered");
+    const raw=read(base,path+"/project.json");
+    if(anchor!==null || raw!==null) {
+      check(anchor && (path!==name || anchor===identity) && raw!==null,"STATE_UNAVAILABLE","UNKNOWN");
+      const entry=JSON.parse(raw);
+      check(entry?.state && entry.checksum===digest(entry.state),"STATE_UNAVAILABLE","UNKNOWN");
+      check(path!==name && (entry.state.project!==key.project||entry.state.store!==key.store),"LOCAL_HISTORY");
+    } else {
+      const dir=safe(base,path);
+      // Локальные точки продолжения нужны и при внешнем журнале.
+      if(stat(dir) && readdirSync(dir).some(f=>!/^continuation-[a-f0-9]{64}\.json$/.test(f)))
+        check(false,"STATE_UNAVAILABLE","UNKNOWN");
+    }
+  }
+}
+
+export function sourceInstallation(root,check) {
+  const area=revisionArea(root);
+  function verify(key) {
+    const expected=digest({key,base:area.base});
+    const entries=indexes(root,area,key);
+    const values=entries.map(([base,path])=>read(base,path));
+    for(const value of values) if(value!==null) check(value===expected,"SOURCE_MISMATCH");
+    const [local,physical,location,scope,hostScope]=values;
+    check(local===location && scope===hostScope && (!physical||local) && (!local||scope),
+      "SOURCE_UNCONFIRMED","UNKNOWN");
+    if(area.base!==root && (stat(safe(root,".planstage/local-core.registered")) ||
+      stat(safe(root,".planstage/local-core/project.json")))) {
+      excludeHistory({base:root,name:".planstage/local-core",identity:read(root,".planstage/local-core.registered")},key,check);
+    }
+    excludeHistory(area,key,check);
+    return {expected,missing:entries.filter((_,i)=>values[i]===null)};
+  }
+  return (key,commit=true)=>{
+    if(!verify(key).missing.length || !commit) return;
+    chooseMode(area,()=>{
+      check(digest(revisionArea(root))===digest(area),"SOURCE_MISMATCH");
+      const {expected,missing}=verify(key);
+      for(const [base,name] of missing) {
+        const path=safe(base,name);
+        mkdirSync(dirname(path),{recursive:true,mode:0o700});
+        durable(path,expected);
+        syncDirectory(dirname(path));
+      }
+    });
+  };
+}
+
+export function localRevisionSource(root,scope) {
+  const origin=revisionArea(root);
   const {base,name,identity}=origin;
   const anchor=name+".registered",file=name+"/project.json";
   function guard() {
-    if(digest(locate())!==digest(origin)) throw Error("ROOT_CHANGED");
+    if(digest(revisionArea(root))!==digest(origin)) throw Error("ROOT_CHANGED");
+    if(hasSourceInstallation(root,scope,origin)) throw Error("SHARED_SOURCE_REQUIRED");
   }
   function load() {
     const seal=read(base,anchor),raw=read(base,file);
@@ -592,12 +674,26 @@ export function localRevisionSource(root) {
       try {if(stat(temp)) unlinkSync(temp);} finally {release();}
     }
   }
+  // Общая блокировка нужна до появления метки локальной истории.
+  // Внутри prepare часы пишутся под уже взятой блокировкой.
+  let writing=false;
+  function publish(expected,prepare) {
+    const run=()=>{
+      writing=true;
+      try {return compareAndSwapTimed(expected,prepare);} finally {writing=false;}
+    };
+    return stat(safe(base,anchor))?run():chooseMode(origin,run);
+  }
   return {
     file:safe(base,file),
     read(){ guard();return load(); },
-    time:()=>Date.now(),observeTime,
-    compareAndSwap(expected,next) {return compareAndSwapTimed(expected,()=>next);},
-    compareAndSwapTimed
+    time:()=>Date.now(),
+    observeTime(now,floor) {
+      const run=()=>observeTime(now,floor);
+      return writing||stat(safe(base,anchor))?run():chooseMode(origin,run);
+    },
+    compareAndSwap(expected,next) {return publish(expected,()=>next);},
+    compareAndSwapTimed:publish
   };
 }
 

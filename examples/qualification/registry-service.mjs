@@ -1,6 +1,7 @@
 // Один процесс владеет общей версией. Удостоверение выбирает транспорт,
 // клиент не передаёт участника или произвольную запись состояния.
 import {existsSync,realpathSync,mkdirSync,readFileSync,renameSync,writeFileSync} from 'node:fs'
+import {randomUUID} from 'node:crypto'
 import {apply,change,project} from '../../tests/qualification/project.mjs'
 
 export async function service({createPlanStageCore},file,scenario) {
@@ -21,7 +22,32 @@ export async function service({createPlanStageCore},file,scenario) {
     if(next) save(file,next)
     return true
   }
-  const source={read,time:Date.now,compareAndSwapTimed:commit,
+  // Имитатор обслуживает обращения в одном процессе. Установка хранит
+  // доверенную точку отдельно от заменяемого состояния и его часов.
+  const trusted=file+'.trusted'
+  const instance=file+'.identity'
+  if(first) {
+    const identity={id:randomUUID(),address:file,generation:1}
+    save(instance,identity)
+    save(trusted,{...identity,project:'demo',store:'main',roots:[options.root],
+      point:{version:0,checksum:null,observed:0}})
+  }
+  let tail=Promise.resolve()
+  const binding={
+    exclusive(run) {
+      const result=tail.then(run)
+      tail=result.catch(()=>{})
+      return result
+    },
+    read:()=>JSON.parse(readFileSync(trusted,'utf8')),
+    intent(pending){save(trusted,{...this.read(),pending})},
+    confirm(point){
+      const {pending,...record}=this.read()
+      save(trusted,{...record,point})
+    }
+  }
+  const source={read,binding,identity:()=>({...JSON.parse(readFileSync(instance,'utf8')),observed:clock}),
+    time:Date.now,compareAndSwapTimed:commit,
     compareAndSwap:(expected,next)=>commit(expected,()=>next),
     observeTime(now,floor) {
       if(now<Math.max(clock,floor)) return false

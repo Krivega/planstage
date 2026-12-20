@@ -40,7 +40,7 @@ async function openServer(candidate, file, scenario) {
   async function restart() {
     await close()
     child = fork(new URL('./registry-server.mjs', import.meta.url), [entry, file, scenario], {
-      execArgv: [], env: {PATH: process.env.PATH}, stdio: ['ignore', 'ignore', 'inherit', 'ipc']
+      execArgv: [], env: {PATH: process.env.PATH, XDG_STATE_HOME: file+'.home'}, stdio: ['ignore', 'ignore', 'inherit', 'ipc']
     })
     stopped = new Promise(done => child.once('close', done))
     child.once('error', () => child.kill())

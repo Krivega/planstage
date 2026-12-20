@@ -1,3 +1,4 @@
+import {CoreRefusal,refusalOf} from "../kernel/refusal.mjs";
 import {confirmProposal,conditionsOf} from "../kernel/policy.mjs";
 import {migration,savedMigration,replacementBase} from "../kernel/migration.mjs";
 import {randomUUID} from "node:crypto";
@@ -25,12 +26,12 @@ const ok=value=>({status:"READY",value});
 const same=(a,b)=>digest(a)===digest(b);
 const now=options=>(options.now?.()??new Date()).toISOString();
 const unwrap=result=>{
-  if(result.status!=="READY") throw Object.assign(Error(),{result});
+  if(result.status!=="READY") throw new CoreRefusal(result);
   return result.value;
 };
 async function attempt(fn) {
   try {return await fn();}
-  catch(error) {return error.result??failure("REVISION_UNAVAILABLE","UNKNOWN");}
+  catch(error) {return refusalOf(error)??failure("REVISION_UNAVAILABLE","UNKNOWN");}
 }
 
 // Замена только изменённых узлов. Полная ручная замена проходит тот же
@@ -113,7 +114,7 @@ function guard(options,binding,snapshot,phase) {
     requireChange(same(specInputs(binding.store,choice.effective.graph),choice.specs),"SPEC_CHANGED");
     verifyFacts(options,choice);
     return ok(true);
-  } catch(error) {return error.result??failure("REVISION_UNAVAILABLE","UNKNOWN");}
+  } catch(error) {return refusalOf(error)??failure("REVISION_UNAVAILABLE","UNKNOWN");}
 }
 
 async function propose(options,input,operationId,context) {

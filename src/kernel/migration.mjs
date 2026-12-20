@@ -1,3 +1,4 @@
+import {CoreRefusal} from "./refusal.mjs";
 import {failure} from "./hash.mjs";
 
 // Проверяем только известные пути. allowed у измерения размера, authorized
@@ -70,7 +71,7 @@ export function policyMigration(settings,path="settings",saved=false,allowCI=tru
 export function checkMigration(result) {
   if(result) {
     const {code,message}=result.reasons[0];
-    throw Object.assign(Error(message),{code,result});
+    throw Object.assign(new CoreRefusal(result,message),{code});
   }
 }
 

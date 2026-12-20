@@ -4,7 +4,7 @@ import {join} from "node:path";
 import test from "node:test";
 import {setTimeout as delay} from "node:timers/promises";
 import {installedModule,temporaryProject} from "../helpers/openspec.mjs";
-import {activeFinish,ready,start,stage,task} from "../helpers/core-finish.mjs";
+import {activeFinish,publicOptions,ready,start,stage,task} from "../helpers/core-finish.mjs";
 
 const {prepareFinish,applyFinish,nextWork}=await installedModule("application/core-actions");
 const {markTask}=await installedModule("kernel/planning/tracking");
@@ -416,7 +416,7 @@ test("R14 две копии с общей базой и разными доба�
 });
 
 for(const mode of ["запрет клиента","отложенная сверка","конфликт правок"]) test("R17 обязательный сосед, "+mode,async t=>{
-  const {client,stamp,lease,registry,control}=await activeFinish(t,{exclusivity:"stage",limit:1});
+  const {client,stamp,lease,registry,control}=await activeFinish(t,{publicApi:true,exclusivity:"stage",limit:1});
   const a=client("a");
   let initial=stamp;
   if(mode!=="запрет клиента") {
@@ -442,7 +442,7 @@ for(const mode of ["запрет клиента","отложенная свер�
   }
   assert.equal(ready(await registry(a).read()).entries[0].leaseId,held.leaseId);
   const {createCoreClient}=await installedModule("application/core-client");
-  const api=createCoreClient(a);
+  const api=createCoreClient(publicOptions(t,a));
   t.after(()=>api.close());
   control.now=held.renewAt;
   const renewed=await api.maintain({id:stamp.id,unit:"T-01",expected},{checking:true});
@@ -695,7 +695,7 @@ for(const reverse of [false,true]) test("R18 R31 явная зависимост
   (reverse?"обратный порядок":"прямой порядок"),async t=>{
   const rows=[task("A",{assignee:"bob"}),task("B",{assignee:"alice",dependsOn:[{id:"A",condition:"done"}]}),task("C")];
   const units=[stage,...(reverse?rows.reverse():rows)];
-  const {client,clone,stamp,lease,read,registry,original}=await activeFinish(t,{units,exclusivity:"task"});
+  const {client,clone,stamp,lease,read,registry,original}=await activeFinish(t,{publicApi:true,units,exclusivity:"task"});
   const a=client("a"),b=clone("b");
   const before=ready(await nextWork(b,{expected:stamp}));
   assert.equal(before.id,"C");
@@ -706,7 +706,7 @@ for(const reverse of [false,true]) test("R18 R31 явная зависимост
   const {stamp:expected}=await finish(a,await start(a,stamp,"A"),"A");
   assert.equal(ready(await nextWork(a,{expected})).id,"B");
   const {createCoreClient}=await installedModule("application/core-client");
-  const api=createCoreClient(b);
+  const api=createCoreClient(publicOptions(t,b));
   t.after(()=>api.close());
   const claim=unit=>api.preview({action:"claim",id:stamp.id,unit,expected});
   fail(await claim("A"),"BLOCKED","NO_WORK");

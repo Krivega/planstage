@@ -37,7 +37,7 @@ test("N26. Никакое событие до complete не разрешает �
 });
 
 test("P20 P23 P33. Во внешнем store только complete меняет обе спецификации, сохраняет соседний текст и протокол",async t=>{
-  const {o,store,request,root}=await external(t);
+  const {o:{state,...o},store,request,root}=await external(t);
   const {createPlanStageCore}=await import(pathToFileURL(join(bin,"../../dist/index.js")));
   const {id}=request;
   const verifyFiles=()=>{
@@ -127,9 +127,9 @@ test("P20 P23 P33. Во внешнем store только complete меняет 
 });
 
 test("P32 P35 R29. Потеря ответа публикации. Другой сеанс проверяет внешнюю запись и не повторяет эффект",async t=>{
-  const {activeFinish,stage,task}=await import("../helpers/core-finish.mjs");
+  const {activeFinish,stage,task,publicOptions}=await import("../helpers/core-finish.mjs");
   const {createPlanStageCore}=await import(pathToFileURL(join(bin,"../../dist/index.js")));
-  const {client,clone,stamp,root}=await activeFinish(t,{units:[stage,task("T")]});
+  const {publicClient:client,clone,stamp,root}=await activeFinish(t,{publicApi:true,units:[stage,task("T")]});
   const base="a".repeat(40),merge="b".repeat(40),head="c".repeat(40),id=stamp.id;
   let calls=0,published,patch;
   const publication={
@@ -150,7 +150,7 @@ test("P32 P35 R29. Потеря ответа публикации. Другой 
     outcomeFacts:{result,targetHeads:{main:revision}},publication,...extra});
   const first=open(client("first"),base);
   const {stamp:expected}=await call(first,{id,action:"finish",expected:stamp,unit:"T"});
-  const next=clone("second"),other=open(next,head);
+  const next=publicOptions(t,clone("second")),other=open(next,head);
   const input={action:"complete",id,expected};
   const {operationId,digest,bundle}=ready(await first.preview(input));
   const command={...input,operationId,digest};

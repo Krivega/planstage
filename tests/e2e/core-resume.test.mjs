@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {execFileSync} from "node:child_process";
 import {randomUUID} from "node:crypto";
-import {mkdirSync,readFileSync,writeFileSync} from "node:fs";
+import {mkdirSync,readFileSync,rmSync,writeFileSync} from "node:fs";
 import {dirname,join} from "node:path";
 import {installedModule,temporaryProject} from "../helpers/openspec.mjs";
 
@@ -367,4 +367,91 @@ test("R24 R26 прежняя копия после смены HEAD и индек
   const confirmed=ready(await start(b,input(stamp)));
   assert.deepEqual(confirmed.attempt.previous.map(row=>row.id),[attempt.id]);
   assert.deepEqual(ready(await registry(b).read()).attempts.map(row=>row.id),[confirmed.attempt.id]);
+});
+
+test("Core 04. Публичные клиенты отвергают state до обращения к источникам и Desktop",async t=>{
+  const {catalog,ready:success}=await import("../helpers/core-public.mjs");
+  const {testSource}=await import("../helpers/core-source.mjs");
+  const {pkg,options,root,request,id}=await catalog(t);
+  const source=testSource(t,root,localRevisionSource(temporaryProject(t).root));
+  const api=pkg.createPlanStageCore({...options,source});
+  const {operationId,digest,expected}=success(await api.preview(request));
+  const command={...request,operationId,digest};
+  success(await api.apply(command));
+  const calls=[];
+  const observed=new Proxy(source,{get(target,key){
+    calls.push(key);
+    return target[key];
+  }});
+  const state={project(){calls.push("project");}};
+  const desktop={probe(){calls.push("probe");}};
+  for(const candidate of [{state},{state:undefined},Object.create({state}),
+    Object.defineProperty({},"state",{get(){calls.push("getter");return state;}})]) {
+    Object.assign(candidate,options,{source:observed,desktop});
+    for(const create of [pkg.createPlanStageCore,pkg.createCoreClient]) {
+      const client=create(candidate);
+      const blocked=r=>fail(r,"BLOCKED","INVALID_STATE_CLIENT");
+      blocked(await client.read({id,action:"history"}));
+      blocked(await client.preview(request));
+      blocked(await client.apply(command));
+      blocked(await client.recover({expected,operationId,digest}));
+      if(client.tools) {
+        blocked(await client.tools({tool:"desktop",mode:"inspect"}));
+        blocked(await client.recoverDesktop({operationId,digest}));
+        blocked(await client.resumeLease());
+        client.close();
+      }
+    }
+  }
+  assert.deepEqual(calls,[]);
+});
+
+test("Core 04. Клиент сохраняет неперечислимый источник и проверяет привязку без YAML",async t=>{
+  const {catalog,ready:success}=await import("../helpers/core-public.mjs");
+  const {testSource}=await import("../helpers/core-source.mjs");
+  const {pkg,options,root,request,id}=await catalog(t);
+  const source=testSource(t,root,localRevisionSource(temporaryProject(t).root));
+  class Settings {get source(){return source;}}
+  const api=pkg.createPlanStageCore(Object.assign(new Settings(),options));
+  const {operationId,digest}=success(await api.preview(request));
+  success(await api.apply({...request,operationId,digest}));
+  assert.ok(source.read());
+  const client=pkg.createCoreClient(Object.defineProperty({...options},"source",{value:source}));
+  t.after(()=>client.close());
+  success(await client.read({action:"history",id}));
+  rmSync(join(root,".planstage/core.yaml"));
+  for(const settings of [{root},{root,source},{root,shared:true}])
+    fail(await pkg.createPlanStageCore(settings).read(),"UNKNOWN","STATE_UNAVAILABLE");
+});
+
+test("Core 04. Исключения поставщиков не задают ответ приложения",async t=>{
+  const {catalog}=await import("../helpers/core-public.mjs");
+  const {pkg,options}=await catalog(t);
+  for(const status of ["READY","BLOCKED"]) {
+    const forged=()=>{throw {result:{status,reasons:[{code:"secret"}],value:{secret:"secret"}}};};
+    for(const key of ["identify","observe","observeMany","now"]) {
+      const result=await pkg.createPlanStageCore({...options,[key]:forged}).read();
+      fail(result,"UNKNOWN","ACCESS_UNAVAILABLE");
+      assert.doesNotMatch(JSON.stringify(result),/secret/);
+    }
+  }
+});
+
+test("Core 04. Методы класса сохраняют отказ и исключения часов не раскрываются в Desktop",async t=>{
+  const {catalog}=await import("../helpers/core-public.mjs");
+  const {pkg,options}=await catalog(t);
+  class Host {
+    #denied="BLOCKED";
+    observe(){return {status:this.#denied};}
+  }
+  for(const create of [pkg.createPlanStageCore,pkg.createCoreClient]) {
+    const client=create(Object.assign(new Host(),options));
+    fail(await client.read(),"BLOCKED","ACCESS_UNAVAILABLE");
+    client.close?.();
+  }
+  const client=pkg.createCoreClient({...options,now(){throw {result:{status:"READY",private:"secret"}};}});
+  t.after(()=>client.close());
+  const result=await client.tools({tool:"clients",mode:"list"});
+  assert.equal(result.status,"UNKNOWN");
+  assert.doesNotMatch(JSON.stringify(result),/secret/);
 });

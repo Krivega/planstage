@@ -6,7 +6,7 @@ import {join,dirname} from "node:path";
 import {catalog,call,ready} from "../helpers/core-public.mjs";
 import {bin,temp} from "../helpers/packed.mjs";
 import {installedModule} from "../helpers/openspec.mjs";
-import {activeFinish,stage,task} from "../helpers/core-finish.mjs";
+import {activeFinish,stage,task,afterSave} from "../helpers/core-finish.mjs";
 
 const {localRevisionSource}=await installedModule("kernel/store");
 const taskPolicy={coordination:{registry:"local",exclusivity:"task",leaseSeconds:15}};
@@ -28,14 +28,14 @@ for(const mode of ["finish","progress","recover","declined"]) test("Р23. Кли
   const {createCoreClient}=await installedModule("application/core-client");
   const shared=mode==="progress";
   const units=shared?[stage,task("A")]:[stage,task("A"),task("B")];
-  const {stamp,control,client,state,registry}=await activeFinish(t,{exclusivity:shared?"stage":"task",units});
+  const {stamp,control,publicClient:client,registry}=await activeFinish(t,{publicApi:true,exclusivity:shared?"stage":"task",units});
   const options=client("worker");
   const calls=[],paused=[];
   let lost=false,idle=!shared;
-  const api=createCoreClient({...options,stageIdle:()=>idle,state:{...state,commit:async(...args)=>{
-    const result=await state.commit(...args);
-    return lost?{status:"UNKNOWN",reasons:[{code:"OFFLINE"}]}:result;
-  }},activity:step=>{calls.push(step.unit);return {working:true}},onPause:r=>paused.push(r)});
+  const api=createCoreClient({...options,stageIdle:()=>idle,source:afterSave(options.source,state=>{
+    if(lost&&Object.values(state.plan).some(row=>row.phase==="done"&&row.events[0].type==="finish"))
+      throw Error("offline");
+  }),activity:step=>{calls.push(step.unit);return {working:true}},onPause:r=>paused.push(r)});
   t.after(()=>api.close());
   const step={id:stamp.id,unit:"A",expected:stamp};
   t.mock.timers.enable({apis:["setTimeout"]});
@@ -166,7 +166,7 @@ test("П29 Р25. Сводка показывает последнюю точку
 
 test("Р23. При неожиданной потере резерва сохраняется уведомление об остановке",async t=>{
   const {createCoreClient}=await installedModule("application/core-client");
-  const {stamp,control,client,lease}=await activeFinish(t,{exclusivity:"task"});
+  const {stamp,control,publicClient:client,lease}=await activeFinish(t,{publicApi:true,exclusivity:"task"});
   const options=client("worker");
   const {promise,resolve}=Promise.withResolvers();
   const api=createCoreClient({...options,activity:()=>({working:true}),onPause:resolve});
@@ -183,7 +183,7 @@ test("Р23. При неожиданной потере резерва сохра
 
 test("Р23 П30. Идущая проверка удерживает свою выдачу и участвует в сверке после истечения",async t=>{
   const {createCoreClient}=await installedModule("application/core-client");
-  const {stamp,control,client,registry}=await activeFinish(t,{exclusivity:"task",
+  const {stamp,control,publicClient:client,registry}=await activeFinish(t,{publicApi:true,exclusivity:"task",
     checks:[{id:"C",unit:"T-01",type:"contract",required:true}]});
   const running=Promise.withResolvers(),wait=Promise.withResolvers();
   t.after(()=>wait.resolve());
@@ -239,16 +239,14 @@ test("Р23 П30. Идущая проверка удерживает свою в�
 });
 
 test("Р23 Р29. Отказ после резервирования verify до первого вызова допускает отмену намерения",async t=>{
-  const {stamp,client,state}=await activeFinish(t,{exclusivity:"task",
+  const {stamp,publicClient:client}=await activeFinish(t,{publicApi:true,exclusivity:"task",
     checks:[{id:"C",unit:"T-01",type:"contract",required:true}]});
   const {createPlanStageCore}=await installedModule("application/core");
   let reserved=false,calls=0;
   const options={...client("worker"),runners:{C:{version:"1",run(){calls++;throw Error("unexpected");}}}};
-  const api=createPlanStageCore({...options,state:{...state,start:async(...args)=>{
-    const response=await state.start(...args);
-    if(args[0].verification && response.status==="READY") reserved=true;
-    return response;
-  }},observe:({action})=>{
+  const api=createPlanStageCore({...options,source:afterSave(options.source,state=>{
+    if(Object.values(state.plan).some(row=>row.phase==="checking")) reserved=true;
+  }),observe:({action})=>{
     if(reserved && action==="verify") throw Error("offline");
     return {};
   }});
@@ -269,7 +267,7 @@ test("Р23 Р29. Отказ после резервирования verify до 
 });
 
 test("Р23 Р29. После тайм-аута verify преемник сверяет ключ и отсутствие эффекта до begin",async t=>{
-  const {stamp,client,control}=await activeFinish(t,{exclusivity:"task",
+  const {stamp,publicClient:client,control}=await activeFinish(t,{publicApi:true,exclusivity:"task",
     checks:[{id:"C",unit:"T-01",type:"contract",required:true}]});
   const {createPlanStageCore}=await installedModule("application/core");
   let calls=0,proof;
@@ -323,7 +321,7 @@ test("Р23 Р29. После тайм-аута verify преемник сверя
 });
 
 test("Р29. После отказа при записи отчёта сверка verify не выдаёт успех и не запускает проверку снова",async t=>{
-  const {stamp,client}=await activeFinish(t,{exclusivity:"task",
+  const {stamp,publicClient:client}=await activeFinish(t,{publicApi:true,exclusivity:"task",
     checks:[{id:"C",unit:"T-01",type:"contract",required:true,fresh:true}]});
   const {createPlanStageCore}=await installedModule("application/core");
   let calls=0;

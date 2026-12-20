@@ -1,3 +1,4 @@
+import {CoreRefusal} from "../kernel/refusal.mjs";
 import {snapshotEntries} from "../kernel/revisions.mjs";
 import {closeSync,fstatSync,fsyncSync,lstatSync,mkdirSync,openSync,readFileSync,readdirSync,
   realpathSync,renameSync,unlinkSync,writeFileSync} from "node:fs";
@@ -9,7 +10,7 @@ import {policyProof,readBoundProject} from "../kernel/project.mjs";
 import {replace} from "../storage/transactions.mjs";
 
 export function requireChange(condition,code,message=code) {
-  if(!condition) throw Object.assign(Error(message),{result:{status:"BLOCKED",reasons:[{code,message}]}});
+  if(!condition) throw new CoreRefusal({status:"BLOCKED",reasons:[{code,message}]},message);
 }
 
 export function changeFiles(dir) {
@@ -114,7 +115,7 @@ export function verifyCurrent(options,binding,snapshot,phase) {
   const {before,after,choice}=snapshot;
   const {store,changeDir,id}=binding;
   const config=readBoundProject(options,binding);
-  if(config.status!=="READY") throw Object.assign(Error(),{result:config});
+  if(config.status!=="READY") throw new CoreRefusal(config);
   if(phase!=="after") requireChange(policyProof(options,config.value)===choice.policy,"POLICY_CHANGED");
   requireChange(bindingInputs(binding)===choice.controls,"OPENSPEC_CHANGED");
   requireChange(realpathSync(binding.source)===binding.source && sha256(readFileSync(binding.source))===choice.proof.schemaHash,

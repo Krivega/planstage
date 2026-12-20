@@ -1,3 +1,4 @@
+import {CoreRefusal} from "../kernel/refusal.mjs";
 import {lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {dirname, join, resolve, relative, sep} from "node:path";
@@ -13,10 +14,9 @@ const clients=new WeakMap();
 export const bindingOptions=binding=>clients.get(binding);
 
 const failure=(status,code,message)=>({status,reasons:[{code,message}]});
-class BindingError extends Error {
+class BindingError extends CoreRefusal {
   constructor(code,message,status="BLOCKED") {
-    super(message);
-    this.result=failure(status,code,message);
+    super(failure(status,code,message),message);
   }
 }
 function check(ok,message,code="OPENSPEC_BINDING") {

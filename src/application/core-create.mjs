@@ -1,3 +1,4 @@
+import {CoreRefusal,refusalOf} from "../kernel/refusal.mjs";
 import {confirmProposal,conditionsOf} from "../kernel/policy.mjs";
 import {savedMigration,replacementBase} from "../kernel/migration.mjs";
 import {randomUUID} from "node:crypto";
@@ -19,12 +20,12 @@ import {lockedChange} from "../storage/transactions.mjs";
 const ok=value=>({status:"READY",value});
 const same=(a,b)=>digest(a)===digest(b);
 function unwrap(result) {
-  if(result.status!=="READY") throw Object.assign(Error(),{result});
+  if(result.status!=="READY") throw new CoreRefusal(result);
   return result.value;
 }
 async function attempt(run) {
   try {return await run();}
-  catch(error) {return error.result??failure("CHANGE_UNAVAILABLE","UNKNOWN","Не удалось сверить изменение. Проверьте исход операции.");}
+  catch(error) {return refusalOf(error)??failure("CHANGE_UNAVAILABLE","UNKNOWN","Не удалось сверить изменение. Проверьте исход операции.");}
 }
 
 function changeKey(options,id) {

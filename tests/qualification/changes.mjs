@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import {join} from 'node:path'
 import {readFileSync} from 'node:fs'
 import {apply,change,expect,project,sha,snapshot} from './project.mjs'
+import {testSource} from '../helpers/core-source.mjs'
 
 const prefix='# Session Specification\n\n## Purpose\nThe session timer protects inactive sessions and controls expiry.\n\n## Requirements\n\n'+
   '### Requirement: Retain\nThe system SHALL keep the neighbouring rule.\n\n#### Scenario: Keep\n- **WHEN** a timer changes\n- **THEN** retain this rule\n\n'
@@ -128,7 +129,7 @@ export async function publication(root,scenario,api) {
   const id='publish',base='a'.repeat(40),head='b'.repeat(40)
   const external=scenario==='external'
   const state={data:null,lookups:0,writes:0}
-  const source={
+  const source=testSource(undefined,root,{file:'memory://publication',
     read:()=>structuredClone(state.data),
     time:Date.now,observeTime:(now,floor)=>now>=floor,
     compareAndSwapTimed(expected,prepare){
@@ -138,7 +139,7 @@ export async function publication(root,scenario,api) {
       return true
     },
     compareAndSwap(expected,next){return source.compareAndSwapTimed(expected,()=>next)}
-  }
+  },'demo')
   const client={assess(origin,{after},publication,files){
       if(files) for(const row of after) assert.equal(sha(files[row.path]),row.sha256)
       return {result}
