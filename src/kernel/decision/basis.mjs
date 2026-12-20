@@ -1,3 +1,4 @@
+import { branchRef } from "./git.mjs"
 import { syncStatus } from '../planning/preparation.mjs'
 import { digest } from '../hash.mjs'
 import { descendants, acceptanceScope, changeApproval, compareDecisionTimes, matchesChange, hash, outcome, own, policyIdentity, sameScope, text, validApprovalFields, validTime } from './common.mjs'
@@ -417,11 +418,44 @@ export function outcomeTarget(plan,subject) {
 
 // Участник и исходный коммит относятся к поставке, а не к последней
 // проверке сохранности результата. Смена вершины не меняет их задним числом.
-export function preservedDeliveries(initial,current,route,publication,rule) {
+export function preservedDeliveries(initial,current,route,publication,rule,correction,deferred=[]) {
   const identity=proof=>pick(proof,['id','input','source','author','server','part','target','basis','position','from'])
-  if (digest(initial.deliveries.map(identity))!==digest(current.deliveries.map(identity))) return false
-  if (route.mode==='local') return true
-  return current.deliveries.every((row,i)=>row.target!==route.target ||
-    initial.deliveries[i].head===route.base && row.head===publication.head &&
-    (!rule.exactHead || row.output===publication.head))
+  const matches=(proof,key)=>proof.id===key?.id && proof.input===key?.input
+  const joint=route.mode==='included'
+  const carrier=proof=>joint && proof.part===route.carrier && proof.target===route.target
+  const original=joint && {id:route.provider==='mr'?String(publication.iid):
+    route.provider==='git'?publication.input:publication.reference,input:publication.input}
+  let replaced=false,found=false
+  for(const proof of current.deliveries) {
+    const {part,target}=proof
+    const prior=initial.deliveries.find(p=>p.part===part && p.target===target)
+    const delayed=deferred.find(p=>p.part===part && p.target===target)
+    const shared=carrier(proof)
+    const corrected=correction && part===correction.part && target===correction.target
+    if(shared) {
+      found=true
+      if(route.provider==='mr' && (proof.server!==publication.server ||
+          !['gitlab','github','external'].includes(proof.source))) return false
+      if(!corrected && (!matches(proof,original) || proof.output!==publication.merge ||
+          proof.sourceBranch && (!publication.source || branchRef(proof.sourceBranch)!==branchRef(publication.source)))) return false
+    } else if(!prior) {
+      // Дополнительные цели единой поставки подтверждаются самостоятельно.
+      if(!joint || part!==route.carrier || delayed && !corrected && !matches(proof,delayed)) return false
+    } else if(!corrected && digest(identity(prior))!==digest(identity(proof))) return false
+    if(corrected) {
+      const previous=shared?original:prior??delayed
+      if(!previous?.input || !matches(previous,correction.replaces) ||
+          !matches(proof,correction.replacement) || previous.input===proof.input ||
+          previous.id===proof.id || proof.head!==correction.head) return false
+      replaced=true
+    }
+    if(route.mode==='local'||route.mode==='external') continue
+    if(target===route.target && (proof.head!==publication.head || prior && prior.head!==route.base ||
+        rule.exactHead && proof.output!==publication.head)) return false
+    if(!shared && (route.mode==='mr' || route.provider==='mr') &&
+        proof.server===publication.server && proof.id===String(publication.iid)) return false
+    if(!shared && [proof.input,proof.output].includes(publication.merge)) return false
+  }
+  return (!joint || found) && (!correction || replaced) && initial.deliveries.every(
+    p=>current.deliveries.some(q=>p.part===q.part && p.target===q.target))
 }

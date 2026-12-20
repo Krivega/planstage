@@ -360,7 +360,8 @@ export function bindParts(plan,parts) {
   return parts.map(part=>({...part,basis:deliveryBasis(plan,part),now:plan.now,
     project:plan.stamp.project,...(plan.planPublication && {planPublication:plan.planPublication}),rule,heads:plan.facts?.targetHeads,
     ...(confirmed && {ciContract:'source-sha-v1'}),
-    ...(carrier===part.id && {materials:plan.stamp.intent})}))
+    ...(part.beforeMerge && {targets:part.beforeMerge}),
+    ...(carrier===part.id && !part.beforeMerge && {materials:plan.stamp.intent})}))
 }
 
 function verifyDelivery(part,row,target,need) {
@@ -423,6 +424,7 @@ export function verifyParts(parts,observations) {
           used.add(key)
         }
         proofs.push({part:part.id,target,id,source,server,author,input,output,observedAt,basis,units,results,
+          ...(row.sourceBranch && {sourceBranch:row.sourceBranch}),
           ...(source==='manual' && {reason:row.reason,reference:row.reference}),
           from,position,head:own(part.heads,target),observation:digest({...row,observedAt:undefined})})
       }

@@ -129,7 +129,7 @@ test("P20 P23 P33. Во внешнем store только complete меняет 
 test("P32 P35 R29. Потеря ответа публикации. Другой сеанс проверяет внешнюю запись и не повторяет эффект",async t=>{
   const {activeFinish,stage,task,publicOptions}=await import("../helpers/core-finish.mjs");
   const {createPlanStageCore}=await import(pathToFileURL(join(bin,"../../dist/index.js")));
-  const {publicClient:client,clone,stamp,root}=await activeFinish(t,{publicApi:true,units:[stage,task("T")]});
+  const {publicClient:client,clone,stamp,root}=await activeFinish(t,{publicApi:true,units:[stage,task("T")],settings:{closure:{publication:"git",target:"main"}}});
   const base="a".repeat(40),merge="b".repeat(40),head="c".repeat(40),id=stamp.id;
   let calls=0,published,patch;
   const publication={

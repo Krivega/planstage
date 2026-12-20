@@ -83,13 +83,15 @@ const constraints=fields({review,allowedTypes:list(workType),
   checks:fields({rules:checks,policy:checkPolicy}),complete:requirements});
 const route=["epic","stageTarget","epicMerge","integrationRequired"];
 const delivery={...deliveryFields,epic:text,stageTarget:text,
-  epicMerge:one("mr","git","none"),integrationRequired:flag,targets:rows({id:text,required:flag}),
+  epicMerge:one("mr","git","none"),integrationRequired:flag,targets:rows({id:text,required:flag,afterIntegration:flag}),
   groups:list(list(validId,1),1),parts:list(validId,1)};
+const publicationTarget=v=>text(v)&&validBranch(v.replace(/^refs\/heads\//,""));
 const settings={
   execution:fields({dependency,size:limits(size)}),
   checks:fields({policy:checkPolicy,verifyImplementation:flag,exactBuild:flag}),
   review:(v,p)=>v?.mode==="full"?fields({mode:one("full")})(v,p):review(v,p),
-  planning:fields({publication:one("local","git","mr","included"),target:v=>text(v)&&validBranch(v.replace(/^refs\/heads\//,""))}),
+  planning:fields({publication:one("local","git","mr","included"),target:publicationTarget}),
+  closure:fields({publication:one("local","git","mr","included","external"),target:publicationTarget}),
   delivery:fields(delivery),
   acceptance:fields({mode:one("none")}),
   complete:fields({enabled:flag,require:requireList,verifyBeforeReceipt:flag})
@@ -148,10 +150,38 @@ export function validateSavedGraph(graph) {
         "settings.planning.publication — требуется однозначная первая поставка","PLAN_CARRIER_REQUIRED");
     }
   }
+  if(graph.settings.delivery.targets?.some(t=>t.afterIntegration))
+    need(graph.settings.closure?.publication==="included" && graph.settings.delivery.strategy==="plan" &&
+      !["mr","git"].includes(graph.settings.delivery.epicMerge),"settings.delivery.targets.afterIntegration");
+  if(graph.settings.closure) {
+    const {publication,target}=graph.settings.closure;
+    const d=graph.settings.delivery;
+    need(publication,"settings.closure.publication");
+    if(["git","mr"].includes(publication))
+      need(publicationTarget(closureSettings(graph.settings).target),"settings.closure.target");
+    else need(target===undefined,"settings.closure.target");
+    if(publication==="included") {
+      need(["git","mr"].includes(d.epicMerge) || d.strategy==="plan",
+        "settings.closure.publication — требуется итоговая интеграция или единая поставка","CLOSURE_CARRIER_REQUIRED");
+      if(d.strategy==="plan") for(const unit of graph.units) for(const dep of unit.dependsOn??[])
+        need((dep.condition??graph.settings.execution.dependency)!=="delivered",
+          "units.dependsOn / settings.closure.publication","DEPENDENCY_CYCLE");
+    }
+  }
   if(graph.settings.delivery.strategy==="none")
     for(const unit of graph.units) for(const dep of unit.dependsOn??[])
       need((dep.condition??graph.settings.execution.dependency)!=="delivered","units.dependsOn / settings.delivery.strategy");
 }
+
+// Вычисляем наследуемую цель при чтении, чтобы явный выбор ветки отличался
+// от значения по умолчанию после смены маршрута или сброса эпика.
+export function closureSettings({closure,delivery={}}) {
+  const publication=closure?.publication??"local";
+  if(publication==="local" || publication==="external") return {publication};
+  const target=delivery.epicMerge==="none"?delivery.stageTarget:delivery.target;
+  return {publication,target:closure?.target??target};
+}
+
 export function validateDeliverySettings(d) {
   need(fields(delivery,["strategy"])(d,"settings.delivery"),"settings.delivery");
   if(d.strategy==="none") return need(Object.keys(d).length===1,"settings.delivery.strategy");
@@ -192,7 +222,7 @@ function overlay(target,patch,sources,source,prefix="") {
       sources[key]=source;
       continue;
     }
-    const mode=key==="settings.delivery"?"strategy":key==="settings.planning"?"publication":undefined;
+    const mode=key==="settings.delivery"?"strategy":["settings.planning","settings.closure"].includes(key)?"publication":undefined;
     if(!record(target[name])||prefix==="settings.execution.size"||prefix==="settings.review"||
       (key==="settings.review" && target[name]?.mode==="full")||
       (mode && mode in value && value[mode]!==target[name][mode])){

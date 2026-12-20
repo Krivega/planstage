@@ -1,3 +1,4 @@
+import {preparingArchive} from "../kernel/decision/acceptance.mjs";
 import {pendingCI} from "./core-ci.mjs";
 import {observeDeliveries} from "./core-delivery.mjs";
 import {CoreRefusal,refusalOf} from "../kernel/refusal.mjs";
@@ -227,6 +228,10 @@ export async function activeWork(options,input,context,recovery,purpose="begin",
   }
   checkActive(options,plan,choice);
   if(savedResults) plan.results=savedResults;
+  if(purpose==="complete" && effective.settings.closure?.publication==="included") {
+    const {epicMerge}=effective.settings.delivery;
+    plan[preparingArchive]=["mr","git"].includes(epicMerge)?"@integration":"plan";
+  }
   await observeDeliveries(options,plan,purpose);
   return {plan,view,registry,snapshot,choice,events,binding};
 }

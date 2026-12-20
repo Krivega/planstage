@@ -23,7 +23,7 @@ const ok=value=>({status:"READY",value});
 const cancel=(o,expected,extra={})=>previewCancellation(o,{expected,action:"cancel",reason,...extra});
 const finish=async(o,expected)=>ready(await applyFinish(o,ready(await prepareFinish(o,{expected,unit:"T"})))).stamp;
 async function example(t,plain=false) {
-  const f=await activeFinish(t,{plain,units:[stage,task("T")]});
+  const f=await activeFinish(t,{plain,units:[stage,task("T")],settings:plain?undefined:{closure:{publication:"git",target:"main"}}});
   const o=f.client("first");
   const expected=await finish(o,f.stamp);
   const control={calls:0};
@@ -347,4 +347,20 @@ test("IV-6 P38 ручные отметки без finish после отмены
   assert.equal(result.reasons[0].code,"TASK_CHANGED");
   assert.equal(f.read(o).toString(),edited);
   assert.equal(ready(await f.state.inspect(f.stamp)).status,"cancelled");
+});
+
+test("06. После отмены included отдельная публикация архива выбирается явно",async t=>{
+  const settings={delivery:{strategy:"plan",provider:"git",target:"main"},closure:{publication:"included"}};
+  const f=await activeFinish(t,{plain:true,archiveRequired:false,units:[stage,task("T")],settings});
+  const o=f.client("first");
+  const stopped=await applyCancellation(ready(await cancel(o,f.stamp)),o);
+  status(stopped,"READY");
+  const preview=()=>previewCancelledArchive(o,stopped.stamp);
+  assert.equal((await preview()).reasons[0].code,"CLOSURE_CARRIER_REQUIRED");
+  o.archiveFacts={...o.archiveFacts,cancelledPublication:"local"};
+  const {request,bundle,route}=ready(await preview());
+  assert.equal(route.mode,"local");
+  const archived=await advanceCancelledArchive(request,bundle,o);
+  status(archived,"READY");
+  assert.equal(archived.receipt,undefined);
 });

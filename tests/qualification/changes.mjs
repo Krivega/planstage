@@ -162,7 +162,9 @@ export async function publication(root,scenario,api) {
     observe:()=>state.revoked?{status:"BLOCKED"}:{}})
   put('src/timer','timeout=30')
   const core=api.createPlanStageCore(connect())
-  const draft=await apply(core,change(put,id,units))
+  const inputPlan=change(put,id,units)
+  if(external) inputPlan.graph.settings={closure:{publication:'git',target:'main'}}
+  const draft=await apply(core,inputPlan)
   const active=await apply(core,{id,action:'activate',expected:draft.stamp})
   const done=await apply(core,{id,action:'finish',unit:'S',expected:active.stamp})
   const input={id,action:'complete',expected:done.stamp}

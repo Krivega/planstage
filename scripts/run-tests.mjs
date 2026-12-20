@@ -5,7 +5,7 @@ import { constants, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { completeProfile } from "../tests/bench/compare.mjs";
-import { preparePackage } from "../tests/helpers/package-fixture.mjs";
+import { preparePackage, candidateArchive } from "../tests/helpers/package-fixture.mjs";
 import { needsPackage, profiles, schedule, suiteFiles } from "./test-suite.mjs";
 
 const reporter = new URL("../tests/bench/test-profile.mjs",import.meta.url).href;
@@ -24,10 +24,13 @@ function metadata(root,files) {
 }
 
 export async function runSuite({root=process.cwd(),files,concurrency=4,profilePath,build=false,stdio='inherit',
-  tempRoot=tmpdir(),packageRoot=root,prepare,durations}) {
+  tempRoot=tmpdir(),packageRoot=root,prepare,durations,acceptance}) {
   const start = performance.now();
   if (!files.length || new Set(files).size!==files.length || !Number.isSafeInteger(concurrency) || concurrency<1)
     throw Error("Нужны уникальные файлы и положительное число процессов");
+  const candidate=candidateArchive();
+  if(candidate && !acceptance) throw Error("Для проверки готового архива укажите --acceptance B");
+  if(acceptance && (!candidate || acceptance!=="B")) throw Error("Приёмка B требует архив и SHA-256");
   const env = {...process.env};
   const parentCounters = env.PLANSTAGE_TEST_COUNTS;
   delete env.NODE_TEST_CONTEXT;
@@ -65,14 +68,14 @@ export async function runSuite({root=process.cwd(),files,concurrency=4,profilePa
   let report;
   try {
     if (profilePath) writeFileSync(profilePath,JSON.stringify({complete:false}));
-    if (build) {
+    if (build && !candidate) {
       const code = await execute(["scripts/build.mjs","-p","tsconfig.json"]);
       if (code) return code;
     }
     const prepared = performance.now();
     times.build = prepared-start;
     const info = profilePath && metadata(root,files);
-    if (prepare ?? (files.length>concurrency && files.filter(f=>needsPackage(root,[f])).length>concurrency)) {
+    if (candidate || (prepare ?? (files.length>concurrency && files.filter(f=>needsPackage(root,[f])).length>concurrency))) {
       const dir = join(temp,"installed");
       mkdirSync(dir);
       const {sha256} = preparePackage(packageRoot,dir);
@@ -90,12 +93,16 @@ export async function runSuite({root=process.cwd(),files,concurrency=4,profilePa
     const results = await Promise.allSettled(batches.map(async (batch,i)=>{
       const events = join(temp,"events-"+i+".json");
       const flags = [
+        ...(acceptance ? ["--test-name-pattern=^Приёмка "+acceptance+"[.]"] : []),
         ...(env.PLANSTAGE_TEST_COUNTS ? ["--import",new URL("../tests/bench/npm-counts.mjs",import.meta.url).href] : []),
         "--test-reporter=spec","--test-reporter-destination=stdout",
         "--test-reporter="+reporter,"--test-reporter-destination="+events];
       const code = await execute(["--test","--test-concurrency="+(durations?1:concurrency),...flags,...batch]);
       if (signal) return {code};
       const {cases,summary,order,finished,durations:measured} = JSON.parse(readFileSync(events,"utf8"));
+      if (acceptance && code===0 && !cases.some(c=>c.outcome==="PASS" &&
+          JSON.parse(c.key)[1][0].startsWith("Приёмка "+acceptance+".")))
+        throw Error("Сценарий приёмки не выполнен");
       const complete = code===0 && finished && summary?.success===true &&
         summary.counts.tests===cases.length && batch.length===Object.keys(measured).length &&
         batch.every(file=>Object.hasOwn(measured,file));
@@ -122,7 +129,7 @@ export async function runSuite({root=process.cwd(),files,concurrency=4,profilePa
       const events = readFileSync(counters,"utf8");
       if (parentCounters) appendFileSync(parentCounters,events);
       const preparedCount = info.packageSHA256 ? 1 : 0;
-      const packages = {pack:preparedCount,install:preparedCount,copies:0};
+      const packages = {pack:candidate?0:preparedCount,install:preparedCount,copies:0};
       for (const line of events.split("\n")) if (line) packages[line]++;
       report = {...info,groups,cases,summary,durations:measured,files,concurrency,complete,times,packages};
       if (!complete) return code || 1;
@@ -152,13 +159,17 @@ async function main() {
   const output = option("--output");
   if (flag("--profile") && !output) throw Error("Укажите --output PATH");
   const group = option("--group");
+  const acceptance = option("--acceptance");
   const concurrency = Number(option("--workers") ?? 4);
   const timings = option("--timings");
   const history = timings && JSON.parse(readFileSync(timings,"utf8"));
   const durations = completeProfile(history) ? history.durations : undefined;
   if (timings && !durations) console.warn("Нет полного профиля, используется порядок Node");
   let files = all;
-  if (flag("--affected")) {
+  if(acceptance) {
+    if(args.length || group) throw Error("Запускайте приёмку отдельно");
+    files=["tests/e2e/core-installed.test.mjs"];
+  } else if (flag("--affected")) {
     const {changedPaths,selectTests} = await import("./affected-tests.mjs");
     const base = option("--base");
     const list = flag("--list");
@@ -185,7 +196,7 @@ async function main() {
     if (args.shift()!=="--files" || args.some(f=>!all.includes(f))) throw Error("Проверьте выбор тестов");
     files = [...new Set(args)];
   }
-  process.exitCode = await runSuite({files,durations,concurrency,profilePath:output && resolve(output),build:true});
+  process.exitCode = await runSuite({files,durations,concurrency,acceptance,profilePath:output && resolve(output),build:true});
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href===import.meta.url) await main();

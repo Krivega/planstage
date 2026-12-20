@@ -4,7 +4,7 @@ import {join} from "node:path";
 import {mkdirSync,writeFileSync,readFileSync} from "node:fs";
 import {installedModule,temporaryProject} from "../helpers/openspec.mjs";
 
-const {resolveSettings,measureSize}=await installedModule("kernel/settings");
+const {resolveSettings,measureSize,closureSettings}=await installedModule("kernel/settings");
 const {readProjectConfig,readStageGraph}=await installedModule("kernel/project");
 const {initializeProjectConfig}=await installedModule("application/core-setup");
 const {sha256}=await installedModule("kernel/hash");
@@ -586,4 +586,68 @@ test("Core 05. Ветки поставки проверяются до акти�
   for(const patch of [{target:"a b"},{targets:[{id:"..",required:true}]},
     {epic:"-bad",stageTarget:"-bad",epicMerge:"mr"}])
     blocked(resolve({},{delivery:{...stage,provider:"gitlab",...patch}}),"INVALID_SETTINGS");
+});
+
+test("Core 06. Публикация архива наследует конечную цель и сбрасывает чужую ветку",()=>{
+  const legacy=ready(resolve({},{}));
+  assert.deepEqual(closureSettings(legacy.settings),{publication:"local"});
+  assert.equal(Object.hasOwn(legacy.graph.settings,"closure"),false);
+  const planning={publication:"mr",target:"documents"};
+  const delivery={...stage,epic:"epic",stageTarget:"epic",epicMerge:"none"};
+  const defaults={planning,delivery,closure:{publication:"mr",target:"archive"}};
+  const base=ready(resolve(defaults,{}));
+  const revise=settings=>resolveSettings(project,base.graph,{settings});
+  assert.deepEqual(closureSettings(base.settings),defaults.closure);
+  assert.deepEqual(closureSettings(ready(revise({delivery:{epic:null}})).settings),defaults.closure);
+  const inherited=ready(revise({closure:{publication:"git"}}));
+  assert.deepEqual(closureSettings(inherited.settings),{publication:"git",target:"epic"});
+  assert.equal(inherited.sources["settings.closure.target"],undefined);
+  assert.deepEqual(inherited.settings.planning,planning);
+  for(const patch of [{epic:null},{epicMerge:"mr"},{epicMerge:"git"}]) {
+    const next=ready(resolveSettings(project,inherited.graph,{settings:{delivery:patch}}));
+    assert.deepEqual(closureSettings(next.settings),{publication:"git",target:"main"});
+  }
+  for(const publication of ["git","mr"]) {
+    blocked(resolve({planning},{closure:{publication}}));
+    const closure={publication,target:"next"};
+    assert.deepEqual(closureSettings(ready(resolve({planning},{closure})).settings),closure);
+    for(const target of ["","-x","..","a b"]) blocked(resolve({},{closure:{publication,target}}));
+  }
+  for(const publication of ["local","external"]) {
+    const current=ready(revise({closure:{publication}}));
+    assert.deepEqual(current.settings.closure,{publication});
+    assert.deepEqual(closureSettings(current.settings),{publication});
+    blocked(revise({closure:{publication,target:"extra"}}));
+  }
+});
+
+test("Core 06. Совместное закрытие требует единственной итоговой поставки",()=>{
+  const closure={publication:"included"};
+  const plan={...stage,strategy:"plan"};
+  const epic={...stage,epic:"epic",stageTarget:"epic",epicMerge:"mr"};
+  const run=delivery=>resolve({},{closure,delivery});
+  for(const delivery of [stage,{...epic,epicMerge:"none"},{strategy:"none"},
+    {strategy:"manual",provider:"manual"},{...stage,strategy:"incremental",parts:["a","b"]},
+    {...stage,strategy:"group",groups:[["A","B"]]}])
+    blocked(run(delivery),"CLOSURE_CARRIER_REQUIRED");
+  for(const delivery of [plan,epic,{...epic,epicMerge:"git"},{...epic,strategy:"plan"}]) {
+    const current=ready(run({...delivery,targets:[{id:"stable",required:true}]}));
+    assert.deepEqual(closureSettings(current.settings),{publication:"included",target:"main"});
+  }
+  const targets=[{id:"stable",required:true,afterIntegration:true}];
+  ready(run({...plan,targets}));
+  blocked(run({...epic,targets}));
+  blocked(resolve({},{delivery:{...plan,targets}}));
+  const single={...epic,strategy:"plan",epicMerge:"none"};
+  assert.equal(closureSettings(ready(run(single)).settings).target,"epic");
+  blocked(run({...epic,targets:[{id:"refs/heads/main",required:true}]}));
+  blocked(resolve({delivery:plan},{closure:{...closure,target:"main"}}));
+  const units=[{id:"A",kind:"stage",criterion:"A"},{id:"B",kind:"stage",criterion:"B",
+    dependsOn:[{id:"A",condition:"delivered"}]}];
+  const two=delivery=>resolveSettings(project,undefined,{settings:{closure,delivery},units});
+  blocked(two(plan),"DEPENDENCY_CYCLE");
+  ready(two(epic));
+  const joint=ready(resolveSettings(project,undefined,{settings:{planning:{publication:"included"},
+    closure,delivery:plan},units:[units[0]]}));
+  assert.equal(closureSettings(joint.settings).target,"main");
 });

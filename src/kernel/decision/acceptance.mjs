@@ -321,8 +321,22 @@ function outcomeWork(plan,subject,need) {
 
 // Запросы чтения должны учитывать ровно те части, которые потребует
 // приёмка, включая явно ожидаемую необязательную работу.
+// Только внутренняя подготовка комплекта может ждать итогового носителя.
+// Обычный delivery и итоговая приёмка всегда проверяют все части.
+export const preparingArchive=Symbol("preparingArchive")
+function requiredParts(plan,parts) {
+  const carrier=plan[preparingArchive]
+  if(!carrier) return parts
+  const deferred=new Set(plan.effective.settings.delivery.targets?.filter(t=>t.afterIntegration).map(t=>t.id))
+  return parts.flatMap(part=>{
+    if(part.id!==carrier) return [part]
+    const beforeMerge=part.targets.slice(1).filter(t=>!deferred.has(t))
+    return beforeMerge.length?[{...part,beforeMerge}]:[]
+  })
+}
+
 export function outcomeParts(plan) {
-  return outcomeWork(plan,{kind:"plan"},()=>{}).parts
+  return requiredParts(plan,outcomeWork(plan,{kind:"plan"},()=>{}).parts)
 }
 
 function extraConditions(plan,evidence,action,target,need) {
@@ -396,7 +410,7 @@ export function evaluateOutcome(plan,evidence,action,reviewSource) {
   const dependencies=dependencyDeliveries(plan,external,reviewSource)
   if (dependencies.status!=='READY') reasons.push(...dependencies.reasons)
   const {required,controls}=extraConditions(plan,evidence,action,target,need)
-  const delivery=verifyParts(bindParts(plan,parts),evidence)
+  const delivery=verifyParts(bindParts(plan,requiredParts(plan,parts)),evidence)
   if (delivery.status!=='READY') reasons.push(...delivery.reasons)
   if (!parts.length && required.has('delivery')) need(false,'DELIVERY_POLICY')
   const relevant=subject.kind==='plan'?undefined:new Set(['plan',...graph.units.filter(u=>ids.has(u.id)).map(revisionSubject)])
@@ -422,7 +436,7 @@ export function evaluateOutcome(plan,evidence,action,reviewSource) {
   const scope=[subject], votes=[]
   const status=reasons.some(r=>r.status==='BLOCKED')?'BLOCKED':reasons.length?'UNKNOWN':'READY'
   const basis={target,subject,scope,votes,controls,...(reviews.targets?.length && {reviewTargets:reviews.targets,
-    publicationResult:plan.facts.result,publicationBuild:plan.facts.build}),dependencies:dependencies.value,deliveries:delivery.status==='READY'?delivery.value:[],
+    publicationResult:plan.facts.result,publicationBuild:plan.facts.build,...(plan.reviewImpact && {reviewImpact:plan.reviewImpact})}),dependencies:dependencies.value,deliveries:delivery.status==='READY'?delivery.value:[],
     checks:report?.confirmed.filter(row=>applies(row.check)),results:[...ids]}
   return {version:1,status,reasons,coverage:report,subject,target,
     ...(status==='READY' && {basis})}

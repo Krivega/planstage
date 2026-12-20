@@ -28,7 +28,8 @@ async function read(options,request) {
     if(reply?.status==="READY" && reply.value?.observation?.kind==="delivery") return reply;
     if(["BLOCKED","UNKNOWN"].includes(reply?.status)) {
       const code=reply.reasons?.[0]?.code;
-      return failure(/^[A-Z][A-Z_0-9]{0,62}$/.test(code)?code:"DELIVERY_UNAVAILABLE",reply.status);
+      return {...failure(/^[A-Z][A-Z_0-9]{0,62}$/.test(code)?code:"DELIVERY_UNAVAILABLE",reply.status),
+        ...(reply.integrated && {integrated:reply.integrated})};
     }
   } catch { /* Сведения транспорта могут содержать ключи доступа. */ }
   return unknown;
@@ -111,11 +112,26 @@ function requiredParts(plan,all) {
   return [...parts.values()];
 }
 
-export async function observeDeliveries(options,plan,purpose) {
+export async function observeDeliveries(options,plan,purpose,recordIntegrated) {
   const rule=plan.effective.settings.delivery;
-  if(!options.deliverySource || ["manual","none"].includes(rule.strategy) || purpose==="verify") return;
+  if((!options.deliverySource && !recordIntegrated) || ["manual","none"].includes(rule.strategy) || purpose==="verify") return;
   const all=purpose==="complete"||purpose==="delivery";
   const parts=bindParts(plan,requiredParts(plan,all));
+  // Закрепляем только подтверждённую интеграцию. Отсутствие или сбой
+  // CI не отменяет слияние, но по-прежнему запрещает закрытие.
+  async function remember(part,target,head,rows) {
+    if(!recordIntegrated || !rule.targets?.some(t=>t.id===target && t.afterIntegration && t.required)) return;
+    const scoped={...part,targets:[target],heads:{[target]:head},materials:undefined};
+    const verified=verifyParts([scoped],rows);
+    if(verified.status!=="READY" && !verified.reasons.every(r=>/^(JOB|PIPELINE)_/.test(r.code))) return;
+    const row=rows.find(r=>r?.kind==="delivery" && !r.superseded && r.part===part.id && r.target===target);
+    if(row?.integrated===true) await recordIntegrated(part.id,target,row);
+  }
+  if(!options.deliverySource) {
+    for(const part of parts) for(const target of part.targets)
+      await remember(part,target,options.outcomeFacts?.targetHeads?.[target]??part.heads?.[target],options.evidence??[]);
+    return;
+  }
   const successful=[];
   const fingerprint=({head,observation})=>digest({head,observation:{...observation,observedAt:undefined}});
   const targetHeads=Object.create(null),deliveryFailures=Object.create(null),evidence=[];
@@ -124,6 +140,9 @@ export async function observeDeliveries(options,plan,purpose) {
     for(const target of part.targets) {
       const request=requestFor(plan,part,target);
       const result=await read(options,request);
+      const integrated=result.status==="READY"?result.value:result.integrated;
+      if(integrated?.observation) await remember(part,target,integrated.head,[integrated.observation]);
+      if(result.status!=="READY") delete result.integrated;
       if(result.status!=="READY") {
         if(deliveryFailures[part.id]?.status!=="BLOCKED") deliveryFailures[part.id]=result;
         continue;

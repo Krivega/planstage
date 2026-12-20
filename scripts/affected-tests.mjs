@@ -75,6 +75,7 @@ const externalModules = new Set([
   'tests/e2e/core-extension-results.test.mjs:pathToFileURL(join(bin,"../../dist/index.js"))',
   'tests/e2e/core-installed.test.mjs:pathToFileURL(join(bin,"../../dist/index.js"))',
   'tests/e2e/core-installed.test.mjs:pathToFileURL(join(bin,"../..",path))',
+  'tests/e2e/core-installed.test.mjs:pathToFileURL(module)',
   'tests/e2e/core-installed.test.mjs:pathToFileURL(join(copy,"dist/index.js"))',
   'tests/e2e/core-openspec-cli.test.mjs:pathToFileURL(module)',
   'tests/e2e/core-openspec-root.test.mjs:pathToFileURL(module)',

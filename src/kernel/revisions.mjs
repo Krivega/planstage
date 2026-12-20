@@ -2,7 +2,7 @@ import {revisionAfter} from "./lifecycle.mjs";
 import {caseSensitiveRoot} from "./project.mjs";
 import {waitKey} from "./decision/links.mjs";
 import {leaseScope} from "./decision/reservation.mjs";
-import {overlappingPaths} from "./recovery.mjs";
+import {overlappingPaths,publicationIdentity} from "./recovery.mjs";
 import {executableUnits} from "./document.mjs";
 import {cleanupLease,deferWork,checkRegistry,initialRegistry,registryView,leaseTransition,guardPlan,recordAttempts,policyTransition} from "./decision/registry.mjs";
 import {pathParts,safe} from "../config/roots.mjs";
@@ -721,16 +721,30 @@ function clientFor(options,bound) {
           row.closure={stage,prepared:{ref:"sha256:"+sha,sha256:sha}};
         } else if(stage==="waiting") {
           check(prior.stage==="waiting" && text(reference) && (!prior.reference||prior.reference===reference),"STALE_OPERATION");
+          if(update.binding!==undefined) {
+            check(hash(update.binding) && (!prior.binding || prior.binding===update.binding),"STALE_OPERATION");
+            row.closure.binding=update.binding;
+          }
           row.closure.reference=reference;
         } else {
           check(stage==="published" && publication && (!prior.reference || prior.reference===publication.reference) &&
-            (prior.stage!=="published" || prior.publication.merge===publication.merge),"STALE_OPERATION");
+            (!prior.binding || prior.binding===publicationIdentity(publication)) &&
+            (prior.stage!=="published" || prior.publication.merge===publication.merge &&
+              same(prior.publication.origin,publication.origin) && prior.publication.target===publication.target &&
+              prior.publication.base===publication.base &&
+              publicationIdentity(prior.publication)===publicationIdentity(publication)),"STALE_OPERATION");
           if(write) {
             check(prior.stage==="writing" && !request.effect.external,"INVALID_PUBLICATION");
             publication.identities=write();
             check(object(publication.identities),"INVALID_PUBLICATION");
           } else check(prior.stage!=="writing","OUTCOME_UNKNOWN","UNKNOWN");
           row.closure={...prior,stage,publication,reference:publication.reference};
+          if(update.delivery) {
+            const {part,target,id,input}=update.delivery;
+            check(prior.stage==="published" && same(prior.publication,publication) && text(part) &&
+              text(target) && text(id) && text(input) && !prior.deferred?.some(p=>p.target===target),"INVALID_PUBLICATION");
+            row.closure.deferred=[...prior.deferred??[],{part,target,id,input}];
+          }
         }
         return row.closure;
       },verify,true);

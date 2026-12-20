@@ -23,7 +23,8 @@ const effects=({before,after})=>[...new Set([...before,...after].map(e=>e.path))
 async function example(t,{plain=false,delivery,extra=false,exclusivity}={}) {
   const units=[stage,task("T"),...extra?[task("U",{required:false})]:[]];
   const capability={preservation:true,jobs:{test:true}};
-  const f=await activeFinish(t,{plain,units,archiveRequired:!extra,settings:delivery&&{delivery},exclusivity,
+  const f=await activeFinish(t,{plain,units,archiveRequired:!extra,settings:{delivery:delivery??{strategy:"none"},closure:plain?{publication:"local"}:
+      {publication:"git",...(!delivery&&{target:"main"})}},exclusivity,
     deliveryCapabilities:{main:capability,feature:capability}});
   const o=f.client("first");
   const held=exclusivity&&await f.lease(o,f.stamp,"T");
@@ -154,12 +155,15 @@ test("N14 P33 P35 ожидание MR, частичная публикация, 
   link.id=link.input=B;
   status(await run(),"BLOCKED");
   link.id=link.input=A;
+  status(await run(),"BLOCKED");
+  link.output=A;
+  link.preservedAt=B;
   let observed=0;
   const observe=o.publication.observe;
   o.publication.observe=async()=>{if(++observed===2) control.head=C;return observe();};
   assert.notEqual((await run()).status,"READY");
   assert.equal(ready(await state.inspect(expected)).status,"active");
-  o.outcomeFacts.targetHeads.main=link.output=link.jobs[0].revision=C;
+  o.outcomeFacts.targetHeads.main=link.preservedAt=C;
   status(await run(),"READY");
   assert.equal(ready(await state.operation(request)).proof.protocol.publication.head,C);
   assert.equal(control.calls,1);
@@ -305,7 +309,10 @@ test("N14 публикация в stageTarget при epicMerge none, отказ 
   delete o.publication.observe;
   status(await run(),"UNKNOWN");
   o.publication.observe=observe;
-  o.outcomeFacts.targetHeads.feature=o.evidence[0].output=o.evidence[0].jobs[0].revision=B;
+  o.outcomeFacts.targetHeads.feature=o.evidence[0].output=B;
+  status(await run(),"BLOCKED");
+  o.evidence[0].output=A;
+  o.evidence[0].preservedAt=B;
   status(await run(),"READY");
   assert.equal(control.calls,1);
 });

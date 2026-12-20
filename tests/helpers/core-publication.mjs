@@ -4,7 +4,7 @@ import {installedModule} from "./openspec.mjs";
 export async function waiting(t) {
   const {activeFinish,stage,task}=await import("./core-finish.mjs");
   const {createPlanStageCore}=await installedModule("application/core");
-  const {publicClient:client,stamp}=await activeFinish(t,{publicApi:true,units:[stage,task("T")]});
+  const {publicClient:client,stamp}=await activeFinish(t,{publicApi:true,units:[stage,task("T")],settings:{closure:{publication:"git",target:"main"}}});
   const result="a".repeat(64),base="b".repeat(40),id=stamp.id;
   const options=client("first");
   let sent=0,record;

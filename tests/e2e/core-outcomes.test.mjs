@@ -499,9 +499,16 @@ for(const scope of ["unit","stage","plan"]) test("02. Отчёт "+scope+" и п
   request.graph.settings={review:{plan:{required:true},implementation:{independent:true,scope}}};
   const reports=new Map();
   let auto=true;
-  const api=open({publication:{assess:()=>({result:"archive-result"})},reviewSource:target=>{
+  const original="archive-result";
+  let build,updated,result=original;
+  const api=open({outcomeFacts:{result:original},publication:{assess:()=>({result,build})},reviewSource:target=>{
     if(auto && !reports.has(target.kind)) reports.set(target.kind,independent(target));
-    return reports.get(target.kind);
+    const report=reports.get(target.kind);
+    if((build || result!==original) && target.kind==="implementation" && report && report.result!==target.result) {
+      if(auto) updated??=independent(target);
+      return updated??report;
+    }
+    return report;
   }});
   const draft=await call(api,request);
   const {stamp:expected}=await call(api,{action:"activate",id,expected:draft.stamp});
@@ -517,6 +524,18 @@ for(const scope of ["unit","stage","plan"]) test("02. Отчёт "+scope+" и п
   auto=true;
   apiReady(await api.preview(close));
   auto=false;
+  result="changed-result";
+  assert.equal((await api.preview(close)).reasons[0]?.code,"REVIEW_STALE");
+  result=original;
+  build="includes-specs";
+  assert.equal((await api.preview(close)).reasons[0]?.code,"REVIEW_STALE");
+  auto=true;
+  apiReady(await api.preview(close));
+  assert.notEqual(updated.result,reports.get("implementation").result);
+  auto=false;
+  updated.revoked=true;
+  assert.equal((await api.preview(close)).reasons[0]?.code,"REVIEW_REVOKED");
+  build=undefined;
   for(const kind of ["plan","implementation"]) {
     reports.get(kind).revoked=true;
     const view=apiReady(await api.read({id,action:"status"}));
@@ -533,7 +552,10 @@ for(const scope of ["unit","stage","plan"]) test("02. Отчёт "+scope+" и п
   assert.equal((await api.preview(close)).reasons[0]?.code,"REVIEW_STALE");
   auto=true;
   reports.delete("implementation");
+  updated=undefined;
+  build="includes-specs";
   await call(api,close);
+  assert.notEqual(updated.result,reports.get("implementation").result);
   assert.equal(apiReady(await api.read({id,action:"history"})).events.filter(e=>e.type==="finish").length,1);
 });
 

@@ -70,7 +70,8 @@ export function implementationReview(plan,id,source) {
   const inputs=digest({intent:stamp.intent,units:graph.units.filter(u=>members.has(u.id)),
     checks:effective.obligations.checks.filter(c=>!c.unit||members.has(c.unit))});
   const result=digest({members:leaves.map(u=>[u.id,results[u.id]]),
-    ...(scope==="plan" && {result:plan.reviewResult??plan.facts?.result??digest(results)})});
+    ...(plan.reviewImpact && {impact:plan.reviewImpact}),
+    ...(scope==="plan" && {result:plan.facts?.result??digest(results)})});
   const target={project,store,id:stamp.id,generation,revision,kind:"implementation",scope,subject,inputs,result};
   return checkReport(source,target,scope==="plan"?plan.facts:undefined);
 }

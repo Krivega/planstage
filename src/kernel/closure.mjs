@@ -54,6 +54,15 @@ function access(options,expected,policy,identity,action="complete") {
   return who;
 }
 
+// У отменённого плана больше нет итоговой поставки реализации.
+// Отдельный маршрут задаёт клиент явно. Цель Git остаётся прежней.
+function archiveSettings(options,settings,action) {
+  if(action!=="archive" || settings.closure?.publication!=="included") return settings;
+  const publication=options.archiveFacts?.cancelledPublication;
+  requireChange(["local","mr","git","external"].includes(publication),"CLOSURE_CARRIER_REQUIRED");
+  return {...settings,closure:{publication}};
+}
+
 function checkPublication(options,route) {
   const legacy=migration(options);
   if(legacy) unwrap(legacy);
@@ -100,11 +109,15 @@ function publicationSnapshot(options,work,request,bundle,publication,initial,fil
   const snapshot=outcomeSnapshot(work,options);
   snapshot.now=(options.now?.()??new Date()).toISOString();
   snapshot.facts={...snapshot.facts,result,build};
-  // До публикации проверяем реализацию по исходным результатам. Оценка
-  // архива может иметь свой идентификатор даже без изменения результата.
-  if(!initial || (initial.basis.publicationResult===result && initial.basis.publicationBuild===build))
-    snapshot.reviewResult=options.outcomeFacts?.result??digest(work.plan.results);
-  if(publication?.head) {
+  // Без разбивки влияния по задачам повторяем все обязательные ревью
+  // реализации при изменении результата, сборки или исходной поставки.
+  const baseline=options.outcomeFacts?.result??digest(work.plan.results);
+  const changed=initial ? result!==initial.basis.publicationResult || build!==initial.basis.publicationBuild :
+    result!==baseline || build!==options.outcomeFacts?.build;
+  if(changed || publication && assessed.correction)
+    snapshot.reviewImpact=digest({result,build,replacement:publication && assessed.correction?.replacement});
+  else if(initial?.basis.reviewImpact) snapshot.reviewImpact=initial.basis.reviewImpact;
+  if(publication?.head && work.plan.settings.closure?.publication!=="external") {
     const {target,head}=publication;
     const observed=snapshot.facts.targetHeads?.[target];
     requireChange(!observed || observed===head,"PUBLICATION_HEAD");
@@ -112,6 +125,7 @@ function publicationSnapshot(options,work,request,bundle,publication,initial,fil
   }
   if(initial) snapshot.receipt=initial;
   snapshot.reassessment=assessed.reassessment;
+  if(publication && assessed.correction) snapshot.correction=structuredClone(assessed.correction);
   return snapshot;
 }
 
@@ -157,7 +171,7 @@ async function inspectActive(options,request,proposed,closure,prepared,action="c
     }
     const {bundle,after}=prepared??unwrap(await prepareArchive(binding,expected,options,closure,cancelled));
     if(proposed) requireChange(same(bundle,proposed),"STALE_PREVIEW");
-    const route=unwrap(publicationRoute(options,plan.settings.delivery));
+    const route=unwrap(publicationRoute(options,archiveSettings(options,plan.settings,action)));
     checkPublication(options,route);
     if(!cancelled && route.mode!=="local" && typeof options.publication.assess!=="function")
       unwrap(failure("PUBLICATION_IMPACT","UNKNOWN"));
@@ -165,8 +179,9 @@ async function inspectActive(options,request,proposed,closure,prepared,action="c
     const initial=cancelled?undefined:admitted(await clientOutcome(options,input(),evidenceFor(options,plan),"complete"));
     const policy=snapshot.choice.policy;
     const archivedPlan=cancelled?{...plan.effective.graph,stamp:expected,status:plan.status,
-      tasks:plan.tasks,archiveRequired:work.choice.archiveRequired??false}:savedPlan(work);
-    const choice={bundle,route,initial,policy,plan:archivedPlan,identity:plan.identity};
+      planPublication:plan.planPublication,tasks:plan.tasks,archiveRequired:work.choice.archiveRequired??false}:savedPlan(work);
+    const choice={bundle,route,initial,policy,plan:archivedPlan,identity:plan.identity,
+      branch:options.projectBinding.branch};
     if(!cancelled && plan.refreshResults && route.mode==="local")
       choice.reviewFiles=reviewFiles(options,archivedPlan,bundle);
     const hash=closureDigest(choice,request.operationId);
@@ -179,7 +194,7 @@ async function inspectActive(options,request,proposed,closure,prepared,action="c
         requireChange(previous===digest(plan.results),"REVIEW_STALE");
       }
       checkReviewFiles(options,choice);
-      requireChange(same(route,unwrap(publicationRoute(options,plan.settings.delivery))),"PUBLICATION_HEAD");
+      requireChange(same(route,unwrap(publicationRoute(options,archiveSettings(options,plan.settings,action)))),"PUBLICATION_HEAD");
       if(!cancelled) requireChange(same(initial,admitted(evaluateOutcome(input(),evidenceFor(options,plan),"complete",options.reviewSource))),"STALE_PREVIEW");
       verifyArchivePolicy(options,choice);
       return archiveSource(options,binding,bundle);
@@ -215,7 +230,7 @@ async function start(options,request,bundle,action) {
   checkPublication(options,route);
   const original={before,after:encode(trial),choice};
   const checksum=digest(original);
-  const external=route.mode==="git";
+  const external=route.mode!=="local";
   const paths=["openspec/changes/"+bundle.id,bundle.archive,...bundle.specs.map(e=>"openspec/specs/"+e.area)];
   const effect={paths,external,before:bundle.before,after:bundle.after,snapshot:{ref:"sha256:"+checksum,sha256:checksum}};
   const event=coreEvent(request,action,identity.actor,{identity,closure:true,...(action==="archive" && {archive:bundle.archive})});
@@ -246,11 +261,11 @@ async function start(options,request,bundle,action) {
   return unwrap(await state.operation(request));
 }
 
-function checkBinding(options,expected,{policy,plan,route},identity,action) {
+function checkBinding(options,expected,{policy,plan,route,branch},identity,action) {
   access(options,expected,policy,identity,action);
   // Вершина может продвинуться, смена цели требует новой сверки.
-  const current=unwrap(publicationBinding(options,plan.settings.delivery));
-  requireChange(current.mode===route.mode && current.target===route.target,"PUBLICATION_TARGET");
+  const current=unwrap(publicationBinding(options,archiveSettings(options,plan.settings,action)));
+  requireChange(same(current,{...route,base:undefined}) && branch===options.projectBinding.branch,"PUBLICATION_TARGET");
 }
 
 function checkPublished(options,choice,store,publication,checkAccess) {
@@ -266,7 +281,7 @@ function checkPublished(options,choice,store,publication,checkAccess) {
 
 // Восстановление, повторная проверка и приёмка оценивают один и тот же
 // опубликованный результат. Сведения клиента не подменяют замысел и прогресс.
-async function publishedOutcome(options,request,identity,choice,current,publication) {
+async function publishedOutcome(options,request,identity,choice,current,publication,recordIntegrated) {
   const {plan,bundle,initial}=choice;
   const previous=policyMigration(plan.settings,"settings",true);
   if(previous) unwrap(previous);
@@ -282,7 +297,7 @@ async function publishedOutcome(options,request,identity,choice,current,publicat
   work.plan.policyHash=options.policyHash??choice.policy;
   if(options[pendingCI]) work.plan.ciConfirmation=options[pendingCI];
   work.plan.now=(options.now?.()??new Date()).toISOString();
-  await observeDeliveries(options,work.plan,"complete");
+  if(recordIntegrated) await observeDeliveries(options,work.plan,"complete",recordIntegrated);
   const outcome=()=>publicationSnapshot(options,work,request,bundle,publication,initial);
   return {view,outcome};
 }
@@ -308,9 +323,9 @@ export async function publishedWork(options,expected,action) {
   const {publication}=row.closure;
   const check=()=>checkPublished(options,choice,store,publication,checkAccess);
   const refresh=async()=>{
-    if(choice.route.mode==="git") {
+    if(choice.route.mode!=="local") {
       if(!options.publication?.observe) unwrap(failure("PUBLICATION_UNAVAILABLE","UNKNOWN"));
-      const actual=unwrap(await observePublication(options.publication,request,choice.bundle,choice.route,row.closure.reference));
+      const actual=unwrap(await observePublication(options.publication,request,choice.bundle,choice.route,row.closure.reference,undefined,row.closure.binding));
       requireChange(same(publication,actual),"PUBLICATION_HEAD");
     }
     requireChange(same(row,unwrap(await state.operation(request))),"STALE_OPERATION");
@@ -343,10 +358,10 @@ async function finalize(options,request,row,identity) {
   const local=route.mode==="local";
   const checkAccess=()=>checkBinding(options,expected,choice,identity,action);
   checkAccess();
-  const savePending=async reference=>{
-    unwrap(await state.progressClosure(request,progress,{stage:"waiting",reference},guard(checkAccess)));
+  const savePending=async (reference,binding)=>{
+    unwrap(await state.progressClosure(request,progress,{stage:"waiting",reference,binding},guard(checkAccess)));
   };
-  const observe=()=>observePublication(options.publication,request,bundle,route,progress.reference,savePending);
+  const observe=()=>observePublication(options.publication,request,bundle,route,progress.reference,savePending,progress.binding);
   const {store}=await verifiedStore(options);
   requireChange(store===options.projectBinding.store,"INVALID_BINDING");
   if(progress.stage==="writing") {
@@ -408,7 +423,12 @@ async function finalize(options,request,row,identity) {
   if(!local) {
     if(!options.publication?.observe) return failure("PUBLICATION_UNAVAILABLE","UNKNOWN");
     const publication=unwrap(await observe());
-    progress=unwrap(await state.progressClosure(request,progress,{stage:"published",publication},guard(checkAccess)));
+    const separate=plan.planPublication;
+    if(separate && (publication.iid!==undefined && separate.server===publication.server &&
+        separate.id===String(publication.iid) || publication.merge && [separate.input,separate.output].includes(publication.merge)))
+      unwrap(failure("SHARED_DELIVERY"));
+    if(!same(progress.publication??null,publication))
+      progress=unwrap(await state.progressClosure(request,progress,{stage:"published",publication},guard(checkAccess)));
   }
   const {publication}=progress;
   const checkFiles=()=>checkPublished(options,choice,store,publication,checkAccess);
@@ -422,24 +442,37 @@ async function finalize(options,request,row,identity) {
     unwrap(await state.commit(row.request,row.events,proof,guard(checkFiles)));
     return unwrap(await state.outcome(expected,request.operationId));
   }
-  const {outcome}=await publishedOutcome(options,request,identity,choice,current,publication);
+  // Дополнительная зависимая цель впервые видна после слияния. Даже
+  // при неуспешном CI её исходный MR нельзя подменить следующим.
+  async function recordIntegrated(part,target,{id,input}) {
+    if(route.carrier!==part || !plan.settings.delivery.targets?.some(t=>
+      t.id===target && t.required && t.afterIntegration) || progress.deferred?.some(p=>p.target===target)) return;
+    const delivery={part,target,id,input};
+    progress=unwrap(await state.progressClosure(request,progress,{stage:"published",publication,delivery},guard(checkAccess)));
+  }
+  const {outcome}=await publishedOutcome(options,request,identity,choice,current,publication,recordIntegrated);
   const input=()=>coveragePlan(outcome(),{...options,operationId:request.operationId,mode:"final"});
   const snapshot=input();
   const final=admitted(await clientOutcome(options,snapshot,evidenceFor(options,snapshot),"complete"));
   const changed=initial.basis.target!==final.basis.target;
-  const reassessment=changed?snapshot.reassessment:undefined;
-  if(changed) requireChange(reassessment?.target===final.basis.target && reassessment.verified===true &&
+  const correction=snapshot.correction;
+  if(correction) requireChange(correction.verified===true && correction.operationId===request.operationId &&
+    correction.digest===request.digest && /^[a-f0-9]{64}$/.test(correction.sha256) &&
+    correction.head && correction.part && correction.target,"DELIVERY_CORRECTION");
+  const reassessment=changed||correction?snapshot.reassessment:undefined;
+  if(changed||correction) requireChange(reassessment?.target===final.basis.target && reassessment.verified===true &&
     /^[0-9a-f]{64}$/.test(reassessment.sha256),"PUBLICATION_RESULT",final.basis.target);
-  requireChange(preservedDeliveries(initial.basis,final.basis,route,publication,plan.settings.delivery),
+  requireChange(preservedDeliveries(initial.basis,final.basis,route,publication,plan.settings.delivery,correction,progress.deferred),
     "DELIVERY_ORIGIN");
   if(!local) requireChange(same(publication,unwrap(await observe())),"PUBLICATION_HEAD");
-  const protocol={...request,route,publication,initial,final,reassessment,bundle,policy,actor:choice.identity,
+  const protocol={...request,route,publication,initial,final,reassessment,correction,
+    ...(progress.deferred && {deferred:progress.deferred}),bundle,policy,actor:choice.identity,
     freshRun:snapshot.freshRun,confirmedBy:identity};
   const proof={operationId:request.operationId,digest:request.digest,status:"READY",protocol,
     sha256:digest(protocol),reconciledBy:identity};
   unwrap(await state.commit(row.request,row.events,proof,guard(()=>{
     const latest=input();
-    requireChange((!changed || same(reassessment,latest.reassessment)) &&
+    requireChange(same([correction],[latest.correction]) && (!(changed||correction) || same(reassessment,latest.reassessment)) &&
       same(final,admitted(evaluateOutcome(latest,evidenceFor(options,latest),"complete",options.reviewSource))),"STALE_PREVIEW");
     checkFiles();
   })));
@@ -575,11 +608,11 @@ export function withdrawClosure(input,options) {
     const snapshot=unwrap(await state.snapshot(row.request.effect.snapshot));
     const choice=await confirmedChoice(state,row,request,snapshot);
     const {before}=snapshot;
-    const {route,bundle,plan}=choice;
+    const {route,bundle,plan,branch}=choice;
     const check=()=>{
       access(options,expected,policyHash,identity,action);
-      const current=unwrap(publicationBinding(options,plan.settings.delivery));
-      requireChange(current.mode===route.mode && current.target===route.target,"PUBLICATION_TARGET");
+      const current=unwrap(publicationBinding(options,archiveSettings(options,plan.settings,action)));
+      requireChange(same(current,{...route,base:undefined}) && branch===options.projectBinding.branch,"PUBLICATION_TARGET");
     };
     check();
     if(row.closure?.stage==="published") return finalize(options,request,row,identity);

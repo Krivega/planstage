@@ -191,21 +191,32 @@ export function recoveryResult(result) {
     ...(receipt && {receipt:{id:receipt.id,sha256:receipt.sha256}})};
 }
 
+// При повторе исходная ветка и SHA не должны подменяться за той же ссылкой.
+export function publicationIdentity({server,project,iid,source,input}) {
+  return digest({server,project,iid,source,input});
+}
+
 // Клиент наблюдает установленный вне Core долговременный запрет по ключу,
 // включая ещё не принятые запросы. После него проверяются история и
 // фактическая цель. Отклонённый MR или пустой diff этого не доказывают.
 export async function withdrawalProof(options,request,choice,progress,identity) {
   const unknown=()=>failure("PUBLICATION_UNKNOWN","UNKNOWN");
   const {route,bundle}=choice;
-  const response=await options.publication?.observeWithdrawal?.(...structuredClone([request,bundle,route,progress?.reference]));
-  if(response?.status!=="READY") return response?.reasons?response:unknown();
+  let response;
+  try {
+    response=structuredClone(await options.publication?.observeWithdrawal?.(
+      ...structuredClone([request,bundle,route,progress?.reference])));
+  } catch { return unknown(); }
+  if(response?.status!=="READY") return response?.status==="BLOCKED"?failure("PUBLICATION_REJECTED"):unknown();
   const {origin,target,base,head,reference,reason,sha256,stopped,absent,history,published}=response.value??{};
   if(!origin || typeof reason!=="string" || !reason.trim() || typeof sha256!=="string" ||
       !/^[0-9a-f]{64}$/.test(sha256)) return unknown();
-  if(route.mode==="git" && (!target || !base || progress?.reference && !reference)) return unknown();
+  if(route.mode!=="local" && (!target || !base || progress?.reference && !reference)) return unknown();
   if(digest(request)!==digest(origin) || target!==route.target || base!==route.base ||
-      progress?.reference && progress.reference!==reference) return failure("PUBLICATION_MISMATCH");
-  if(route.mode==="git" && !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(head)) return unknown();
+      progress?.reference && progress.reference!==reference ||
+      progress?.binding && publicationIdentity(response.value)!==progress.binding) return failure("PUBLICATION_MISMATCH");
+  if(route.mode!=="local" && (typeof head!=="string" ||
+      !(route.mode==="external"?/^[0-9a-f]{64}$/:/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/).test(head))) return unknown();
   if(published===true && absent!==true) return ok({published:true});
   if(published || absent!==true || history!==true ||
       !["processes","jobs","queues","requests"].every(key=>stopped?.[key]===true)) return unknown();

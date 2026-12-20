@@ -262,29 +262,41 @@ export interface ArchiveBundle {
   archived:{id:string;valid:boolean;issues:{message:string;path:string}[]}[];
 }
 
-export type PublicationRoute = {mode:"local"} | {mode:"git";target:string;base:string};
+export type PublicationRoute = {mode:"local"} | {
+  mode:"git"|"mr"|"included"|"external"; target:string; base:string;
+  server?:string; project?:string; carrier?:"@integration"|"plan"; includesPlan?:boolean; provider?:"mr"|"git"|"external"; from?:string;
+};
 export interface Publication {
-  unchangedSpecs?:string;
+  unchangedSpecs?:string; materials?:string;
   origin:Request; reference:string; target?:string; base?:string; head?:string; merge?:string;
-  integrated:boolean; complete:boolean; activeAbsent:boolean; reviewed?:boolean; diffVerified:boolean;
+  server?:string; project?:string; iid?:number; source?:string; input?:string;
+  method?:"merge"|"fast-forward"|"squash"|"rebase"; contentVerified?:boolean;
+  rejected?:boolean; revoked?:boolean; reverted?:boolean; replaced?:boolean; stale?:boolean; unavailable?:boolean;
+  integrated:boolean; complete:boolean; activeAbsent:boolean; diffVerified:boolean;
   effects:{path:string;before:string|null;after:string|null}[]; identities?:Record<string,string>;
 }
 export interface WithdrawalEvidence {
+  server?:string;project?:string;iid?:number;source?:string;input?:string;
   origin:Request;target?:string;base?:string;head?:string;reference?:string;reason:string;sha256:string;
   stopped:{processes:boolean;jobs:boolean;queues:boolean;requests:boolean};
   absent:boolean;history:boolean;published?:boolean;
 }
 export interface PublicationClient {
-  authorize?:never; publish?:never; stop?:never;
+  server?:string; store?:string; base?:string;
   observeWithdrawal?(request:Request,bundle:ArchiveBundle,route:PublicationRoute,reference?:string):
     Promise<CoreOperationResult<WithdrawalEvidence>>;
   assess?(request:Omit<Request,"digest">&{digest?:string},bundle:ArchiveBundle,publication?:Publication,
     files?:Record<string,Uint8Array>):{result:string;build?:string;
+    correction?:{operationId:string;digest:string;verified:boolean;sha256:string;part:string;target:string;head:string;
+      replaces:{id:string;input:string};replacement:{id:string;input:string}};
     reassessment?:{target:string;verified:boolean;sha256:string}}|undefined;
-  observe?(request:Request,bundle:ArchiveBundle):Promise<CoreOperationResult<Publication>>;
+  observe?(request:Request,bundle:ArchiveBundle,route:PublicationRoute):AsyncValue<CoreOperationResult<Publication |
+    (Pick<Publication,"origin"|"reference"|"base"|"target"> & Partial<Publication> & {integrated:false})>>;
 }
+type DeferredDelivery={part:string;target:string;id:string;input:string};
 export interface ClosureProgress {
-  stage:"writing"|"waiting"|"published"; prepared:SnapshotRef; reference?:string; publication?:Publication;
+  deferred?:DeferredDelivery[];
+  stage:"writing"|"waiting"|"published"; prepared:SnapshotRef; reference?:string; binding?:string; publication?:Publication;
 }
 
 export interface ReviewTarget {
@@ -323,7 +335,7 @@ export interface CoreOptions {
   reviewSource?:ReviewSource;
   authorize?:never;
   publication?:PublicationClient; evidence?:Observation[];
-  archiveFacts?: {required:boolean; skips?:Record<string,string>; obligations?:string[]};
+  archiveFacts?: {required:boolean; cancelledPublication?:"local"|"git"|"mr"|"external"; skips?:Record<string,string>; obligations?:string[]};
   area?:string; proofs?:{decisions?:Record<string,string>; sources?:Fields[]};
   revisionFacts?: RevisionFacts; outcomeFacts?:Partial<OutcomePlan["facts"]>;
   identitySource?:CoreActor["source"]; identityServer?:string; workFacts?:WorkFacts; finishFacts?:FinishFacts;
@@ -422,10 +434,11 @@ type DeliverySettings = {
   strategy:"none"|"plan"|"stage"|"group"|"incremental"|"manual";
   provider?:"git"|"gitlab"|"github"|"manual"|"external"; server?:string; target?:string;
   epic?:string; stageTarget?:string; epicMerge?:"mr"|"git"|"none"; integrationRequired?:boolean;
-  targets?:{id:string;required?:boolean}[]; groups?:string[][]; parts?:string[];
+  targets?:{id:string;required?:boolean;afterIntegration?:boolean}[]; groups?:string[][]; parts?:string[];
   jobs?:string[]; workflow?:{requireSuccessfulCI:boolean};
 };
 interface ExecutionSettings {
+  closure?:{publication:"local"|"git"|"mr"|"included"|"external";target?:string};
   planning?:{publication:"local"|"git"|"mr"|"included";target?:string};
   execution:{dependency:Dependency;size?:Partial<Record<UnitKind,SizeRule>>};
   checks:{policy:"explicit"|"strict"|"adaptive";verifyImplementation?:boolean;exactBuild?:boolean};
@@ -598,7 +611,7 @@ export interface StateClient {
   withdraw(input:Request,previous:ClosureProgress|undefined,evidence:Omit<WithdrawalEvidence,"origin">&{reconciledBy:LeaseIdentity},
     verify:()=>CoreOperationResult<boolean>):Promise<CoreOperationResult<{result:CoreResult}>>;
   progressClosure(input:Request,previous:ClosureProgress|undefined,update:
-    {stage:"waiting"|"writing";prepared:StateSnapshot}|{stage:"waiting";reference:string}|{stage:"published";publication:Publication},
+    {stage:"waiting"|"writing";prepared:StateSnapshot}|{stage:"waiting";reference:string;binding?:string}|{stage:"published";publication:Publication;delivery?:DeferredDelivery},
     verify:()=>CoreOperationResult<boolean>,write?:()=>Record<string,string>):Promise<CoreOperationResult<ClosureProgress>>;
   writeFinish(request:Request,fence:LeaseFence|undefined,verify:()=>CoreOperationResult<boolean>,
     prepareFiles:(guard:()=>void)=>Record<string,string>,write:(guard:()=>void)=>boolean):Promise<CoreOperationResult<boolean>>;
@@ -836,7 +849,7 @@ interface ResultObservation {
   unavailable?:boolean; expiresAt?:string; stale?:boolean; replaced?:boolean; superseded?:boolean;
 }
 export interface DeliveryObservation extends ResultObservation {
-  project?:string; materials?:string; pipeline?:Fields & {complete:boolean;revision:string;passed?:boolean};
+  sourceBranch?:string; project?:string; materials?:string; pipeline?:Fields & {complete:boolean;revision:string;passed?:boolean};
   kind:"delivery"; basis:string; part:string; target?:string; from?:string; position?:number;
   units:string[]; results:string[]; input?:string; output?:string; author:string; server?:string;
   present?:boolean; integrated?:boolean; reachable?:boolean; preserved?:boolean; preservedAt?:string;
@@ -844,7 +857,7 @@ export interface DeliveryObservation extends ResultObservation {
   jobsComplete?:boolean; jobs?:CoreDeliveryProof["jobs"]; reason?:string; reference?:string; human?:boolean;
 }
 export type DeliveryProof = Pick<DeliveryObservation,"id"|"source"|"server"|"author"|"input"|"output"|"observedAt"|
-  "basis"|"part"|"units"|"results"|"position"|"from"|"target"|"reason"|"reference"> & {head?:string;observation:string};
+  "basis"|"part"|"units"|"results"|"position"|"from"|"sourceBranch"|"target"|"reason"|"reference"> & {head?:string;observation:string};
 export interface ConditionObservation extends ResultObservation {
   kind:"verification"|"planning"|"release"|"deployment"; target:string; passed:boolean;
   version?:string; environment?:string; reportVerified?:boolean; checksum?:string; reverted?:boolean;

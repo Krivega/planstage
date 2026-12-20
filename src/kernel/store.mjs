@@ -567,8 +567,10 @@ function excludeHistory({base,name,identity},key,check) {
       check(path!==name && (entry.state.project!==key.project||entry.state.store!==key.store),"LOCAL_HISTORY");
     } else {
       const dir=safe(base,path);
-      // Локальные точки продолжения нужны и при внешнем журнале.
-      if(stat(dir) && readdirSync(dir).some(f=>!/^continuation-[a-f0-9]{64}\.json$/.test(f)))
+      // Без Git блокировка и временные файлы finish находятся рядом с точками продолжения.
+      const auxiliary=f=>/^continuation-[a-f0-9]{64}\.json$/.test(f) ||
+        path===".planstage/local-core" && (f==="agent-plan.lock" || /^\.finish-[a-f0-9-]{36}$/.test(f));
+      if(stat(dir) && readdirSync(dir).some(f=>!auxiliary(f)))
         check(false,"STATE_UNAVAILABLE","UNKNOWN");
     }
   }

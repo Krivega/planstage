@@ -10,7 +10,7 @@ export interface DeliveryObservationRequest {
 
 type Observed = {observation:DeliveryObservation; head:string};
 export type DeliveryObservationReader =
-  (request:DeliveryObservationRequest)=>Promise<CoreOperationResult<Observed>>;
+  (request:DeliveryObservationRequest)=>Promise<CoreOperationResult<Observed> & {integrated?:Observed}>;
 
 type Read<T> = T | undefined | Promise<T | undefined>;
 interface Project {server:string; project:string}
@@ -156,6 +156,7 @@ async function readCI(api:GitLabObservationTransport,scope:Project,link:GitLabLi
 export function createGitLabObservations(api:GitLabObservationTransport):DeliveryObservationReader {
   const {server,project}=api;
   return async input=>{
+    let integrated:Observed|undefined;
     try {
       const request=structuredClone(input);
       const {provider,stamp,now,basis,part,target,from,position,units,results,materials}=request;
@@ -195,18 +196,19 @@ export function createGitLabObservations(api:GitLabObservationTransport):Deliver
       if(mr.method==="fast-forward") equal(mr.output,link.input);
       if(mr.method==="squash" || mr.method==="rebase") equal(mr.contentVerified,true);
       if(materials!==undefined) equal(mr.materials,materials);
-      const ci=await readCI(api,scope,link,request);
       const observation:DeliveryObservation={
-        kind:"delivery",id:String(link.iid),source:"gitlab",server,project,author:mr.author,
+        kind:"delivery",id:String(link.iid),source:"gitlab",sourceBranch:link.source,server,project,author:mr.author,
         basis,part,target,from,position,units,results,materials,input:link.input,output:mr.output,
         observedAt:now,complete:true,revoked:false,authorized:true,authorVerified:true,
         integrated:true,reachable:true,preserved:true,preservedAt:mr.head,
-        method:mr.method,contentVerified:mr.contentVerified,...ci
+        method:mr.method,contentVerified:mr.contentVerified
       };
-      return {status:"READY",value:{observation,head:mr.head}};
+      integrated={observation,head:mr.head};
+      const ci=await readCI(api,scope,link,request);
+      return {status:"READY",value:{observation:{...observation,...ci},head:mr.head}};
     } catch(error) {
       const {status,message}=error instanceof Refusal?error:new Refusal("UNKNOWN","GITLAB_UNAVAILABLE");
-      return {status,reasons:[{code:message,message}]};
+      return {status,reasons:[{code:message,message}],...(integrated && {integrated})};
     }
   };
 }

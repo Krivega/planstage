@@ -1,3 +1,6 @@
+import {branch} from "../core/strategy.js";
+import {closureSettings} from "./settings.mjs";
+import {publicationIdentity} from "./recovery.mjs";
 import {stat} from "../config/roots.mjs";
 import {apply as install,bindDirectories,bundledSkill} from "../storage/setup.mjs";
 import {read} from "../storage/transactions.mjs";
@@ -101,24 +104,45 @@ export function publicationEffects({before,after}) {
 
 const gitHash=v=>typeof v==="string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(v);
 const text=v=>typeof v==="string" && v.trim().length>0;
-export function publicationBinding(options,rule) {
-  if(!options.state.shared) {
-    if(options.projectBinding.branch || options.openSpec?.store?.checkout==="shared")
-      return failure("STATE_UNAVAILABLE","UNKNOWN");
-    return {status:"READY",value:{mode:"local"}};
-  }
-  const target=(rule.epicMerge==="none"?rule.stageTarget:rule.target)??options.projectBinding.branch;
+const externalHash=v=>typeof v==="string" && /^[0-9a-f]{64}$/.test(v);
+const short=name=>name.replace(/^refs\/heads\//,"");
+
+export function publicationBinding(options,settings) {
+  const {publication:mode,target}=closureSettings(settings);
+  const client=options.publication;
+  if(mode==="local") return {status:"READY",value:{mode}};
+  if(mode==="external") return text(client?.store)
+    ? {status:"READY",value:{mode,target:client.store}}
+    : failure("PUBLICATION_TARGET","UNKNOWN");
   if(!text(target)) return failure("PUBLICATION_TARGET","UNKNOWN");
-  return {status:"READY",value:{mode:"git",target}};
+  const route={mode,target};
+  if(mode==="included") {
+    const d=settings.delivery;
+    const integration=["git","mr"].includes(d.epicMerge);
+    if(!integration && d.strategy!=="plan") return failure("CLOSURE_CARRIER_REQUIRED");
+    route.carrier=integration?"@integration":"plan";
+    route.provider=integration?d.epicMerge:["gitlab","github"].includes(d.provider)?"mr":d.provider;
+    if(integration) route.from=d.stageTarget;
+    else if(settings.planning?.publication==="included") route.includesPlan=true;
+  }
+  if(mode==="mr" || route.provider==="mr") {
+    const server=mode==="included"?settings.delivery.server:undefined;
+    if(server!=null && client?.server!=null && server!==client.server) return failure("PUBLICATION_MISMATCH");
+    route.server=server??client?.server;
+    route.project=options.projectBinding?.project;
+    if(!text(route.server) || !text(route.project)) return failure("PUBLICATION_TARGET","UNKNOWN");
+  }
+  return {status:"READY",value:route};
 }
 
-export function publicationRoute(options,rule) {
-  const binding=publicationBinding(options,rule);
+export function publicationRoute(options,settings) {
+  const binding=publicationBinding(options,settings);
   if(binding.status!=="READY" || binding.value.mode==="local") return binding;
-  const {target}=binding.value;
-  const base=options.outcomeFacts?.targetHeads?.[target]??options.workFacts?.targetHeads?.[target];
-  if(!gitHash(base)) return failure("PUBLICATION_TARGET","UNKNOWN");
-  return {status:"READY",value:{mode:"git",target,base}};
+  const {mode,target}=binding.value;
+  const base=mode==="external"?options.publication.base:
+    options.outcomeFacts?.targetHeads?.[target]??options.workFacts?.targetHeads?.[target];
+  if(!(mode==="external"?externalHash:gitHash)(base)) return failure("PUBLICATION_TARGET","UNKNOWN");
+  return {status:"READY",value:{...binding.value,base}};
 }
 
 /**
@@ -127,27 +151,68 @@ export function publicationRoute(options,rule) {
  * @param {import("./types.js").ArchiveBundle} bundle
  * @param {import("./types.js").PublicationRoute} route
  * @param {string} [prior]
- * @param {(reference:string)=>Promise<void>} [savePending]
+ * @param {(reference:string,binding?:string)=>Promise<void>} [savePending]
+ * @param {string} [binding]
  * @returns {Promise<import("./types.js").CoreOperationResult<import("./types.js").Publication>>}
  */
-export async function observePublication(client,request,bundle,route,prior,savePending) {
+export async function observePublication(client,request,bundle,route,prior,savePending,binding) {
   const unknown=()=>failure("PUBLICATION_UNKNOWN","UNKNOWN");
-  const response=await client.observe(structuredClone(request),structuredClone(bundle));
-  if(response?.status!=="READY") return response?.reasons?response:unknown();
-  const {reference,integrated,origin,target,base,head,merge,effects,reviewed,complete,activeAbsent,diffVerified}=response.value;
-  if(!text(reference)||!origin||!text(target)||!gitHash(base)) return unknown();
+  const mismatch=()=>failure("PUBLICATION_MISMATCH");
+  if(route.mode==="local") return mismatch();
+  let response;
+  try {
+    response=structuredClone(await client?.observe?.(...structuredClone([request,bundle,route])));
+  } catch { return unknown(); }
+  if(response?.status!=="READY")
+    return response?.status==="BLOCKED"?failure("PUBLICATION_REJECTED"):unknown();
+  const row=response.value??{};
+  const {reference,integrated,origin,target,base,head,merge,effects,complete,activeAbsent,diffVerified,
+    server,project,iid,source,input,method,contentVerified}=row;
+  const hash=route.mode==="external"?externalHash:gitHash;
+  if(!text(reference)||!origin||!text(target)||!hash(base)) return unknown();
   if(prior && reference!==prior || digest(request)!==digest(origin) || target!==route.target || base!==route.base)
-    return failure("PUBLICATION_MISMATCH");
-  if(integrated!==true) {
-    if(integrated===false && !prior) await savePending?.(reference);
-    return failure("PUBLICATION_PENDING","UNKNOWN");
+    return mismatch();
+  if(row.revoked || row.reverted || row.replaced) return failure("PUBLICATION_REVOKED");
+  if(row.stale || row.unavailable) return unknown();
+  const mr=route.mode==="mr" || route.provider==="mr";
+  const identity=mr?{server,project,iid,source,input}:route.mode==="included"?{input}:{};
+  if(mr) {
+    if(!text(server)||!text(project)||!Number.isSafeInteger(iid)||iid<1||!text(source)) return unknown();
+    if(server!==route.server || project!==route.project || project!==request.expected.project ||
+        !branch(short(source)) || short(source)===short(target) ||
+        route.from && short(source)!==short(route.from)) return mismatch();
   }
-  if(!gitHash(head)||!gitHash(merge)||complete!==true||activeAbsent!==true||
-    !Array.isArray(effects)||digest(effects)!==digest(publicationEffects(bundle))) return unknown();
-  if(bundle.cancellation && response.value.unchangedSpecs!==bundle.cancellation.specs)
-    return response.value.unchangedSpecs?failure("PUBLICATION_CHANGED"):unknown();
+  if((mr || route.mode==="included") && !gitHash(input)) return unknown();
+  const key=publicationIdentity(identity);
+  if(binding && binding!==key) return mismatch();
+  // Запоминаем наблюдаемый MR даже при неполном комплекте. На следующем
+  // чтении одна и та же ссылка не может прикрыть другой IID или исходный SHA.
+  async function incomplete(result) {
+    if(!prior && typeof integrated==="boolean")
+      await savePending?.(reference,key);
+    return result;
+  }
+  if(integrated!==true)
+    return incomplete(integrated===false && row.rejected===true
+      ? failure("PUBLICATION_REJECTED") : failure("PUBLICATION_PENDING","UNKNOWN"));
+  if(row.rejected || head===base || merge===base) return mismatch();
+  if(!hash(head) || (route.mode!=="external" || merge!==undefined) && !hash(merge) ||
+    complete!==true || activeAbsent!==true || !Array.isArray(effects) ||
+    digest(effects)!==digest(publicationEffects(bundle))) return incomplete(unknown());
+  if(mr) {
+    if(!["merge","fast-forward","squash","rebase"].includes(method)) return incomplete(unknown());
+    if(method==="fast-forward" && merge!==input) return mismatch();
+    if(["squash","rebase"].includes(method) && contentVerified!==true)
+      return incomplete(failure("PUBLICATION_CONTENT",contentVerified===false?"BLOCKED":"UNKNOWN"));
+  }
+  if(route.includesPlan && (!row.materials || row.materials!==request.expected.intent))
+    return incomplete(row.materials?failure("PLAN_PUBLICATION"):unknown());
+  if(bundle.cancellation && row.unchangedSpecs!==bundle.cancellation.specs)
+    return incomplete(row.unchangedSpecs?failure("PUBLICATION_CHANGED"):unknown());
   if(diffVerified!==true)
-    return failure("PUBLICATION_DIFF",diffVerified===false?"BLOCKED":"UNKNOWN");
-  return {status:"READY",value:structuredClone({reference,integrated,origin,target,base,head,merge,
-    effects,reviewed,complete,activeAbsent,diffVerified,...(bundle.cancellation && {unchangedSpecs:response.value.unchangedSpecs})})};
+    return incomplete(failure("PUBLICATION_DIFF",diffVerified===false?"BLOCKED":"UNKNOWN"));
+  return {status:"READY",value:{reference,integrated,origin,target,base,head,merge,...identity,
+    ...(mr && {method,...(contentVerified===true && {contentVerified})}),effects,complete,activeAbsent,diffVerified,
+    ...(route.includesPlan && {materials:row.materials}),
+    ...(bundle.cancellation && {unchangedSpecs:row.unchangedSpecs})}};
 }

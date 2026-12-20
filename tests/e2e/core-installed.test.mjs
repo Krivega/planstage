@@ -8,7 +8,7 @@ import {delimiter,join,dirname} from "node:path";
 import {execFileSync,spawnSync} from "node:child_process";
 import {symlinkSync,cpSync,existsSync,mkdirSync,readFileSync,readdirSync,realpathSync,renameSync,rmSync,unlinkSync,writeFileSync} from "node:fs";
 import {pathToFileURL} from "node:url";
-import {bin,emptyProject,manifest,legacyProject} from "../helpers/packed.mjs";
+import {bin,emptyProject,manifest,legacyProject,temp} from "../helpers/packed.mjs";
 
 test("Изоляция OpenSpec сохраняет единственный Git из того же каталога",async t=>{
   const prior=process.env.PATH;
@@ -277,7 +277,7 @@ test("A2 A3 A5 add-catalog в двух клонах, сверка попытки
   const unit=(id,condition)=>({id,kind:"task",parent:"Client",criterion:"Shows timeout",paths:["src/"+id],dependsOn:[{id:"API",condition}]});
   request.graph={units:[{id:"API",kind:"stage",criterion:"Returns timeout",paths:["src/API"]},
     {id:"Client",kind:"stage",criterion:"Catalog shown"},unit("UI","delivered"),unit("Docs","done")],
-    settings:{delivery:{strategy:"stage",provider:"git",target}},
+    settings:{delivery:{strategy:"stage",provider:"git",target},closure:{publication:"git",target}},
     requirements:[{id:"D",area:"catalog",name:"Timer",operation:"MODIFIED",rule:"timer",units:["API"],checks:["C"]}],
     checks:[{id:"C",unit:"API",required:true,type:"contract"}],preparation:{areas:[{area:"catalog"}],
       decisions:[{id:"D-timeout",choice:"60 seconds",reason:"Session duration",basis:[{section:"proposal.md#Why"}],
@@ -422,7 +422,7 @@ test("A2 A3 A5 add-catalog в двух клонах, сверка попытки
       const names=repo.git("diff","--name-only","--no-renames",base,merge).trim().split("\n").sort();
       const hash=(ref,name)=>repo.git("ls-tree",ref,"--",name)?sha(repo.git("show",ref+":"+name)):null;
       const effects=names.map(path=>({path,before:hash(base,path),after:hash(head,path)}));
-      return {status:"READY",value:{...published,head,effects,complete:true,reviewed:true,
+      return {status:"READY",value:{...published,head,effects,complete:true,
         integrated:repo.git("merge-base",merge,head).trim()===merge,
         activeAbsent:!repo.git("ls-tree",head,"--",path),diffVerified:repo.git("rev-parse",merge+"^").trim()===base}};
     }
@@ -636,4 +636,94 @@ test("runCLI сбрасывает код ошибки при успешном co
   `],{cwd,encoding:"utf8"});
   assert.equal(result.status,0,result.stderr+result.stdout);
   assert.match(result.stdout,/planstage core attach/);
+});
+
+// B проверяет только переданный архив. Не используем приватные модули
+// установленного пакета и возможности проверки A для рабочих деревьев.
+if(process.env.PLANSTAGE_CANDIDATE_ARCHIVE) test("Приёмка B. MR плана, эпик и совместный архив с восстановлением",async t=>{
+  withoutGlobalOpenSpec(t);
+  const {cwd,run}=emptyProject();
+  const root=realpathSync(cwd),id="add-catalog";
+  const {PLANSTAGE_CANDIDATE_ARCHIVE:archive,PLANSTAGE_CANDIDATE_SHA256:expectedSHA}=process.env;
+  assert.equal(sha(readFileSync(archive)),expectedSHA);
+  assert.equal(sha(readFileSync(join(temp,manifest.filename))),expectedSHA);
+  t.diagnostic("Проверен архив "+archive+" SHA-256 "+expectedSHA);
+  const module=join(root,"consumer.mjs");
+  writeFileSync(module,'export {createPlanStageCore, createGitLabObservations, runCoreCli} from "planstage";');
+  const {createPlanStageCore,createGitLabObservations,runCoreCli}=await import(pathToFileURL(module));
+  assert.equal(typeof runCoreCli,"function");
+  const put=(file,data)=>{
+    const path=join(root,file);
+    mkdirSync(dirname(path),{recursive:true});
+    writeFileSync(path,data);
+  };
+  const path="openspec/changes/"+id+"/";
+  const project="store",server="git.example.invalid";
+  const raw=JSON.stringify({version:4,project});
+  put(".planstage/core.yaml",raw);
+  put("openspec/config.yaml","schema: spec-driven\n");
+  put(path+".openspec.yaml","schema: spec-driven\nskip_specs: true\n");
+  put(path+"proposal.md","# Change: Catalog\n\n## Why\nLong sessions expire.\n\n## What Changes\nRaise timeout.\n");
+  put(path+"design.md","## Context\nCatalog API design\n");
+  put(path+"tasks.md","## 1. API\n- [ ] 1.1 Первый\n- [ ] 1.2 Второй\n");
+  const settings={planning:{publication:"mr",target:"main"},closure:{publication:"included"},
+    delivery:{strategy:"stage",provider:"gitlab",server,target:"main",epic:"epic",stageTarget:"epic",epicMerge:"mr"}};
+  const units=["S-01","S-02"].map((id,i)=>({id,kind:"stage",criterion:"Works",paths:["src/"+i],
+    ...(i&&{dependsOn:[{id:"S-01",condition:"delivered"}]})}));
+  const base="a".repeat(40),head="b".repeat(40),merge="c".repeat(40),epic="e".repeat(40);
+  const refs={"@plan":4,"S-01":1,"S-02":2,"@integration":3};
+  let wrong=true,published;
+  const reads=[],routes=new Set();
+  const deliverySource=createGitLabObservations({server,project,
+    link(request) {
+      reads.push(request.part);
+      routes.add([request.part,request.from,request.target].join("/"));
+      const iid=refs[request.part];
+      return {...request,iid,input:String(iid).repeat(40),source:request.from??"work-"+iid};
+    },
+    merge({source,target,iid,input,materials}) {
+      const current=iid===3?head:iid===4?base:epic;
+      return {server,project,source,target,iid,input:wrong && iid===1?base:input,materials,
+        head:current,output:iid===3?merge:current,state:iid===3 && !published?"opened":"merged",
+        method:"merge",author:"alice",reachable:true,preserved:true,complete:true,revoked:false};
+    }});
+  const result=sha("catalog");
+  const publication={server,assess:()=>({result}),
+    async observe(origin,{before,after}) {
+      if(published) return {status:"READY",value:published};
+      const effects=[...new Set([...before,...after].map(e=>e.path))].sort().map(path=>({path,
+        before:before.find(e=>e.path===path)?.sha256??null,after:after.find(e=>e.path===path)?.sha256??null}));
+      published={origin,reference:"mr-3",target:"main",base,head,merge,server,project,iid:3,source:"epic",
+        input:"3".repeat(40),method:"merge",integrated:true,complete:true,diffVerified:true,activeAbsent:true,effects};
+      throw Error("Потерян ответ наблюдателя");
+    }};
+  const open=()=>createPlanStageCore({root,actor:{id:"alice",session:"a",workspace:"one"},
+    projectBinding:{root,store:root,project,projectHash:sha(raw)},deliverySource,publication,
+    outcomeFacts:{result,targetHeads:{main:published?head:base}},archiveFacts:{required:true},
+    finishFacts:{criteria:{"S-01":true,"S-02":true}}});
+  const api=open();
+  const draft=await call(api,{id,action:"attach",graph:{settings,units,noDeltaReason:"Internal change"}});
+  const active=await call(api,{id,action:"activate",expected:draft.stamp});
+  assert.equal(active.stamp.intent,ready(run(["core","status"],0,JSON.stringify({id}))).stamp.intent);
+  assert.ok(reads.includes("@plan"));
+  const one=await call(api,{id,action:"finish",unit:"S-01",expected:active.stamp});
+  const denied=await api.read({id,action:"next"});
+  assert.equal(denied.status,"BLOCKED");
+  assert.ok(denied.reasons.some(r=>r.code==="GITLAB_MISMATCH"));
+  wrong=false;
+  assert.equal(ready(await api.read({id,action:"next"})).choice.id,"S-02");
+  const {stamp:expected}=await call(api,{id,action:"finish",unit:"S-02",expected:one.stamp});
+  const input={id,action:"complete",expected};
+  const {operationId,digest,bundle}=ready(await api.preview(input));
+  assert.ok(bundle.after.some(row=>row.path===bundle.archive+"/tasks.md"));
+  assert.ok(reads.includes("S-02") && !reads.includes("@integration"));
+  const key={operationId,digest,expected};
+  assert.equal((await api.apply({...input,...key})).status,"UNKNOWN");
+  assert.deepEqual(published.origin,key);
+  const {receipt}=ready(await open().recover(key));
+  assert.ok(receipt && reads.includes("@integration"));
+  assert.deepEqual(routes,new Set(["@plan//main","S-01//epic","S-02//epic","@integration/epic/main"]));
+  assert.deepEqual(ready(await open().recover(key)).receipt,receipt);
+  assert.deepEqual(ready(await open().read({id,action:"receipt"})).receipt,receipt);
+  assert.equal(ready(await open().read({id,action:"history"})).events.filter(e=>e.type==="complete").length,1);
 });
