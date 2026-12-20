@@ -251,3 +251,5 @@ export { evaluateEligibility, type Eligibility } from "./core/eligibility.js";
 
 export type { CommitSeries, SeriesChallenge, SeriesVerifier, SeriesApproval } from "./application/commit-series.js";
 export * as gitlabDelivery from "./providers/gitlab-delivery.js";
+
+export * from "./providers/core-gitlab.js";

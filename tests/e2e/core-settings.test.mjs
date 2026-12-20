@@ -533,3 +533,57 @@ test("03. Согласие на восстановление прежней оп
   record.pending=[];
   blocked(await checkSavedCI(options,consent));
 });
+
+test("Core 05. Публикация плана не наследует цель другого режима или поставки кода",()=>{
+  const planning={publication:"mr",target:"next"};
+  const delivery={...stage,epic:"epic/catalog",stageTarget:"epic/catalog",epicMerge:"mr"};
+  const base=ready(resolve({planning,delivery},{}));
+  assert.deepEqual(base.settings.planning,planning);
+  const revise=settings=>resolveSettings(project,base.graph,{settings});
+  assert.deepEqual(ready(revise({planning:{target:delivery.epic}})).settings.planning,
+    {publication:"mr",target:delivery.epic});
+  const local=ready(revise({planning:{publication:"local"}}));
+  assert.deepEqual(local.settings.planning,{publication:"local"});
+  assert.equal(local.sources["settings.planning.target"],undefined);
+  assert.deepEqual(local.settings.delivery,delivery);
+  assert.deepEqual(ready(revise({delivery:{epic:null}})).settings.planning,planning);
+  assert.deepEqual(ready(resolve({planning},{})).settings.delivery,{strategy:"none"});
+  for(const publication of ["git","mr"]) {
+    blocked(resolve({delivery},{planning:{publication}}));
+    for(const target of ["","-x","..","a b","a//b"]) blocked(resolve({},{planning:{publication,target}}));
+    ready(resolve({},{planning:{publication,target:"next"}}));
+  }
+  blocked(revise({planning:{publication:"git"}}));
+  blocked(resolve({planning},{planning:{publication:"git"}}));
+  for(const publication of ["local","included","external"]) blocked(resolve({},{planning:{publication,target:"next"}}));
+  const manual={strategy:"manual",provider:"manual"};
+  ready(resolve({},{delivery:manual}));
+  for(const patch of [{jobs:["ci"]},{workflow:{requireSuccessfulCI:true}}])
+    blocked(resolve({},{delivery:{...manual,...patch}}),"INVALID_SETTINGS");
+});
+
+test("Core 05. План в составе поставки требует единственного первого носителя",()=>{
+  const planning={publication:"included"};
+  const a={id:"A",kind:"stage",criterion:"A"},b={...a,id:"B"};
+  const dependent={...b,dependsOn:[{id:"A",condition:"delivered"}]};
+  const run=(delivery,units)=>resolveSettings(project,undefined,{settings:{planning,delivery},units});
+  for(const strategy of ["plan","incremental","group"]) {
+    const delivery={...stage,strategy,...(strategy==="incremental"&&{parts:["first","last"]}),
+      ...(strategy==="group"&&{groups:[["A","B"]]})};
+    ready(run(delivery,[a,b]));
+    blocked(run(delivery,[a,dependent]));
+  }
+  const draft=ready(run(stage,[])).graph;
+  ready(resolveSettings(project,draft,{units:[dependent,a]}));
+  blocked(resolveSettings(project,draft,{units:[a,b]}),"PLAN_CARRIER_REQUIRED");
+  ready(run(stage,[dependent,a]));
+  for(const delivery of [{strategy:"none"},{strategy:"manual",provider:"manual"},stage])
+    blocked(run(delivery,[a,b]),"PLAN_CARRIER_REQUIRED");
+  blocked(run(stage,[a,{...b,dependsOn:["A"]}]),"PLAN_CARRIER_REQUIRED");
+});
+
+test("Core 05. Ветки поставки проверяются до активации",()=>{
+  for(const patch of [{target:"a b"},{targets:[{id:"..",required:true}]},
+    {epic:"-bad",stageTarget:"-bad",epicMerge:"mr"}])
+    blocked(resolve({},{delivery:{...stage,provider:"gitlab",...patch}}),"INVALID_SETTINGS");
+});

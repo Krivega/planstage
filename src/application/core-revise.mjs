@@ -1,3 +1,4 @@
+import {revisionPublication,checkPublicationProof,deliveryGuard} from "./core-delivery.mjs";
 import {CoreRefusal,refusalOf} from "../kernel/refusal.mjs";
 import {confirmProposal,conditionsOf} from "../kernel/policy.mjs";
 import {migration,savedMigration,replacementBase} from "../kernel/migration.mjs";
@@ -83,7 +84,7 @@ async function currentRevision(options,input,binding) {
   const intent=changeIntent(proof,graph,files,tasks);
   requireChange(intent===stamp.intent,"SNAPSHOT_MISMATCH");
   const current={...choice,ciConfirmation:ciConfirmation?.revision===stamp.revision?ciConfirmation:choice.ciConfirmation,id,stamp,status,intent,graph,materials:materialBasis(files,tasks)};
-  return {current,project,policy,prior:event.snapshot};
+  return {current,project,policy,events,prior:event.snapshot};
 }
 
 function archivePolicy(options) {
@@ -119,7 +120,7 @@ function guard(options,binding,snapshot,phase) {
 
 async function propose(options,input,operationId,context) {
   const {binding,change,schemaHash,copy}=context;
-  const {current,project,policy,prior}=await currentRevision(options,input,binding);
+  const {current,project,policy,events,prior}=await currentRevision(options,input,binding);
   const {id,action,expected,mapping={},exclusions={}}=input;
   const legacy=savedMigration(current);
   if(legacy && !(action==="revise" && input.replaceLegacySettings===true && input.graph?.settings))
@@ -191,10 +192,14 @@ async function propose(options,input,operationId,context) {
   const entries=snapshotEntries({before,after});
   confirmProposal(choice,{...expected,revision:revisionAfter(expected,action,intent)},operationId,
     {expected,entries,intent,proof},current.ciConfirmation);
+  const publication=await revisionPublication(options,candidate,current,
+    {...expected,intent,revision:revisionAfter(expected,action,intent)},events);
+  if(publication) choice.planPublication=publication;
   // Отчёт может поступить после просмотра. Подтверждаем предмет,
   // а актуальность отчёта проверяем при каждой попытке записи.
   const fingerprint=digest({choice:{...choice,scope:{...scope,admission:undefined}},entries,intent,operationId});
   const preview={policyHash:policy,conditions:conditionsOf(effective),input,operationId,digest:fingerprint,expected,intent,schemaChange,archive,archiveRequired,specEffects,effective,tasks,preparation,deltas,scope,diff,
+    ...(publication?.proof && {planPublication:publication.proof}),
     ...entries,...readiness,...history};
   return {preview,snapshot:{before,after,choice}};
 }
@@ -234,6 +239,7 @@ async function commitRevision(options,binding,request,events,snapshot,starting) 
   const {state}=options,{intent}=events[0];
   const {operationId,digest:fingerprint,effect}=request;
   return lockedChange(binding.root,async lock=>{
+    if(starting) await checkPublicationProof(options,snapshot.choice.planPublication);
     const verify=()=>{lock.check();return guard(options,binding,snapshot,"after");};
     if(effect) {
       if(effect.origin!==origin(binding)) return failure("RECOVERY_REQUIRED","UNKNOWN");
@@ -244,9 +250,10 @@ async function commitRevision(options,binding,request,events,snapshot,starting) 
       const current=unwrap(await state.inspect(request.expected));
       requireChange(same(current.stamp,request.expected) &&
         current.pending.some(row=>same(row.request,request)),"STALE_REVISION");
-      if(options.recheck) unwrap(await options.recheck());
     }
     const result=await attempt(async()=>{
+      if(!starting) await checkPublicationProof(options,snapshot.choice.planPublication);
+      if(effect && options.recheck) unwrap(await options.recheck());
       let proof;
       if(effect) {
         unwrap(guard(options,binding,snapshot,"partial"));
@@ -257,8 +264,12 @@ async function commitRevision(options,binding,request,events,snapshot,starting) 
       const stamp=unwrap(await state.commit(request,events,proof,verify));
       return ok({stamp,intent,snapshot:events[0].snapshot,policyHash:snapshot.choice.policy,conditions:conditionsOf(snapshot.choice.effective)});
     });
-    if(effect && result.status==="BLOCKED")
+    if(effect && result.status==="BLOCKED") {
+      // Для фиксации отказа сохраняем проверку доступа, файлов и политики.
+      // Нельзя требовать успешного слияния, которое только что опровергнуто.
+      if(options[deliveryGuard]) delete options[deliveryGuard].verify;
       return rejectLocal(state,binding,request,events,lock,result);
+    }
     return result;
   });
 }

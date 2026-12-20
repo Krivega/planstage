@@ -1,3 +1,5 @@
+import {pendingCI} from "../application/core-ci.mjs";
+import {observeDeliveries,evidenceFor} from "../application/core-delivery.mjs";
 import {CoreRefusal,refusalOf} from "./refusal.mjs";
 import {migration,policyMigration,savedMigration,obsolete,priorRules} from "./migration.mjs";
 import {randomUUID} from "node:crypto";
@@ -63,7 +65,8 @@ function checkPublication(options,route) {
 function savedPlan({plan,choice}) {
   const {stamp,effective,status,tasks,progress,results,stale,waits,prepared,deltas,recordedChecks}=plan;
   return {...effective.graph,stamp,effective,status,tasks,progress,results,stale,waits,prepared,deltas,
-    recordedChecks,...(plan.planReview && {planReview:plan.planReview,intentTarget:plan.intentTarget,planAuthors:plan.planAuthors}),freshRun:plan.freshRun,blocked:plan.facts.stale,links:choice.links,archiveRequired:choice.archiveRequired};
+    recordedChecks,...(plan.ciConfirmation && !plan.recovery && {ciConfirmation:plan.ciConfirmation}),
+    policyHash:plan.policyHash,planPublication:plan.planPublication,...(plan.planReview && {planReview:plan.planReview,intentTarget:plan.intentTarget,planAuthors:plan.planAuthors}),freshRun:plan.freshRun,blocked:plan.facts.stale,links:choice.links,archiveRequired:choice.archiveRequired};
 }
 
 // Перенос change и применение дельт меняют дерево даже при неизменной
@@ -117,6 +120,15 @@ function decisionInputs(options,work,request,bundle,publication,initial,files) {
   return coveragePlan(snapshot,{...options,operationId:request.operationId,mode:"final"});
 }
 
+// Время повторного чтения меняется между preview и apply. Проверяем его
+// в каждом решении, а в подтверждение включаем устойчивый предмет наблюдения.
+function closureDigest(choice,operationId) {
+  const basis=choice.initial?.basis;
+  if(!basis?.deliveries?.length) return digest({choice,operationId});
+  const deliveries=basis.deliveries.map(({observedAt,...proof})=>proof);
+  return digest({choice:{...choice,initial:{...choice.initial,basis:{...basis,deliveries}}},operationId});
+}
+
 function admitted(result) {
   if(result.status!=="READY") unwrap(result);
   return {basis:result.basis,automatic:result.automatic};
@@ -141,7 +153,7 @@ async function inspectActive(options,request,proposed,closure,prepared,action="c
       const current=outcomeSnapshot(work,options);
       current.facts.result??=digest(plan.results);
       const before=coveragePlan(current,{...options,operationId:request.operationId,mode:"final"});
-      admitted(await clientOutcome(options,before,options.evidence??[],"complete"));
+      admitted(await clientOutcome(options,before,evidenceFor(options,plan),"complete"));
     }
     const {bundle,after}=prepared??unwrap(await prepareArchive(binding,expected,options,closure,cancelled));
     if(proposed) requireChange(same(bundle,proposed),"STALE_PREVIEW");
@@ -150,14 +162,14 @@ async function inspectActive(options,request,proposed,closure,prepared,action="c
     if(!cancelled && route.mode!=="local" && typeof options.publication.assess!=="function")
       unwrap(failure("PUBLICATION_IMPACT","UNKNOWN"));
     const input=()=>decisionInputs(options,work,request,bundle,undefined,undefined,after);
-    const initial=cancelled?undefined:admitted(await clientOutcome(options,input(),options.evidence??[],"complete"));
+    const initial=cancelled?undefined:admitted(await clientOutcome(options,input(),evidenceFor(options,plan),"complete"));
     const policy=snapshot.choice.policy;
     const archivedPlan=cancelled?{...plan.effective.graph,stamp:expected,status:plan.status,
       tasks:plan.tasks,archiveRequired:work.choice.archiveRequired??false}:savedPlan(work);
     const choice={bundle,route,initial,policy,plan:archivedPlan,identity:plan.identity};
     if(!cancelled && plan.refreshResults && route.mode==="local")
       choice.reviewFiles=reviewFiles(options,archivedPlan,bundle);
-    const hash=digest({choice,operationId:request.operationId});
+    const hash=closureDigest(choice,request.operationId);
     function verify() {
       access(options,expected,policy,plan.identity,action);
       verifyCurrent(options,binding,snapshot,"before");
@@ -168,7 +180,7 @@ async function inspectActive(options,request,proposed,closure,prepared,action="c
       }
       checkReviewFiles(options,choice);
       requireChange(same(route,unwrap(publicationRoute(options,plan.settings.delivery))),"PUBLICATION_HEAD");
-      if(!cancelled) requireChange(same(initial,admitted(evaluateOutcome(input(),options.evidence??[],"complete",options.reviewSource))),"STALE_PREVIEW");
+      if(!cancelled) requireChange(same(initial,admitted(evaluateOutcome(input(),evidenceFor(options,plan),"complete",options.reviewSource))),"STALE_PREVIEW");
       verifyArchivePolicy(options,choice);
       return archiveSource(options,binding,bundle);
     }
@@ -267,6 +279,10 @@ async function publishedOutcome(options,request,identity,choice,current,publicat
   const freshRun=latestVerification(current.events,expected,publicationKey(request,publication));
   const work={events:current.events,plan:{...plan,freshRun,cancelled:current.cancelled,leases,pending:view.pending,
     contracts:options.revisionFacts?.contracts,facts:{...options.workFacts,stale:plan.blocked}}};
+  work.plan.policyHash=options.policyHash??choice.policy;
+  if(options[pendingCI]) work.plan.ciConfirmation=options[pendingCI];
+  work.plan.now=(options.now?.()??new Date()).toISOString();
+  await observeDeliveries(options,work.plan,"complete");
   const outcome=()=>publicationSnapshot(options,work,request,bundle,publication,initial);
   return {view,outcome};
 }
@@ -308,7 +324,7 @@ export async function publishedWork(options,expected,action) {
 
 export async function confirmedChoice(state,row,{expected,operationId,digest:hash},snapshot) {
   const {choice}=snapshot??unwrap(await state.snapshot(row.request.effect.snapshot));
-  requireChange(digest({choice,operationId})===hash && same(choice.plan.stamp,expected),"SNAPSHOT_MISMATCH");
+  requireChange(closureDigest(choice,operationId)===hash && same(choice.plan.stamp,expected),"SNAPSHOT_MISMATCH");
   const legacy=savedMigration(choice.plan)??policyMigration(choice.plan.settings,"saved.settings",true);
   if(legacy) unwrap(legacy);
   if(choice.plan.intentScope?.groups?.length || choice.initial?.basis?.votes?.length)
@@ -369,20 +385,19 @@ async function finalize(options,request,row,identity) {
         // Записана только часть спецификаций. Допуск заново вычисляется
         // по полному сохранённому результату, а не по смешанному дереву.
         requireChange(action==="complete","INVALID_ACTION");
-        const work=await activeWork(options,{expected},context,undefined,action,row);
-        if(choice.reviewFiles) work.plan.results=plan.results;
+        const work=await activeWork(options,{expected},context,undefined,action,row,choice.reviewFiles?plan.results:undefined);
         const files=Object.fromEntries(Object.entries(saved.after).map(([path,data])=>[path,Buffer.from(data,"base64")]));
         const input=()=>decisionInputs(options,work,request,bundle,undefined,undefined,files);
         // Проверка могла быть отозвана и пройдена заново. Свежий допуск
         // обязан подтверждать тот же предмет, результат и исходные поставки.
-        const current=admitted(await clientOutcome(options,input(),options.evidence??[],action));
+        const current=admitted(await clientOutcome(options,input(),evidenceFor(options,work.plan),action));
         requireChange(initial.basis.target===current.basis.target &&
           same(initial.basis.subject,current.basis.subject),"PUBLICATION_RESULT");
         requireChange(preservedDeliveries(initial.basis,current.basis,route,publication,plan.settings.delivery),
           "DELIVERY_ORIGIN");
         checkPublication(options,route);
         const verify=()=>{
-          requireChange(same(current,admitted(evaluateOutcome(input(),options.evidence??[],action,options.reviewSource))),"STALE_PREVIEW");
+          requireChange(same(current,admitted(evaluateOutcome(input(),evidenceFor(options,work.plan),action,options.reviewSource))),"STALE_PREVIEW");
           return inspect();
         };
         return lockedChange(options.root,async lock=>publish(verify,()=>
@@ -410,7 +425,7 @@ async function finalize(options,request,row,identity) {
   const {outcome}=await publishedOutcome(options,request,identity,choice,current,publication);
   const input=()=>coveragePlan(outcome(),{...options,operationId:request.operationId,mode:"final"});
   const snapshot=input();
-  const final=admitted(await clientOutcome(options,snapshot,options.evidence??[],"complete"));
+  const final=admitted(await clientOutcome(options,snapshot,evidenceFor(options,snapshot),"complete"));
   const changed=initial.basis.target!==final.basis.target;
   const reassessment=changed?snapshot.reassessment:undefined;
   if(changed) requireChange(reassessment?.target===final.basis.target && reassessment.verified===true &&
@@ -425,7 +440,7 @@ async function finalize(options,request,row,identity) {
   unwrap(await state.commit(row.request,row.events,proof,guard(()=>{
     const latest=input();
     requireChange((!changed || same(reassessment,latest.reassessment)) &&
-      same(final,admitted(evaluateOutcome(latest,options.evidence??[],"complete",options.reviewSource))),"STALE_PREVIEW");
+      same(final,admitted(evaluateOutcome(latest,evidenceFor(options,latest),"complete",options.reviewSource))),"STALE_PREVIEW");
     checkFiles();
   })));
   return unwrap(await state.outcome(expected,request.operationId));

@@ -28,6 +28,8 @@ test("Просмотр навыка и подключения из справо�
 
 test("N04 N14 просмотр схемы и условия поставки из руководства доступны клиенту",async t=>{
   const {options,request,pkg,id}=await catalog(t);
+  const gitlab=example("configuration","gitLabClient",pkg)(options,{server:"git.example.invalid",project:"store"});
+  ready(await gitlab.preview(request));
   const api=example("configuration","deliveryClient",pkg)(options,{main:{preservation:true}});
   const inspect=example("configuration","previewSchema",pkg);
   assert.deepEqual(ready(await inspect(api,"schema: spec-driven\n")).affected,[]);

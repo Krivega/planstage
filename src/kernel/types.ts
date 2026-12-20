@@ -175,6 +175,8 @@ export interface CoreResult<Pending=Fields> extends Fields {
   changes?:{id:string;managed:false}[];
   setup?:{version:1;status:"UNKNOWN";reasons:CoreResult["reasons"]};
   parts?:DeliveryPart[];
+  planPublication?:Pick<DeliveryProof,"id"|"source"|"server"|"input"|"output"|"basis"|"target">;
+  publicationRequest?:Omit<import("../providers/core-gitlab.js").DeliveryObservationRequest,"now">;
   context?:Fields & {
     recoveries?:CoreRecovery[];
     attempts?:(Omit<Attempt,"checks"|"operations"> & Partial<Pick<Attempt,"checks"|"operations">>)[];
@@ -346,6 +348,7 @@ export interface CoreOptions {
     declarations?:{checks?:CheckDefinition[];rules?:{id:string;checks:string[]}[]};
   };
   acceptedPolicy?:{policyHash:string;coordination?:ProjectConfig["coordination"]};
+  deliverySource?: import("../providers/core-gitlab.js").DeliveryObservationReader;
   source?: RevisionSource;
   shared?:boolean;
   inputs?:Fields;
@@ -423,6 +426,7 @@ type DeliverySettings = {
   jobs?:string[]; workflow?:{requireSuccessfulCI:boolean};
 };
 interface ExecutionSettings {
+  planning?:{publication:"local"|"git"|"mr"|"included";target?:string};
   execution:{dependency:Dependency;size?:Partial<Record<UnitKind,SizeRule>>};
   checks:{policy:"explicit"|"strict"|"adaptive";verifyImplementation?:boolean;exactBuild?:boolean};
   review?:Reviews;
@@ -823,6 +827,8 @@ export type CoverageOptions = Pick<CoreOptions,"root"|"projectBinding"|"runners"
 };
 
 export interface BoundDeliveryPart extends DeliveryPart {
+  planPublication?:Pick<DeliveryObservation,"id"|"source"|"server">;
+  project?:string; materials?:string; ciContract?:"source-sha-v1";
   basis?:string; rule:DeliverySettings; now:string; heads?:Record<string,string>;
 }
 interface ResultObservation {
@@ -830,6 +836,7 @@ interface ResultObservation {
   unavailable?:boolean; expiresAt?:string; stale?:boolean; replaced?:boolean; superseded?:boolean;
 }
 export interface DeliveryObservation extends ResultObservation {
+  project?:string; materials?:string; pipeline?:Fields & {complete:boolean;revision:string;passed?:boolean};
   kind:"delivery"; basis:string; part:string; target?:string; from?:string; position?:number;
   units:string[]; results:string[]; input?:string; output?:string; author:string; server?:string;
   present?:boolean; integrated?:boolean; reachable?:boolean; preserved?:boolean; preservedAt?:string;
@@ -837,13 +844,15 @@ export interface DeliveryObservation extends ResultObservation {
   jobsComplete?:boolean; jobs?:CoreDeliveryProof["jobs"]; reason?:string; reference?:string; human?:boolean;
 }
 export type DeliveryProof = Pick<DeliveryObservation,"id"|"source"|"server"|"author"|"input"|"output"|"observedAt"|
-  "basis"|"part"|"units"|"results"|"position"|"from"|"target"> & {head?:string;observation:string};
+  "basis"|"part"|"units"|"results"|"position"|"from"|"target"|"reason"|"reference"> & {head?:string;observation:string};
 export interface ConditionObservation extends ResultObservation {
   kind:"verification"|"planning"|"release"|"deployment"; target:string; passed:boolean;
   version?:string; environment?:string; reportVerified?:boolean; checksum?:string; reverted?:boolean;
 }
 export type Observation = CheckObservation | DeliveryObservation | ConditionObservation;
 export interface OutcomePlan extends CoveragePlan {
+  planPublication?:BoundDeliveryPart["planPublication"];
+  policyHash?:string; ciConfirmation?:CIContract;
   planReview?:ReviewTarget; planAuthors?:Pick<RevisionFacts,"authors"|"authorsComplete">;
   status:string; subject?:CoreAcceptanceSubject; intentFacts?:RevisionFacts; intentTarget?:string; results:Record<string,string>;
   progress:Record<string,string>; stale?:string[]; leases?:Lease[]; pending?:RegistryView["pending"];

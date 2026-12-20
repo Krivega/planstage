@@ -21,7 +21,7 @@ export async function clientOutcome(options,plan,evidence,action) {
 // расхождение отметок со снимком или журналом.
 export function outcomeSnapshot({plan},options,subject) {
   const {outcomeFacts={},finishFacts={}}=options;
-  const facts={...plan.facts,...outcomeFacts,criteria:finishFacts.criteria,stale:plan.facts.stale};
+  const facts={...plan.facts,...outcomeFacts,...plan.deliveryFacts,criteria:finishFacts.criteria,stale:plan.facts.stale};
   return {...plan,subject,facts,intentFacts:options.revisionFacts};
 }
 

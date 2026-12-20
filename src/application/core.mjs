@@ -1,3 +1,4 @@
+import {deliveryGuard} from "./core-delivery.mjs";
 import {refusalOf} from "../kernel/refusal.mjs";
 import {checkAuthority} from "../kernel/policy.mjs";
 import {confirmCI,checkSavedCI,checkArchivePolicy} from "./core-ci.mjs";
@@ -42,7 +43,7 @@ const workActions=new Map([["begin",[prepareBegin,applyBegin]],["finish",[prepar
 export function copyCoreOptions(options) {
   const copy={...options};
   for(const key of ["source","shared","projectBinding","policy","policyAuthority","extensions","actor","identify",
-    "observe","observeMany","reviewSource","now","resolveOutcome","stageIdle","workspace","inspectAttempt",
+    "observe","observeMany","deliverySource","reviewSource","now","resolveOutcome","stageIdle","workspace","inspectAttempt",
     "confirmAttemptAbsent","runners","desktop","activity","onPause","publication"]) {
     if(!Object.hasOwn(copy,key)&&key in options) {
       const value=options[key];
@@ -114,12 +115,14 @@ export async function bind(options,input,method,makeState=createBoundStateClient
 // Асинхронный клиент повторно подтверждает доступ у каждой границы
 // записи. Синхронные проверки файлов и оснований остаются под CAS.
 function guarded(options,input,original) {
+  const deliveries={};
   const {state}=options;
   async function check() {
     const current=await accessFor(original,input,input.action==="recover"?"recover":"apply",input.expected);
     if(current.status!=="READY") return current;
     for(const k of ["actor","revisionFacts","finishFacts","outcomeFacts","workFacts","evidence","archiveFacts","proofs"])
       if(!same([options[k]],[current.value[k]])) return failure("OBSERVATION_STALE");
+    await deliveries.verify?.();
     const paused=options[sessionGuard]?.();
     if(paused) return paused;
     const config=readBoundProject(options);
@@ -147,7 +150,7 @@ function guarded(options,input,original) {
   }
   const client=protect(state,["confirmCI","saveSnapshot","start","writeFinish","progressClosure","commit","register","withdraw","finishCleanup"]);
   Object.defineProperty(client,"registry",{value:who=>protect(state.registry(who),["transition","defer","switchPolicy"])});
-  return {...options,state:client,recheck:check};
+  return {...options,state:client,recheck:check,[deliveryGuard]:deliveries};
 }
 
 function reply(result,extra={}) {

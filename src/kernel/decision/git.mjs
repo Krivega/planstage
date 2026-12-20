@@ -51,29 +51,37 @@ export function checkDeliveryHead(rule,row,head,need) {
     need(row.reachable,'DELIVERY_REACHABILITY')
     if (['squash','rebase'].includes(row.method)) need(row.contentVerified,'DELIVERY_CONTENT')
   }
-  const all=rule.workflow?.requireSuccessfulCI
+  const pipeline=rule.workflow?.requireSuccessfulCI
   const names=new Set(rule.jobs)
-  if (manual && !rule.exactHead && !all && !names.size) return
+  if (manual) {
+    if (pipeline || names.size) need(false,'MANUAL_CI')
+    return
+  }
   need(row.preserved,'DELIVERY_PRESERVATION')
-  need(gitId(head) && gitId(row.output)?row.output===head || !rule.exactHead && row.preservedAt===head:undefined,'DELIVERY_HEAD')
-  if (!all && !names.size) return
+  need(gitId(head) && gitId(row.output)?row.output===head || row.preservedAt===head:undefined,'DELIVERY_HEAD')
+  // Сохранность проверяется на цели, CI — на исходном коммите поставки.
+  // Успех конвейера и конкретных заданий подтверждаются независимо.
+  function check(report,code,id) {
+    if (!report || !gitId(report.revision) || report.complete===false || report.unavailable) need(undefined,code+'_UNKNOWN',id)
+    if (report?.revoked || report?.stale || report?.replaced || report?.superseded || report?.cancelled || report?.passed===false ||
+        gitId(row.input) && gitId(report?.revision) && report.revision!==row.input ||
+        (report?.source==='ci'?['target','project']:['source','server','target','project']).some(k=>report?.[k]!=null && report[k]!==row[k]))
+      need(false,code+'_REQUIRED',id)
+    else if (report?.passed!==true) need(undefined,code+'_UNKNOWN',id)
+  }
+  if (pipeline) {
+    if (row.pipeline?.complete!==true) need(undefined,'PIPELINE_UNKNOWN')
+    check(row.pipeline,'PIPELINE')
+  }
+  if (!names.size) return
   const jobs=Array.isArray(row.jobs)?row.jobs.filter(job=>job?.superseded!==true):[]
   const complete=Array.isArray(row.jobs) && row.jobsComplete===true &&
     jobs.every(job=>text(job?.name) && gitId(job.revision))
   if (!complete) need(undefined,'JOB_UNKNOWN')
-  if (all) {
-    if (!jobs.length && complete) need(false,'JOB_REQUIRED')
-    for (const job of jobs) if (text(job?.name)) names.add(job.name)
-  }
   for (const name of names) {
     const matches=jobs.filter(job=>job?.name===name)
-    if (matches.length!==1 && complete) need(false,'JOB_REQUIRED',name)
-    for (const job of matches) {
-      if (job.revoked || job.cancelled || job.passed===false ||
-          gitId(head) && gitId(job.revision) && job.revision!==head ||
-          ['source','server','target','project'].some(k=>job[k]!=null && job[k]!==row[k]))
-        need(false,'JOB_REQUIRED',name)
-      else need(job.passed,'JOB_UNKNOWN',name)
-    }
+    if (!matches.length && complete) need(false,'JOB_REQUIRED',name)
+    if (matches.length>1) need(undefined,'JOB_UNKNOWN',name)
+    for (const job of matches) check(job,'JOB',name)
   }
 }

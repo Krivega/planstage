@@ -1,3 +1,6 @@
+import {branch as validBranch} from "../core/strategy.js";
+import {includedCarrier} from "./decision/waits.mjs";
+export {includedCarrier};
 import {migration,policyMigration,checkMigration} from "./migration.mjs";
 import {pathParts} from "../config/roots.mjs";
 import {validId} from "./document.mjs";
@@ -86,6 +89,7 @@ const settings={
   execution:fields({dependency,size:limits(size)}),
   checks:fields({policy:checkPolicy,verifyImplementation:flag,exactBuild:flag}),
   review:(v,p)=>v?.mode==="full"?fields({mode:one("full")})(v,p):review(v,p),
+  planning:fields({publication:one("local","git","mr","included"),target:v=>text(v)&&validBranch(v.replace(/^refs\/heads\//,""))}),
   delivery:fields(delivery),
   acceptance:fields({mode:one("none")}),
   complete:fields({enabled:flag,require:requireList,verifyBeforeReceipt:flag})
@@ -133,6 +137,17 @@ export function validateSavedGraph(graph) {
   }
   need(!cycles(edges).length,"units.dependsOn","DEPENDENCY_CYCLE");
   for(const row of graph.checks??[]) need(!row.unit||edges.has(row.unit),"checks.unit");
+  const planning=graph.settings.planning;
+  if(planning) {
+    need(planning.publication,"settings.planning.publication");
+    need(["git","mr"].includes(planning.publication)===!!planning.target,"settings.planning.target");
+    if(planning.publication==="included") {
+      // При create ещё нет графа. Состав частей появится в prepare-graph.
+      const supported=!["none","manual"].includes(graph.settings.delivery.strategy);
+      need(supported && (!graph.units.length || includedCarrier(graph)),
+        "settings.planning.publication — требуется однозначная первая поставка","PLAN_CARRIER_REQUIRED");
+    }
+  }
   if(graph.settings.delivery.strategy==="none")
     for(const unit of graph.units) for(const dep of unit.dependsOn??[])
       need((dep.condition??graph.settings.execution.dependency)!=="delivered","units.dependsOn / settings.delivery.strategy");
@@ -142,10 +157,14 @@ export function validateDeliverySettings(d) {
   if(d.strategy==="none") return need(Object.keys(d).length===1,"settings.delivery.strategy");
   need(!!d.provider && (d.strategy==="manual")===(d.provider==="manual"),"settings.delivery.provider");
   if(d.strategy!=="manual") need(d.target,"settings.delivery.target");
+  else need(!d.jobs?.length && !d.workflow?.requireSuccessfulCI,"settings.delivery — ручная отметка не подтверждает CI");
   need((d.strategy==="group")===!!d.groups && (d.strategy==="incremental")===!!d.parts,"settings.delivery.groups/parts");
   const branch=s=>s?.replace(/^refs\/heads\//,"");
+  if(["git","gitlab","github"].includes(d.provider) || d.epicMerge==="mr" || d.epicMerge==="git")
+    for(const name of [d.target,d.stageTarget,...(d.targets??[]).map(t=>t.id)])
+      if(name!==undefined) need(validBranch(branch(name)),"settings.delivery.target");
   if(route.some(k=>k in d)){
-    need(d.strategy==="stage"&&d.epic&&d.epic===d.stageTarget&&branch(d.target)!==branch(d.epic)
+    need(["stage","plan"].includes(d.strategy)&&d.epic&&d.epic===d.stageTarget&&branch(d.target)!==branch(d.epic)
       &&d.epicMerge,"settings.delivery.epicMerge");
     need(d.integrationRequired===undefined||d.integrationRequired===(d.epicMerge!=="none"),"settings.delivery.integrationRequired");
   }
@@ -173,7 +192,7 @@ function overlay(target,patch,sources,source,prefix="") {
       sources[key]=source;
       continue;
     }
-    const mode=key==="settings.delivery"?"strategy":undefined;
+    const mode=key==="settings.delivery"?"strategy":key==="settings.planning"?"publication":undefined;
     if(!record(target[name])||prefix==="settings.execution.size"||prefix==="settings.review"||
       (key==="settings.review" && target[name]?.mode==="full")||
       (mode && mode in value && value[mode]!==target[name][mode])){

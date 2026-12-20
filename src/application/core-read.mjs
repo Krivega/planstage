@@ -1,3 +1,5 @@
+import {outcomeParts} from "../kernel/decision/acceptance.mjs";
+import {evidenceFor} from "./core-delivery.mjs";
 import {CoreRefusal,refusalOf} from "../kernel/refusal.mjs";
 import {conditionsOf} from "../kernel/policy.mjs";
 import {savedCI} from "./core-ci.mjs";
@@ -12,7 +14,7 @@ import {coverage} from "../kernel/planning/coverage.mjs";
 import {resolveCandidate as resolveSettings} from "../kernel/settings.mjs";
 import {exploreChanges} from "../kernel/context.mjs";
 import {savedMigration} from "../kernel/migration.mjs";
-import {deliveryParts,bindParts,verifyParts} from "../kernel/decision/delivery.mjs";
+import {bindParts,verifyParts} from "../kernel/decision/delivery.mjs";
 import {accessFor,outcomeSnapshot} from "./core-access.mjs";
 import {coveragePlan,runCoverage} from "./core-extension-results.mjs";
 import {nextWork,checkedWork,progressFrom,activeWork} from "./core-actions.mjs";
@@ -298,8 +300,8 @@ async function projectView(options,input) {
     if(action==="delivery") {
       const blocked=work.plan.reviewBlocks?.values().next().value;
       if(blocked) return blocked;
-      const parts=bindParts(plan,valueOf(deliveryParts(plan.effective.graph)));
-      const proof=verifyParts(parts,actual.evidence??[]);
+      const parts=bindParts(plan,outcomeParts(plan));
+      const proof=verifyParts(parts,evidenceFor(actual,plan));
       return proof.status==="READY"?ready({parts,proof:proof.value}):{...proof,parts};
     }
     const checks=await runCoverage(plan,{...actual,mode:"plan"});

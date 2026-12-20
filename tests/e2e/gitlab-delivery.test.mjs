@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { coreDecision, snapshotDigest, createGitlabProvider, gitlabDelivery as delivery } from "planstage";
+import { createGitLabObservations, coreDecision, snapshotDigest, createGitlabProvider, gitlabDelivery as delivery } from "planstage";
 
 function fixture(t, respond) {
   const root = mkdtempSync(join(tmpdir(), "delivery-"));
@@ -513,4 +513,131 @@ test("GitLab CE дополняет пару идентификаторов то�
   notes.shift();
   notes[0].noteable_iid=3;
   await assert.rejects(reader(path));
+});
+
+function observedDelivery() {
+  const input="a".repeat(40),output="b".repeat(40),head="c".repeat(40);
+  const scope={server:"git.example",project:"demo"};
+  const request={role:"delivery",stamp:{project:"demo",store:"main",id:"timer",generation:1,policyRevision:1,
+    revision:2,intent:"d".repeat(64),stateVersion:17},provider:"gitlab",policyDigest:"e".repeat(64),server:scope.server,
+    target:"epic",basis:"f".repeat(64),part:"stage:S",units:["S"],results:["T"],now:new Date().toISOString()};
+  const link={...structuredClone(request),iid:17,source:"feature",input};
+  const mr={...scope,iid:17,source:"feature",target:"epic",input,output,head,state:"merged",method:"squash",
+    author:"alice",reachable:true,preserved:true,contentVerified:true,complete:true,revoked:false};
+  const pipeline={...scope,input,id:15,status:"success",complete:true};
+  const job={...scope,input,id:12,pipeline:15,name:"lint",status:"success",retried:false};
+  const pages=[
+    {page:1,next:2,total:2,rows:[{...job,id:11,status:"failed",retried:true}]},
+    {page:2,next:null,total:2,rows:[job]}
+  ];
+  const calls=[];
+  const transport={...scope,
+    link:()=>link,
+    merge:()=>mr,
+    pipeline:()=>{calls.push("pipeline");return pipeline;},
+    jobs:(run,page)=>{calls.push(page);return pages[page-1];}};
+  return {input,output,head,request,link,mr,pipeline,job,pages,calls,transport,
+    read:()=>createGitLabObservations(transport)(request)};
+}
+
+test("Core 05. Слияние не читает голоса и CI. Ссылка и результат должны описывать одну поставку",async()=>{
+  const {read,calls,head,output,request,link,mr,transport}=observedDelivery();
+  const result=await read();
+  assert.equal(result.status,"READY");
+  assert.equal(result.value.head,head);
+  assert.equal(result.value.observation.output,output);
+  assert.deepEqual(calls,[]);
+  for(const [object,patch] of [
+    [link.stamp,{generation:2}],[link.stamp,{revision:1}],[link.stamp,{store:"other"}],
+    [link,{part:"other"}],[link,{role:"plan"}],[link,{basis:"old"}],[link,{units:["other"]}],
+    [link,{results:[]}],[link,{policyDigest:"old"}],[request,{provider:"git"}],
+    ...[{iid:2},{input:output},{source:"other"},{target:"main"},{project:"other"},{server:"other"},
+      {state:"opened",output:undefined,reachable:undefined},{reachable:false},{revoked:true},{reverted:true},{preserved:false},
+      {contentVerified:false},{method:"rebase",contentVerified:false}].map(patch=>[mr,patch])
+  ]) {
+    const saved={...object};
+    Object.assign(object,patch);
+    assert.equal((await read()).status,"BLOCKED",JSON.stringify(patch));
+    for(const key of Object.keys(patch)) delete object[key];
+    Object.assign(object,saved);
+  }
+  request.from=link.from="wrong-epic";
+  assert.equal((await read()).status,"BLOCKED");
+  request.from=link.from=link.source;
+  request.provider=link.provider="mr";
+  assert.equal((await read()).status,"READY");
+  transport.link=()=>null;
+  assert.equal((await read()).reasons[0].code,"DELIVERY_MISSING");
+  transport.link=()=>undefined;
+  assert.equal((await read()).status,"UNKNOWN");
+  transport.link=()=>{throw Error("SECRET");};
+  assert.doesNotMatch(JSON.stringify(await read()),/SECRET/);
+});
+
+test("Core 05. MR плана и включённый план сверяют отпечаток материалов",async()=>{
+  for(const role of ["plan","delivery"]) {
+    const {read,request,link,mr}=observedDelivery();
+    request.role=link.role=role;
+    request.materials=link.materials=request.stamp.intent;
+    assert.equal((await read()).status,"UNKNOWN");
+    mr.materials="old";
+    assert.equal((await read()).status,"BLOCKED");
+    mr.materials=request.materials;
+    assert.equal((await read()).value.observation.materials,request.materials);
+  }
+});
+
+test("Core 05. CI проверяет источник, все страницы и актуальную попытку, не требует запуска на новой цели",async()=>{
+  const {read,input,head,request,pipeline,job,calls,mr}=observedDelivery();
+  request.workflow={requireSuccessfulCI:true};
+  const flow=await read();
+  assert.equal(flow.value.observation.pipeline.revision,input);
+  assert.deepEqual(calls,["pipeline"]);
+  pipeline.status="failed";
+  assert.equal((await read()).status,"BLOCKED");
+  request.jobs=["lint"];
+  delete request.workflow;
+  mr.head="e".repeat(40);
+  const active=await read();
+  assert.equal(active.value.observation.jobs[0].revision,input);
+  assert.deepEqual(calls.slice(-3),["pipeline",1,2]);
+  request.workflow={requireSuccessfulCI:true};
+  pipeline.status="success";
+  assert.equal((await read()).status,"READY");
+  job.input=head;
+  assert.equal((await read()).status,"BLOCKED");
+});
+
+test("Core 05. Неполные страницы, чужие попытки и неуспех запрещают подтверждение",async()=>{
+  for(const [patch,status] of [
+    [f=>f.pages.pop(),"UNKNOWN"],[f=>f.pages[1].total=3,"UNKNOWN"],[f=>f.pages[1].next=1,"UNKNOWN"],
+    [f=>f.pages[0].rows[0].retried=false,"UNKNOWN"],[f=>f.job.id=11,"UNKNOWN"],
+    [f=>f.job.pipeline=20,"BLOCKED"],[f=>f.job.project="other","BLOCKED"],
+    [f=>f.job.status="failed","BLOCKED"],[f=>f.job.status="running","UNKNOWN"],
+    [f=>f.pipeline.input=f.head,"BLOCKED"],[f=>f.pipeline.server="other","BLOCKED"],
+    [f=>f.pipeline.complete=false,"UNKNOWN"],[f=>f.request.jobs=["other"],"BLOCKED"]
+  ]) {
+    const fixture=observedDelivery();
+    fixture.request.jobs=["lint"];
+    patch(fixture);
+    assert.equal((await fixture.read()).status,status,String(patch));
+  }
+});
+
+test("Core 05. Только актуальный полный ответ доказывает отсутствие слияния",async()=>{
+  for(const state of ["opened","closed","unknown"]) {
+    const {read,mr}=observedDelivery();
+    Object.assign(mr,{state,output:undefined,reachable:undefined});
+    const result=await read();
+    if(state==="unknown") assert.equal(result.status,"UNKNOWN");
+    else assert.equal(result.reasons[0].code,"MR_NOT_MERGED");
+    for(const patch of [{stale:true},{complete:false},{revoked:true},{output:"d".repeat(40)},{reachable:true}]) {
+      const original={...mr};
+      Object.assign(mr,patch);
+      const invalid=await read();
+      assert.equal(invalid.status,"UNKNOWN");
+      assert.notEqual(invalid.reasons[0].code,"MR_NOT_MERGED");
+      Object.assign(mr,{stale:undefined},original);
+    }
+  }
 });

@@ -149,7 +149,42 @@ function cycleFailure(cycle) {
     row.key.project + '/' + row.key.id + '/' + row.id + ' (' + row.event + ')').join(' → '),{path,events})
 }
 
+// До первой публикации нет наблюдений. Используем тот же граф ожиданий,
+// что для допуска к работе, без внешних связей и без порядка строк YAML.
+export function includedCarrier(graph) {
+  const {settings,units}=graph
+  if (settings.planning?.publication!=='included' || ['none','manual'].includes(settings.delivery.strategy)) return
+  const result=waitGraph({settings,units},[],undefined,true)
+  if (result.status==='READY') return result.value
+}
+
+// Завершение работы само по себе не упорядочивает поставки. Исключаем
+// только те части, которые прямо или через предков и другие работы
+// зависят от уже поставленного результата. Циклы проверены до выбора.
+function firstCarrier(parts,edges,nodes) {
+  const deliveries=parts.filter(p=>p.id!=='@integration')
+  const ids=new Set(deliveries.map(p=>p.id))
+  if (edges.some(e=>e.parts?.some(p=>!ids.has(p.id)))) return
+  const consumers=new Map()
+  const later=new Set()
+  for (const node of nodes) {
+    if (node.event==='delivered') later.add(node)
+    for (const prerequisite of node.waits) {
+      if (!consumers.has(prerequisite)) consumers.set(prerequisite,[])
+      consumers.get(prerequisite).push(node)
+    }
+  }
+  for (const node of later) for (const next of consumers.get(node)??[]) later.add(next)
+  const waiting=new Set([...later].filter(n=>n.event==='done' && n.ref.kind!=='plan').map(n=>n.ref.id))
+  const first=deliveries.filter(p=>(p.position??0)===0 && !p.results.some(id=>waiting.has(id)))
+  if (first.length===1) return first[0].id
+}
+
 export function buildWaits(plan,links=[],executionRevision=plan.revision) {
+  return waitGraph(plan,links,executionRevision,false)
+}
+
+function waitGraph(plan,links,executionRevision,selectCarrier) {
   const workspace = workspaceWaits(plan,links)
   if (workspace.status !== 'READY') return workspace
   const {plans,blocks} = workspace.value
@@ -231,6 +266,7 @@ export function buildWaits(plan,links=[],executionRevision=plan.revision) {
   }
   const cycle = findCycle(nodes.values())
   if (cycle) return cycleFailure(cycle)
+  if (selectCarrier) return {status:'READY',value:firstCarrier(partsFor(plan).value,edges,nodes.values())}
   if (executionRevision === plan.revision) return {status:'READY',value:{edges,blocks}}
 
   // Привязка и проверка циклов выполнены по исходным снимкам. После

@@ -1,0 +1,161 @@
+import {digest,failure} from "../kernel/hash.mjs";
+import {CoreRefusal} from "../kernel/refusal.mjs";
+import {bindParts,collectParts,deliveryParts,verifyParts} from "../kernel/decision/delivery.mjs";
+import {outcomeParts} from "../kernel/decision/acceptance.mjs";
+import {compareDecisionTimes} from "../kernel/decision/common.mjs";
+import {waitKey,waitUnits} from "../kernel/decision/links.mjs";
+import {includedCarrier} from "../kernel/settings.mjs";
+
+export const deliveryGuard=Symbol("deliveryGuard");
+const clock=options=>(options.now?.()??new Date()).toISOString();
+
+async function absent(options,request) {
+  const prior=await read(options,{...request,now:clock(options)});
+  if(prior.status==="READY") throw new CoreRefusal(failure("PLAN_REPUBLICATION_REQUIRED"));
+  if(prior.status!=="BLOCKED"||!["DELIVERY_MISSING","MR_NOT_MERGED"].includes(prior.reasons[0].code))
+    throw new CoreRefusal(prior);
+}
+
+function value(result) {
+  if(result.status!=="READY") throw new CoreRefusal(result);
+  return result.value;
+}
+
+async function read(options,request) {
+  const unknown=failure("DELIVERY_UNAVAILABLE","UNKNOWN");
+  try {
+    const reply=structuredClone(await options.deliverySource(structuredClone(request)));
+    if(reply?.status==="READY" && reply.value?.observation?.kind==="delivery") return reply;
+    if(["BLOCKED","UNKNOWN"].includes(reply?.status)) {
+      const code=reply.reasons?.[0]?.code;
+      return failure(/^[A-Z][A-Z_0-9]{0,62}$/.test(code)?code:"DELIVERY_UNAVAILABLE",reply.status);
+    }
+  } catch { /* Сведения транспорта могут содержать ключи доступа. */ }
+  return unknown;
+}
+
+function requestFor(plan,part,target) {
+  const {stamp,policyHash:policyDigest,now}=plan;
+  const {provider,rule,basis,id,units,results,from,position,materials}=part;
+  return {role:"delivery",stamp,policyDigest,now,target,provider,server:rule.server,basis,part:id,
+    units,results,from,position,jobs:rule.jobs,workflow:rule.workflow,
+    ...(materials && target===part.targets[0] && {materials})};
+}
+
+// Отдельная публикация связывает именно предлагаемый замысел (включая
+// stages.yaml), а не номер предыдущей редакции или текущее состояние флажков.
+async function planPublication(options,request) {
+  const result=await read(options,{...request,now:clock(options)});
+  if(result.status!=="READY") throw new CoreRefusal({...result,publicationRequest:request});
+  const {observation,head}=result.value;
+  const {provider,target,stamp,part:id}=request;
+  const part={...request,id,targets:[target],heads:{[target]:head},project:stamp.project,
+    now:clock(options),rule:{provider:provider==="mr"?observation.source:provider}};
+  const [proof]=value(verifyParts([part],[observation]));
+  const {source,input,output,server}=proof;
+  return {source,input,output,server,id:proof.id,target,basis:proof.basis};
+}
+
+export async function revisionPublication(options,candidate,current,stamp,events) {
+  const {effective,policy,editing}=candidate;
+  if(editing) return;
+  const {publication,target}=effective.settings.planning??{};
+  if(current.status==="active" && current.effective.settings.planning?.publication==="included" &&
+      publication==="included") {
+    const graph=current.effective.graph;
+    const id=includedCarrier(graph);
+    const carrier=value(deliveryParts(graph)).find(part=>part.id===id);
+    const results={};
+    for(const event of events) {
+      if(event.type==="revise") for(const unit of event.invalidated?.units??[]) delete results[unit];
+      if(event.type==="finish") results[event.unit]=event.result;
+    }
+    const previous={stamp:current.stamp,effective:current.effective,results,policyHash:current.policy,now:candidate.now};
+    const [part]=bindParts(previous,[carrier]);
+    if(part.basis) {
+      const request=requestFor(previous,part,part.targets[0]);
+      // Достаточно факта слияния. Новый CI не отменяет прежнюю публикацию.
+      const {jobs,workflow,now,...unpublished}=request;
+      await absent(options,unpublished);
+      return {unpublished};
+    }
+  }
+  if(!["git","mr"].includes(publication)) return;
+  const request={role:"plan",stamp,policyDigest:policy,provider:publication,target,part:"@plan",
+    units:[],results:[],materials:stamp.intent,basis:digest({stamp,policy,publication,target})};
+  return {request,proof:await planPublication(options,request)};
+}
+
+export async function checkPublicationProof(options,publication) {
+  if(!publication) return;
+  const verify=async()=>{
+    if(publication.unpublished) return absent(options,publication.unpublished);
+    if(digest(await planPublication(options,publication.request))!==digest(publication.proof))
+      throw new CoreRefusal(failure("PLAN_PUBLICATION_CHANGED"));
+  };
+  await verify();
+  if(options[deliveryGuard]) options[deliveryGuard].verify=verify;
+}
+
+function requiredParts(plan,all) {
+  if(all) return outcomeParts(plan);
+  const lineage=new Set();
+  for(let id=plan.unit;id;id=plan.units.find(u=>u.id===id)?.parent) lineage.add(id);
+  const parts=new Map();
+  for(const edge of plan.waits?.edges??[]) {
+    if(edge.condition!=="delivered" || waitKey(edge.to.key)!==waitKey(plan.stamp)) continue;
+    if(waitKey(edge.from.key)!==waitKey(plan.stamp)) continue;
+    if(plan.unit && edge.from.kind!=="plan" && !waitUnits(plan,edge.from).some(u=>lineage.has(u.id))) continue;
+    collectParts(parts,edge.parts??[]);
+  }
+  return [...parts.values()];
+}
+
+export async function observeDeliveries(options,plan,purpose) {
+  const rule=plan.effective.settings.delivery;
+  if(!options.deliverySource || ["manual","none"].includes(rule.strategy) || purpose==="verify") return;
+  const all=purpose==="complete"||purpose==="delivery";
+  const parts=bindParts(plan,requiredParts(plan,all));
+  const successful=[];
+  const fingerprint=({head,observation})=>digest({head,observation:{...observation,observedAt:undefined}});
+  const targetHeads=Object.create(null),deliveryFailures=Object.create(null),evidence=[];
+  for(const part of parts) {
+    if(!part.basis) continue;
+    for(const target of part.targets) {
+      const request=requestFor(plan,part,target);
+      const result=await read(options,request);
+      if(result.status!=="READY") {
+        if(deliveryFailures[part.id]?.status!=="BLOCKED") deliveryFailures[part.id]=result;
+        continue;
+      }
+      const {head,observation}=result.value;
+      if(Object.hasOwn(targetHeads,target)&&targetHeads[target]!==head)
+        throw new CoreRefusal(failure("DELIVERY_HEAD_CHANGED","UNKNOWN"));
+      targetHeads[target]=head;
+      evidence.push(observation);
+      successful.push({request,hash:fingerprint(result.value)});
+    }
+  }
+  const failures=Object.values(deliveryFailures);
+  if(all && failures.length) throw new CoreRefusal(failures.find(r=>r.status==="BLOCKED")??failures[0]);
+  // Условная запись не должна использовать отозванное за время работы
+  // свидетельство. Новый снимок сравниваем после проверки доступа.
+  if(options[deliveryGuard]) options[deliveryGuard].verify=async()=>{
+    for(const {request,hash} of successful) {
+      const current=value(await read(options,{...request,now:clock(options)}));
+      const {observedAt,expiresAt}=current.observation;
+      const now=clock(options);
+      if(!(compareDecisionTimes(observedAt,now)<=0) ||
+         expiresAt!=null && !(compareDecisionTimes(expiresAt,now)>0))
+        throw new CoreRefusal(failure("DELIVERY_INCOMPLETE","UNKNOWN"));
+      if(hash!==fingerprint(current)) throw new CoreRefusal(failure("OBSERVATION_STALE"));
+    }
+  };
+  plan.deliveryFacts={targetHeads,deliveryFailures,evidence};
+  Object.assign(plan.facts,plan.deliveryFacts);
+}
+
+export function evidenceFor(options,plan) {
+  const rows=options.evidence??[];
+  return plan.deliveryFacts?[...rows.filter(r=>r.kind!=="delivery"),...plan.deliveryFacts.evidence]:rows;
+}

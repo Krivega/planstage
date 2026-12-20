@@ -7,7 +7,7 @@ import { reservation } from './reservation.mjs'
 import { checkReviews } from './review.mjs'
 import { acceptanceContext } from './obligations.mjs'
 import { assessment,evaluateOutcome } from './acceptance.mjs'
-import { deliveryDecision } from './delivery.mjs'
+import { confirmedCI, deliveryDecision } from './delivery.mjs'
 
 export { decisionPolicyDigest, decisionRevision } from './common.mjs'
 
@@ -34,7 +34,7 @@ function validPolicy(policy) {
 export function decide(request) {
   const {plan, action, unit, subject, planning, actor, policy = {}, facts = {}, now, [pendingOwner]: pending}=request
   if(plan?.version!==5) {
-    const legacy=migration(request)??migration(plan)??policyMigration(policy,"settings",false,false)??policyMigration(plan?.settings,"plan.settings",true,false)
+    const legacy=migration(request)??migration(plan)??policyMigration(policy,"settings",false,false)??policyMigration(plan?.settings,"plan.settings",true,!!plan && confirmedCI(plan))
     if(legacy) return legacy
     if(action==="accept") return obsolete("action.accept")
     if(plan?.version===6) {

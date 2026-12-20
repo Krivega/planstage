@@ -1,10 +1,11 @@
 import {implementationReview} from "./independent.mjs";
 import {policyMigration} from "../migration.mjs";
 import { waitKey } from './links.mjs'
-import { validateDeliverySettings } from '../settings.mjs'
+import { ciBinding, ciField } from "../policy.mjs"
+import { includedCarrier, validateDeliverySettings } from '../settings.mjs'
 import { digest } from '../hash.mjs'
 import { deliveryBasis } from './basis.mjs'
-import { approvalTime, compareDecisionTimes, descendants, outcome, own, requiredWork, text, validTime } from './common.mjs'
+import { approvalTime, compareDecisionTimes, descendants, hash, outcome, own, requiredWork, text, validTime } from './common.mjs'
 import { deliveryTargets, evidenceSources, evidenceStatus } from './clients.mjs'
 import { branchRef, checkDeliveryHead } from './git.mjs'
 import { checkWaits, hasExecutionWaits } from './waits.mjs'
@@ -345,13 +346,31 @@ export function deliveryParts(plan, unit = 'plan', incoming = []) {
 
 // Граф ожиданий 09 описывает маршрут до появления результата. Привязка
 // делается заново из снимка 13 и текущих сведений доверенного клиента.
+export function confirmedCI(plan) {
+  const {effective,stamp,policyHash,ciConfirmation}=plan
+  if (!effective || !stamp || !hash(policyHash) || !ciConfirmation) return false
+  return digest(ciConfirmation)===digest(ciBinding(stamp,policyHash,effective))
+}
+
 export function bindParts(plan,parts) {
+  const {graph}=plan.effective
+  const {delivery:rule,planning}=graph.settings
+  const carrier=planning?.publication==='included'?includedCarrier(graph):undefined
+  const confirmed=ciField(graph.settings) && confirmedCI(plan)
   return parts.map(part=>({...part,basis:deliveryBasis(plan,part),now:plan.now,
-    rule:plan.effective.graph.settings.delivery,heads:plan.facts?.targetHeads}))
+    project:plan.stamp.project,...(plan.planPublication && {planPublication:plan.planPublication}),rule,heads:plan.facts?.targetHeads,
+    ...(confirmed && {ciContract:'source-sha-v1'}),
+    ...(carrier===part.id && {materials:plan.stamp.intent})}))
 }
 
 function verifyDelivery(part,row,target,need) {
   const {provider,rule,basis,now}=part
+  if (part.materials && target===part.targets[0])
+    need(row.materials==null?undefined:row.materials===part.materials,'PLAN_PUBLICATION')
+  if (row.project!=null && part.project!=null) need(row.project===part.project,'DELIVERY_PROJECT')
+  const publication=part.planPublication
+  if (publication && row.source===publication.source && (row.source==="git" || row.server===publication.server) &&
+      row.id===publication.id) need(false,'SHARED_DELIVERY')
   if (row.present===false) need(false,'DELIVERY_MISSING')
   const matches=(a,b)=>Array.isArray(a) && digest([...a].sort())===digest([...b].sort())
   for (const [actual,expected] of [[row.basis,basis],[row.from,part.from],[row.position,part.position]])
@@ -380,7 +399,7 @@ function verifyDelivery(part,row,target,need) {
  * @returns {import('../types.js').CoreOperationResult<import('../types.js').DeliveryProof[]>} */
 export function verifyParts(parts,observations) {
   for(const part of parts) {
-    const legacy=policyMigration({delivery:part.rule},"settings",false,false)
+    const legacy=policyMigration({delivery:part.rule},"settings",false,part.ciContract==="source-sha-v1")
     if(legacy) return legacy
   }
   const reasons=[], proofs=[], used=new Set()
@@ -404,7 +423,8 @@ export function verifyParts(parts,observations) {
           used.add(key)
         }
         proofs.push({part:part.id,target,id,source,server,author,input,output,observedAt,basis,units,results,
-          from,position,head:own(part.heads,target),observation:digest(row)})
+          ...(source==='manual' && {reason:row.reason,reference:row.reference}),
+          from,position,head:own(part.heads,target),observation:digest({...row,observedAt:undefined})})
       }
     }
   }
@@ -460,8 +480,13 @@ export function dependencyDeliveries(plan,edges,reviewSource) {
         if(review.status!=="READY") fail(review.status,review.reasons[0].code,id)
       }
     }
+    for (const part of parts) {
+      const refusal=own(supplier.facts?.deliveryFailures,part.id)
+      if (refusal && refusal.status!=='READY')
+        for (const reason of refusal.reasons) fail(refusal.status,reason.code,part.id)
+    }
     const proof=verifyParts(bindParts({...supplier,now:plan.now},parts),supplier.facts?.evidence)
-    if (proof.status!=='READY') reasons.push(...proof.reasons)
+    if (proof.status!=='READY') reasons.push(...proof.reasons.map(r=>({...r,status:r.status??proof.status})))
     else proofs.push({stamp:supplier.stamp,deliveries:proof.value})
   }
   return reasons.length?{status:reasons.some(r=>r.status==='BLOCKED')?'BLOCKED':'UNKNOWN',reasons}:

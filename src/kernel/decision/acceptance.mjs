@@ -13,7 +13,7 @@ import { digest, failure, sha256 } from '../hash.mjs'
 import { requiredWork, approvalTime, decisionPolicyDigest, acceptanceScope, sameScope, current, descendants, fresh, hash, outcome, own, publicEvidence, text } from './common.mjs'
 import { verifyImplementation } from '../checks.mjs'
 import { acceptanceContext, checkObligations, resultObligations } from './obligations.mjs'
-import { deliveryDecision, deliveryParts, bindParts, verifyParts, collectParts, dependencyDeliveries } from './delivery.mjs'
+import { confirmedCI, deliveryDecision, deliveryParts, bindParts, verifyParts, collectParts, dependencyDeliveries } from './delivery.mjs'
 import { acceptanceRules, checkReviews, quorum } from './review.mjs'
 
 export { acceptanceRules }
@@ -319,6 +319,12 @@ function outcomeWork(plan,subject,need) {
   return {ids,parts:[...delivery.values()],external}
 }
 
+// Запросы чтения должны учитывать ровно те части, которые потребует
+// приёмка, включая явно ожидаемую необязательную работу.
+export function outcomeParts(plan) {
+  return outcomeWork(plan,{kind:"plan"},()=>{}).parts
+}
+
 function extraConditions(plan,evidence,action,target,need) {
   const {obligations,settings}=plan.effective
   const required=new Set()
@@ -369,7 +375,7 @@ function extraConditions(plan,evidence,action,target,need) {
  * @param {import('../types.js').ReviewSource} [reviewSource]
  * @returns {import('../types.js').CoreResult} */
 export function evaluateOutcome(plan,evidence,action,reviewSource) {
-  const legacy=migration(plan)??migration({evidence})??savedMigration(plan)??policyMigration(plan?.settings,"settings",true,false)
+  const legacy=migration(plan)??migration({evidence})??savedMigration(plan)??policyMigration(plan?.settings,"settings",true,confirmedCI(plan))
   if(legacy) return legacy
   if(action==="accept") return obsolete("action.accept")
   if(action!=="complete") return failure("INVALID_ACTION")

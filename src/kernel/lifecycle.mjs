@@ -357,7 +357,7 @@ function deliveryCapabilities(rule,parts,capabilities) {
   for(const target of new Set(parts.flatMap(part=>part.targets))) {
     const route=capabilities?.[target];
     need(target,"сохранность результата",route?.preservation);
-    if(rule.workflow?.requireSuccessfulCI) need(target,"все задания CI",route?.allJobs);
+    if(rule.workflow?.requireSuccessfulCI) need(target,"успех конвейера CI",route?.allJobs);
     for(const job of rule.jobs??[]) need(target,"задание CI «"+job+"»",route?.jobs?.[job]);
   }
   if(reasons.length) return {status:reasons.some(r=>r.status==="BLOCKED")?"BLOCKED":"UNKNOWN",reasons};

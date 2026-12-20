@@ -616,3 +616,112 @@ test("02. Перед захватом перепроверяется отзыв 
   assert.equal(result.reasons[0]?.code,"REVIEW_REVOKED");
   assert.deepEqual(apiReady(await client.read({id,action:"registry"})).registry.entries,[]);
 });
+
+test("05. CI исходного коммита до и после продвижения цели, повтор и независимый статус конвейера",async()=>{
+  const {ciBinding}=await installedModule("kernel/policy");
+  const {resolveCandidate}=await installedModule("kernel/settings");
+  const ciPlan=conditions=>{
+    const p=deliveryPlan(epic);
+    const settings={...p.settings,delivery:{...epic,...conditions}};
+    p.effective=ready(resolveCandidate({version:4,project:"shop"},undefined,{settings,units:chain}));
+    p.settings=p.effective.graph.settings;
+    p.stamp.intent=digest(p.effective.graph);
+    p.policyHash=digest("unchanged");
+    p.ciConfirmation=ciBinding(p.stamp,p.policyHash,p.effective);
+    return p;
+  };
+  const jobs=["build"],workflow={requireSuccessfulCI:true};
+  const p=ciPlan({jobs,workflow});
+  const evidence=rows(p).map(row=>({...row,jobsComplete:true,
+    jobs:[{name:"build",revision:row.input,passed:true}],
+    pipeline:{revision:row.input,passed:true,complete:true}}));
+  const [a]=evidence;
+  const [job]=a.jobs;
+  const gate=patch=>admission(p,[{...a,...patch}]);
+  for (const ciConfirmation of [undefined,{...p.ciConfirmation,revision:0},
+    {...p.ciConfirmation,policyHash:digest("other")},{...p.ciConfirmation,conditions:digest("other")}]) {
+    const plan={...p,ciConfirmation};
+    for (const decision of [admission(plan,evidence),outcome(plan,evidence)]) {
+      status(decision,"BLOCKED");
+      assert.ok(decision.reasons.some(r=>r.code==="CORE_POLICY_MIGRATION_REQUIRED"));
+    }
+  }
+  status(gate({}),"READY");
+  status(outcome(p,evidence),"READY");
+  status(decide({plan:{...p,version:6},action:"complete",evidence}),"READY");
+  status(gate({jobs:[{...job,passed:false,superseded:true},job]}),"READY");
+  status(gate({jobs:[{...job,revision:a.output}]}),"BLOCKED");
+  status(gate({jobs:[{...job,passed:false}]}),"BLOCKED");
+  status(gate({jobs:[]}),"BLOCKED");
+  status(gate({jobsComplete:false}),"UNKNOWN");
+  status(gate({jobs:[job,job]}),"UNKNOWN");
+  status(gate({jobs:[{...job,stale:true}]}),"BLOCKED");
+  status(gate({jobs:[{...job,complete:false}]}),"UNKNOWN");
+  status(gate({jobs:[{...job,source:"ci",server:"build.example.invalid"}]}),"READY");
+  status(gate({pipeline:{...a.pipeline,superseded:true}}),"BLOCKED");
+  status(gate({pipeline:undefined}),"UNKNOWN");
+  status(gate({pipeline:{...a.pipeline,revision:a.output}}),"BLOCKED");
+  status(gate({pipeline:{...a.pipeline,passed:false}}),"BLOCKED");
+  status(gate({pipeline:{...a.pipeline,complete:false}}),"UNKNOWN");
+  for (const condition of [{jobs},{workflow}]) {
+    const separate=ciPlan(condition);
+    const [first]=rows(separate);
+    status(admission(separate,[{...first,...(condition.jobs?{jobs:a.jobs,jobsComplete:true}:{pipeline:a.pipeline})}]),"READY");
+  }
+  for(const head of [sha("B"),sha("archive C")]) {
+    p.facts.targetHeads[feature]=head;
+    status(gate({preservedAt:head}),"READY");
+    status(gate({preservedAt:head,jobs:[{...job,revision:head}]}),"BLOCKED");
+  }
+});
+
+test("05. Встроенный план на основной цели первого этапа, ручная поставка и отказ наблюдателя",()=>{
+  const p=fixture({units:chain,settings:{planning:{publication:"included"},delivery:stable,execution:{dependency:"delivered"}}});
+  const [first,extra,...rest]=rows(p);
+  status(admission(p,[first,extra]),"UNKNOWN");
+  status(admission(p,[{...first,materials:digest("other")},extra]),"BLOCKED");
+  first.materials=p.stamp.intent;
+  status(admission(p,[first,extra]),"READY");
+  status(outcome(p,[first,extra,...rest]),"READY");
+  const failure={status:"BLOCKED",reasons:[{code:"DELIVERY_PROJECT"}]};
+  p.facts.deliveryFailures={"S-02":failure};
+  status(admission(p,[first,extra]),"READY");
+  p.facts.deliveryFailures={"S-01":failure};
+  status(admission(p,[]),"BLOCKED");
+  const manual=deliveryPlan({strategy:"manual",provider:"manual"});
+  const [part]=bindParts(manual,ready(deliveryParts(manual)));
+  const row={...common,id:"ticket",part:part.id,kind:"delivery",basis:part.basis,source:"manual",
+    author:"alice",human:true,reason:"Delivered",reference:"ticket-5",units:part.units,results:part.results};
+  status(admission(manual,[row]),"READY");
+  const [proof]=ready(verifyParts([part],[row]));
+  assert.equal(proof.reason,row.reason);
+  assert.equal(proof.reference,row.reference);
+  status(admission(manual,[{...row,reference:undefined}]),"UNKNOWN");
+  status(admission(manual,[{...row,source:"gitlab"}]),"BLOCKED");
+});
+
+test("05. Наблюдатель учитывает условия предков и обязательную поставку необязательной работы",async()=>{
+  const {observeDeliveries}=await installedModule("application/core-delivery");
+  const {outcomeParts}=await installedModule("kernel/decision/acceptance");
+  const plan=fixture({units:[stage("A"),{kind:"group",id:"G",dependsOn:["A"],criterion:"Group"},
+    {...stage("B"),parent:"G"},{kind:"task",parent:"B",id:"T",criterion:"Task"}],
+    settings:{delivery:direct,execution:{dependency:"delivered"}}});
+  plan.unit="T";
+  const reads=[];
+  const options={deliverySource:async request=>{reads.push(request.part);return undefined}};
+  await observeDeliveries(options,plan,"begin");
+  assert.deepEqual(reads,["A"]);
+  const optional=fixture({units:[{kind:"task",id:"A",required:false,criterion:"A"},{...stage("B"),dependsOn:["A"]}],
+    settings:{delivery:direct,execution:{dependency:"delivered"}}});
+  assert.deepEqual(outcomeParts(optional).map(p=>p.id).sort(),["B","plan"]);
+});
+
+test("05. Отдельная публикация не заменяет этап тем же коммитом или MR",()=>{
+  for(const provider of ["git","gitlab"]) {
+    const plan=deliveryPlan({...direct,provider});
+    const [first]=rows(plan);
+    plan.planPublication={source:provider,server:first.server,id:first.id};
+    status(admission(plan,[first]),"BLOCKED");
+    status(outcome(plan,rows(plan)),"BLOCKED");
+  }
+});

@@ -1,3 +1,5 @@
+import {pendingCI} from "./core-ci.mjs";
+import {observeDeliveries} from "./core-delivery.mjs";
 import {CoreRefusal,refusalOf} from "../kernel/refusal.mjs";
 import {reviewBlocks} from "../kernel/decision/independent.mjs";
 export {operationCatalog} from "./core-catalog.mjs";
@@ -108,7 +110,7 @@ export function checkActive(options,plan,choice) {
   plan.reviewBlocks=reviewBlocks({...plan,stale:[...blocked]},pending);
   for(const {id} of pending) propagate(id);
   plan.facts={...options.workFacts,sizes:options.workFacts?.sizes??options.revisionFacts?.sizes,
-    stale:[...blocked],unsynced};
+    stale:[...blocked],unsynced,...plan.deliveryFacts};
   const executable=new Set(plan.tasks.map(row=>row.unitId));
   for(const row of plan.units) if(!executable.has(row.id)) {
     if(doneUnits.includes(row.id) && !plan.reviewBlocks.has(row.id)) plan.progress[row.id]="done";
@@ -144,7 +146,7 @@ export async function activeSnapshot(options,input,context,recovery,purpose="beg
   const policy=policyProof(options,project);
   const control=unwrap(await state.project());
   requireChange(control.policyHash===policy && (project.coordination?.registry!=="shared" || state.shared),"POLICY_CHANGED");
-  const {status,stamp,events,pending,cancelled}=unwrap(await state.inspect(expected));
+  const {status,stamp,events,pending,cancelled,ciConfirmation}=unwrap(await state.inspect(expected));
   const statuses=archive?["cancelled","superseded"]:cancel?["draft","active"]:["active"];
   if(!same(stamp,expected)) unwrap(await blockedWork(options,stamp,false));
   if(!archive && !cancel && status==="draft" && !pending.length)
@@ -187,7 +189,10 @@ export async function activeSnapshot(options,input,context,recovery,purpose="beg
   const snapshot={before:bytes,after:bytes,choice:{input:{action:"begin"},proof,controls:bindingInputs(binding),policy}};
   if(recovery) verifyCurrent(options,binding,recovery.saved,"partial");
   else verifyCurrent(options,binding,snapshot,"before");
-  const plan={...graph,cancelled,planReview:choice.scope?.planReview,planAuthors:choice.scope?.planAuthors,materials:choice.materials,workAction,recovery:Boolean(recovery),unit:input.unit,stamp,status,effective,tasks,progress,results,stale,waits:choice.waits,
+  const plan={...graph,cancelled,policyHash:policy,
+    planPublication:choice.planPublication?.proof,
+    ciConfirmation:options[pendingCI]??(ciConfirmation?.revision===stamp.revision?ciConfirmation:choice.ciConfirmation),
+    planReview:choice.scope?.planReview,planAuthors:choice.scope?.planAuthors,materials:choice.materials,workAction,recovery:Boolean(recovery),unit:input.unit,stamp,status,effective,tasks,progress,results,stale,waits:choice.waits,
     recordedChecks:recordedChecks(events,progress,recovery?.row.events[0]),freshRun:latestVerification(events,stamp),
     contracts:options.revisionFacts?.contracts,prepared:choice.preparation,deltas:choice.deltas,
     revisions:events.filter(e=>e.type==="revise"),verifyPath:path=>safe(binding.root,path),
@@ -195,7 +200,7 @@ export async function activeSnapshot(options,input,context,recovery,purpose="beg
   return {plan,control,snapshot,choice,events,binding};
 }
 
-export async function activeWork(options,input,context,recovery,purpose="begin",closure) {
+export async function activeWork(options,input,context,recovery,purpose="begin",closure,savedResults) {
   const resuming=closure?.closure?.stage==="writing";
   const {plan,control,snapshot,choice,events,binding}=await activeSnapshot(options,input,context,recovery,purpose,closure,resuming);
   const {stamp,effective,tasks,progress}=plan;
@@ -221,6 +226,8 @@ export async function activeWork(options,input,context,recovery,purpose="begin",
     };
   }
   checkActive(options,plan,choice);
+  if(savedResults) plan.results=savedResults;
+  await observeDeliveries(options,plan,purpose);
   return {plan,view,registry,snapshot,choice,events,binding};
 }
 

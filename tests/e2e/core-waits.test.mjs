@@ -198,3 +198,26 @@ test("Редакция исполнения обновляет оба предс
   assert.equal(buildWaits(a,[stale],3).status,"UNKNOWN");
   assert.equal(buildWaits(a,[{...dependency,to:{...dependency.to,revision:1}}],3).status,"UNKNOWN");
 });
+
+test("Core 05. Первую поставку определяет граф ожиданий, включая дочерние задачи",async()=>{
+  const {includedCarrier}=await installedModule("kernel/settings");
+  const units=[stage("B"),stage("A"),task("T",{parent:"B",dependsOn:[{id:"A",condition:"delivered"}]})];
+  const carrier=delivery=>{
+    const graph=plan(units,delivery);
+    graph.settings.planning={publication:"included"};
+    return includedCarrier(graph);
+  };
+  assert.equal(carrier(epic),"A");
+  assert.equal(carrier({...direct,strategy:"group",groups:[["B"],["A"]]}),"A");
+  assert.equal(carrier({...direct,strategy:"plan"}),undefined);
+  assert.equal(carrier({...direct,strategy:"incremental",parts:["first","last"]}),undefined);
+  units.at(-1).dependsOn=["A"];
+  assert.equal(carrier(direct),undefined);
+  assert.equal(carrier({...direct,strategy:"incremental",parts:["first","last"]}),"first");
+  assert.equal(carrier({...direct,strategy:"plan"}),"plan");
+  const together={...epic,strategy:"plan"};
+  assert.equal(carrier(together),"plan");
+  const parts=ready(deliveryParts(plan(units,together)));
+  assert.deepEqual(parts.map(({id,targets})=>[id,targets]),[["plan",[epic.epic]],["@integration",["main"]]]);
+  assert.equal(carrier({...direct,strategy:"group",groups:[["B","A"]]}),"B+A");
+});

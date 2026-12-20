@@ -6,6 +6,7 @@ import {resolveCandidate} from "../kernel/settings.mjs";
 import {checkAuthority,ciBinding,ciField,ciProposal,requireCI} from "../kernel/policy.mjs";
 import {readBoundProject} from "../kernel/project.mjs";
 
+export const pendingCI=Symbol("pendingCI");
 const ready=value=>({status:"READY",value});
 const latest=record=>record.events.findLast(e=>e.snapshot && ["prepare","activate","revise"].includes(e.type));
 
@@ -72,6 +73,7 @@ export async function checkSavedCI(options,input) {
   // только к его завершению. Затем нужен обычный переход confirm-ci.
   const ci=ciProposal(binding,input.operationId,{request:pending.request,ref,stamp});
   if(input.ciConfirmation!==ci.digest) return requireCI(ciField(current.value.settings,"saved.settings"),ci);
+  options[pendingCI]=binding;
   delete input.ciConfirmation;
 }
 
