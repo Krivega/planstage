@@ -1059,7 +1059,29 @@ test("14. Статус объединяет связи одной работы, 
   bind();
   assert.equal(externalBlocks(p).size,0);
   status(workAdmission({...p,progress:{}},stages[0]),"READY");
+  const joint={...stage("S-03"),dependsOn:stages.map(({id})=>({id,condition:"done"}))};
+  const q=fixture({units:[...stages,joint,stage("S-04")]});
+  q.facts.suppliers=suppliers;
+  q.waits=ready(buildWaits({...q.effective.graph,...q.stamp,
+    workspacePlans:suppliers.map(s=>({...s.effective.graph,...s.stamp}))},links));
+  const next=()=>workAdmission({...q,progress:{...q.progress,"S-03":"pending"}},joint);
+  const recorded=structuredClone(q.progress);
+  const valid=()=>{
+    const blocked=externalBlocks(q);
+    return Object.keys(q.progress).filter(id=>!blocked.has(id));
+  };
   suppliers[0].facts.evidence[0].id="18";
+  assert.deepEqual(valid(),Object.keys(recorded));
+  status(next(),"READY");
+  suppliers[0].facts.evidence[0].id="17";
+  sharedDelivery(next());
+  sharedDelivery(outcome(q));
+  assert.deepEqual(valid(),["S-01","S-02","S-04"]);
+  assert.deepEqual(q.progress,recorded);
+  suppliers[0].facts.evidence[0].id="18";
+  assert.deepEqual(valid(),Object.keys(recorded));
+  status(next(),"READY");
+  status(outcome(q),"READY");
   p.planPublication={source:"gitlab",server:"git.example.invalid",id:"17",target:"main"};
   sharedDelivery(workAdmission({...p,progress:{}},stages[1]));
   sharedDelivery(outcome(p));
@@ -1077,4 +1099,47 @@ test("14. Статус объединяет связи одной работы, 
   assert.deepEqual([...externalBlocks(local).keys()],["S-02"]);
   local.facts.evidence[0].id="19";
   assert.equal(externalBlocks(local).size,0);
+});
+
+test("13. Явная зависимость от необязательной задачи наследует условия этапа при закрытии",async()=>{
+  const {externalBlocks}=await installedModule("kernel/decision/delivery");
+  for(const condition of ["done","delivered"]) {
+    const {p}=upstream(condition);
+    const q=fixture({settings:{execution:{dependency:"done"}},units:[
+      {...stage("G"),required:false},
+      {kind:"task",parent:"G",id:"A",criterion:"A",required:false},
+      {kind:"task",parent:"G",id:"other",criterion:"other",required:false},
+      {...stage("B"),dependsOn:["A"]}]});
+    linkPlans(q,p,condition,q.units[0],p.units[1]);
+    q.facts.satisfies=()=>true;
+    q.progress={A:"done",B:"done"};
+    for(const revoked of [false,true,false]) {
+      q.reviewSource=target=>independent(target,{revoked:revoked&&target.subject==="S-01"});
+      const expected=revoked?"BLOCKED":"READY";
+      status(workAdmission({...q,progress:{A:"done"}},q.units[3]),expected);
+      assert.equal(externalBlocks(q).has("B"),revoked);
+      status(evaluateOutcome(q,[],"complete",q.reviewSource),expected);
+    }
+  }
+});
+
+test("13. Обязательный результат снимает применимость предка через необязательный этап",async()=>{
+  const {externalBlocks}=await installedModule("kernel/decision/delivery");
+  const {reviewBlocks}=await installedModule("kernel/decision/independent");
+  const {p}=upstream("done");
+  const q=fixture({units:[stage("S"),{...stage("G"),parent:"S",required:false},
+    {kind:"task",parent:"G",id:"T",criterion:"T"},
+    {kind:"task",parent:"G",id:"other",criterion:"other",required:false},stage("E")]});
+  q.facts.satisfies=()=>true;
+  for(const item of [q.units[3],q.units[2]]) {
+    linkPlans(q,p,"done",item,p.units[1]);
+    for(const revoked of [false,true,false]) {
+      q.reviewSource=target=>independent(target,{revoked:revoked&&target.subject==="S-01"});
+      const blocked=reviewBlocks(q,[],externalBlocks(q));
+      assert.equal(blocked.has(item.id),revoked);
+      assert.equal(blocked.has("S"),revoked && item.id==="T");
+      assert.equal(blocked.has("E"),false);
+      status(evaluateOutcome(q,[],"complete",q.reviewSource),blocked.has("S")?"BLOCKED":"READY");
+    }
+  }
 });

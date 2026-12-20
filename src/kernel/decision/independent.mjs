@@ -1,6 +1,7 @@
 import {executableUnits} from "../document.mjs";
 import {digest,failure} from "../hash.mjs";
-import {descendants} from "./common.mjs";
+import {descendants,requiredWork} from "./common.mjs";
+import {withAncestors} from "./obligations.mjs";
 
 const text=value=>typeof value==="string" && value.trim()!=="" && value===value.trim();
 const ready={status:"READY",reasons:[]};
@@ -102,10 +103,13 @@ export function reviewBlocks(plan,pending,dependencies=new Map()) {
   const rule=plan.effective.settings.review?.implementation;
   if((!rule?.required || rule.scope==="plan") && !dependencies.size) return blocked;
   const byId=new Map(plan.units.map(u=>[u.id,u]));
+  // Необязательный промежуточный этап может содержать обязательный
+  // результат. Необязательный лист по-прежнему не блокирует родителя.
+  const required=withAncestors(plan,requiredWork(plan).required.map(row=>row.id));
   function add(row,decision) {
     for(let item=row;item&&!blocked.has(item.id);item=byId.get(item.parent)) {
       blocked.set(item.id,decision);
-      if(item.required===false) break;
+      if(item.required===false && !required.has(item.id)) break;
     }
   }
   for(const [id,decision] of dependencies) add(byId.get(id),decision);

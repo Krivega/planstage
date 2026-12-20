@@ -254,13 +254,16 @@ function outcomeWork(plan,subject,need) {
   const whole=subject.kind==='plan'
   const roots=whole?[undefined]:subject.kind==='requirement'?
     graph.requirements.find(row=>row.id===subject.id).units:[subject.id]
-  const ids=new Set(),leaves=new Set(),delivery=new Map()
+  // Условия предков действуют и для явно запрошенной необязательной
+  // задачи. Их обход не требует завершать весь родительский этап.
+  const ids=new Set(),conditions=new Set(),leaves=new Set(),delivery=new Map()
   function include(root) {
     const {required,emptyGroups}=requiredWork(graph,root)
     if (!required.length && root && graph.units.find(u=>u.id===root)?.kind!=='group') required.push({id:root})
     if (emptyGroups.length || !required.length) need(false,'IMPLEMENTATION_EMPTY',root)
     for (const {id} of required) {
       leaves.add(id)
+      conditions.add(id)
       for (let row=graph.units.find(u=>u.id===id);row;row=graph.units.find(u=>u.id===row.parent)) {
         ids.add(row.id)
         if (row.id===root) break
@@ -281,8 +284,9 @@ function outcomeWork(plan,subject,need) {
   // Явная зависимость от необязательной работы также остаётся условием
   // приёмки. Независимые пропущенные задачи не становятся обязательными.
   const checked=new Set()
-  for (const id of ids) {
+  for (const id of conditions) {
     const row=graph.units.find(u=>u.id===id)
+    if (row.parent) conditions.add(row.parent)
     for (const dep of row.dependsOn??[]) {
       const key=dep.id??dep
       if (!edges.some(e=>e.source==='local' && local(e.from) && local(e.to) && e.from.id===id &&

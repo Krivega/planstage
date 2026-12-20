@@ -658,25 +658,27 @@ export function externalResults(plan) {
 
 export function externalBlocks(plan) {
   const blocked=new Map(plan.reviewBlocks),context=dependencyContext(plan)
-  const byUnit=new Map()
-  for(const edge of externalResults(plan)) {
+  const local=waitKey(plan.stamp)
+  const byUnit=new Map(),consumers=new Map(),affected=new Set()
+  for(const edge of plan.waits?.edges??[]) {
+    if(waitKey(edge.from.key)!==local || !['done','delivered'].includes(edge.condition)) continue
     const roots=edge.from.kind==='plan'?plan.units:waitUnits(plan,edge.from)
-    for(const root of roots) for(const unit of descendants(plan,root.id)) {
-      if(!byUnit.has(unit.id)) byUnit.set(unit.id,new Set())
-      byUnit.get(unit.id).add(edge)
+    const members=waitKey(edge.to.key)===local?dependencyMembers(plan,edge):undefined
+    for(const root of roots) for(const {id} of descendants(plan,root.id)) {
+      if(!byUnit.has(id)) byUnit.set(id,new Set())
+      byUnit.get(id).add(edge)
+      if(!members) affected.add(id)
+      else for(const member of members) {
+        if(!consumers.has(member)) consumers.set(member,new Set())
+        consumers.get(member).add(id)
+      }
     }
   }
-  // Совмещаем местные и внешние основания только для одного
-  // потребителя. Независимые соседи не участвуют в его решении.
-  const local=waitKey(plan.stamp)
-  for(const edge of plan.waits?.edges??[]) {
-    if(!byUnit.size || waitKey(edge.from.key)!==local || waitKey(edge.to.key)!==local ||
-       !['done','delivered'].includes(edge.condition)) continue
-    const roots=edge.from.kind==='plan'?plan.units:waitUnits(plan,edge.from)
-    for(const root of roots) for(const unit of descendants(plan,root.id)) byUnit.get(unit.id)?.add(edge)
-  }
-  for(const [id,edges] of byUnit) {
-    const verdict=dependencyDeliveries(plan,edges,plan.reviewSource,{context})
+  // Две допустимые поставки могут противоречить друг другу только у
+  // общего потребителя. Сверяем его связи вместе, не объединяя соседей.
+  for(const id of affected) for(const consumer of consumers.get(id)??[]) affected.add(consumer)
+  for(const id of affected) {
+    const verdict=dependencyDeliveries(plan,byUnit.get(id),plan.reviewSource,{context})
     if(verdict.status!=='READY' && blocked.get(id)?.status!=='BLOCKED') blocked.set(id,verdict)
   }
   return blocked
