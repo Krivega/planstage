@@ -534,3 +534,45 @@ for(const variant of ["Git","память"]) test("R10 shared, условная 
   const incomplete=client("a",shared,{source:{...adapter,compareAndSwapTimed:undefined}});
   fail(await incomplete.registry.read(),"UNKNOWN","CONDITIONAL_TIME_REQUIRED");
 });
+
+test("13. Составной поставщик не блокирует независимый резерв, поколение входит в привязку",async()=>{
+  const {selectWork}=await installedModule("kernel/context");
+  const {buildWaits}=await installedModule("kernel/decision/waits");
+  const {waitSubject}=await installedModule("kernel/decision/links");
+  const actor={id:"alice",workspace:"one",session:"a"};
+  const snapshot=(id,units,settings={})=>{
+    const effective=ready(resolveSettings(config(),undefined,{units,settings}));
+    const stamp={...key,id,generation:1,revision:1,intent:digest(effective.graph)};
+    return {...effective.graph,effective,stamp,progress:{},attempts:[],status:"active",
+      coordination:{...local,exclusivity:"task"},waits:ready(buildWaits({...effective.graph,...stamp}))};
+  };
+  const p=snapshot("api",units,{review:{implementation:{required:true,scope:"unit"}}});
+  p.progress={S:"done",A:"done",B:"done"};
+  p.results={A:digest("A"),B:digest("B")};
+  const q=snapshot("client",["C","D","E"].map(id=>({...stage,id})));
+  const links=q.units.slice(0,2).map(row=>({from:waitSubject(q.stamp,row),to:waitSubject(p.stamp,stage),
+    type:"depends-on",condition:"done",source:"registry"}));
+  q.waits=ready(buildWaits({...q.effective.graph,...q.stamp,workspacePlans:[{...p.effective.graph,...p.stamp}]},links));
+  q.facts={suppliers:[p],satisfies:()=>true};
+  let revoked=true;
+  const calls=[];
+  q.reviewSource=target=>{
+    calls.push(target.subject);
+    return {...target,authors:["alice"],authorsComplete:true,verified:true,reviewer:{id:"other",kind:"agent"},
+      remarks:[],revoked:revoked&&target.subject==="A"};
+  };
+  const choose=()=>ready(selectWork(q,actor,[]));
+  const next=choose();
+  assert.equal(next.id,"E");
+  assert.ok(next.canClaim);
+  assert.deepEqual(next.excluded.map(r=>[r.unit,r.code]),[["C","REVIEW_REVOKED"],["D","REVIEW_REVOKED"]]);
+  assert.deepEqual(calls.sort(),["A","B"]);
+  revoked=false;
+  assert.equal(choose().id,"C");
+  p.stamp.generation++;
+  assert.equal(choose().id,"E");
+  fail(selectWork({...q,unit:"C"},actor,[]),"UNKNOWN");
+  p.stamp.generation--;
+  delete p.progress.A;
+  assert.equal(choose().id,"E");
+});

@@ -786,9 +786,15 @@ export interface ResumeView {
   previous:{id:string; expected:Stamp; unit:string; mode:AttemptObservation["mode"]; proof:string; full:boolean; remaining?:{expected:Stamp;units:(string|null)[]}}[];
   resolvedAttempts:string[];
 }
+/** Актуальная редакция поставщика с собственной привязкой условий CI. */
+export interface SupplierPlan extends WorkPlan {
+  contracts?:WaitPlan["contracts"];
+  policyHash?:string;
+  ciConfirmation?:CIContract;
+}
 export interface WorkFacts {
   allowed?:never;
-  suppliers?:WorkPlan[];
+  suppliers?:SupplierPlan[];
   targetHeads?:Record<string,string>; evidence?:Observation[];
   blocked?:string[]; sizes?:RevisionFacts["sizes"];
   satisfies?:(edge:WaitGraph["edges"][number],stamp:Stamp)=>boolean|undefined;

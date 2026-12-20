@@ -6,6 +6,10 @@ import {observations,observationFailure} from "../kernel/project.mjs";
 import {unconfirmedHook} from "../kernel/extensions.mjs";
 import {workIdentity} from "../kernel/decision/authority.mjs";
 
+// Через копии параметров проходит ссылка на последнее наблюдение этой
+// операции. Предикат satisfies может быть новым замыканием с тем же JSON.
+export const latestObservation=Symbol("latestObservation");
+
 const ok={version:1,status:"READY",reasons:[]};
 export function checkAccess(options) {
   return migration(options)??ok;
@@ -20,8 +24,14 @@ export async function clientOutcome(options,plan,evidence,action) {
 // источника, что у finish. Внешние факты не могут убрать известное
 // расхождение отметок со снимком или журналом.
 export function outcomeSnapshot({plan},options,subject) {
-  const {outcomeFacts={},finishFacts={}}=options;
+  const {finishFacts={}}=options;
+  const current=options[latestObservation]?.current;
+  const {outcomeFacts={},workFacts={}}=current??options;
   const facts={...plan.facts,...outcomeFacts,...plan.deliveryFacts,criteria:finishFacts.criteria,stale:plan.facts.stale};
+  if(current) {
+    facts.suppliers=outcomeFacts.suppliers??workFacts.suppliers;
+    facts.satisfies=outcomeFacts.satisfies??workFacts.satisfies;
+  }
   return {...plan,subject,facts,intentFacts:options.revisionFacts};
 }
 

@@ -14,7 +14,8 @@ import {coverage} from "../kernel/planning/coverage.mjs";
 import {resolveCandidate as resolveSettings} from "../kernel/settings.mjs";
 import {exploreChanges} from "../kernel/context.mjs";
 import {savedMigration} from "../kernel/migration.mjs";
-import {bindParts,verifyParts} from "../kernel/decision/delivery.mjs";
+import {reviewBlocks} from "../kernel/decision/independent.mjs";
+import {bindParts,verifyParts,externalResults,externalBlocks} from "../kernel/decision/delivery.mjs";
 import {accessFor,outcomeSnapshot} from "./core-access.mjs";
 import {coveragePlan,runCoverage} from "./core-extension-results.mjs";
 import {nextWork,checkedWork,progressFrom,activeWork} from "./core-actions.mjs";
@@ -184,12 +185,13 @@ async function savedStatus(options,record,action) {
       schemaChange:{before:{...choice.proof,tasks:choice.tasks},after:{...currentProof,tasks}}};
   if(status==="active" && scope?.planReview)
     result.scope={...scope,admission:revisionAdmission(scope,options.revisionFacts,options.reviewSource)};
-  if(status==="active" && current.value.settings.review?.implementation?.required) {
+  if(status==="active" && (current.value.settings.review?.implementation?.required || externalResults({stamp,waits:choice.waits}).length)) {
     return withWork(options,{id,expected:stamp},"begin",({plan})=>{
       const progress={...plan.progress};
-      for(const key of plan.reviewBlocks.keys()) if(progress[key]==="done") delete progress[key];
+      const blocked=reviewBlocks(plan,[],externalBlocks(plan));
+      for(const key of blocked.keys()) if(progress[key]==="done") delete progress[key];
       return ready({...result,binding,tasks,recordedProgress:metadata.progress,progress,
-        reviewBlocks:Object.fromEntries(plan.reviewBlocks),nextActions:["next","checks","delivery"]});
+        reviewBlocks:Object.fromEntries(blocked),nextActions:["next","checks","delivery"]});
     });
   }
   return ready({...result,binding,tasks,nextActions:status==="draft"?["continue","activate"]:["next","checks","delivery"]});

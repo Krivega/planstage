@@ -1,6 +1,7 @@
 import {implementationReview} from "./independent.mjs";
 import {policyMigration} from "../migration.mjs";
-import { waitKey } from './links.mjs'
+import { withAncestors } from "./obligations.mjs"
+import { waitKey, waitUnits } from './links.mjs'
 import { ciBinding, ciField } from "../policy.mjs"
 import { includedCarrier, validateDeliverySettings } from '../settings.mjs'
 import { digest } from '../hash.mjs'
@@ -443,54 +444,185 @@ export function collectParts(delivery,parts) {
   }
 }
 
-// Каждый поставщик проверяется целиком, один раз за решение. Клиент
-// передаёт доверенный актуальный снимок, а не флаг успеха связи.
-export function dependencyDeliveries(plan,edges,reviewSource) {
-  const suppliers=new Map(), reasons=[], proofs=[]
-  const fail=(status,code,id)=>reasons.push({status,code,message:id,target:id})
-  for (const {from,to,parts} of edges) {
-    const key=waitKey(to.key)
-    if (!suppliers.has(key)) {
-      const candidates=key===waitKey(plan.stamp)?[plan]:
-        plan.facts?.suppliers?.filter(p=>p?.stamp && waitKey(p.stamp)===key)??[]
-      suppliers.set(key,{supplier:candidates.length===1?candidates[0]:undefined,delivery:new Map()})
+// Индекс живёт только в одном решении. Все ветви видят одни и те же
+// снимки и связи, в том числе известные только корневому рабочему графу.
+export function dependencyContext(plan) {
+  const suppliers=new Map(), links=new Map(), queue=new Set([plan])
+  for(const owner of queue) {
+    const seen=new Set()
+    for(const supplier of owner.facts?.suppliers??[]) {
+      if(!supplier?.stamp) continue
+      const key=waitKey(supplier.stamp)
+      if(seen.has(key) || suppliers.has(key) && suppliers.get(key)!==supplier) suppliers.set(key,null)
+      else suppliers.set(key,supplier)
+      seen.add(key)
+      queue.add(supplier)
     }
-    const {supplier,delivery}=suppliers.get(key)
-    if (!supplier?.effective?.graph || supplier.stamp.revision!==to.revision || !parts?.length ||
-        from.revision!==plan.stamp.revision) {
-      fail('UNKNOWN','DELIVERY_UNKNOWN',to.id)
-      continue
+    if(!Array.isArray(owner.waits?.edges)) continue
+    for(const edge of owner.waits.edges) {
+      if(!edge?.from?.key || !edge.to?.key) continue
+      const key=waitKey(edge.from.key)
+      if(!links.has(key)) links.set(key,new Map())
+      links.get(key).set(digest(edge),edge)
     }
-    const incoming=plan.waits.edges.filter(e=>e.condition==='delivered' && waitKey(e.to.key)===key).map(e=>e.to.id)
-    const actual=deliveryParts(supplier.effective.graph,to.kind==='plan'?'plan':to.id,incoming)
-    if (actual.status!=='READY' || digest(actual.value)!==digest(parts)) {
-      fail('BLOCKED','DELIVERY_MISMATCH',to.id)
-      continue
-    }
-    collectParts(delivery,actual.value)
   }
-  for (const {supplier,delivery} of suppliers.values()) {
-    if (!delivery.size) continue
-    const parts=[...delivery.values()]
-    for (const id of new Set(parts.flatMap(part=>[...part.units,...part.results]))) {
-      if (id==='plan') continue
-      if (supplier.facts?.stale?.includes(id) || supplier.stale?.includes(id) || !supplier.progress)
-        fail('UNKNOWN','PROGRESS_UNKNOWN',id)
-      else if (own(supplier.progress,id)!=='done') fail('BLOCKED','DEPENDENCY_PENDING',id)
-      else {
-        const review=implementationReview(supplier,id,reviewSource)
-        if(review.status!=="READY") fail(review.status,review.reasons[0].code,id)
-      }
+  suppliers.set(waitKey(plan.stamp),plan)
+  return {suppliers,links,nodes:new Map(),conditions:new Map(),proofs:new Map()}
+}
+
+// Составной результат требует собственное done каждого промежуточного
+// этапа и группы. Предки выше предмета задают связи, но не ждут соседей.
+function resultMembers(graph,id) {
+  const {required}=requiredWork(graph,id)
+  const members=new Set(id?[id]:[])
+  for(const leaf of required) {
+    for(let row=leaf;row&&!members.has(row.id);row=graph.units.find(u=>u.id===row.parent)) members.add(row.id)
+  }
+  return members
+}
+
+export function dependencyMembers(supplier,{to,condition,parts}) {
+  const members=new Set()
+  if(!Array.isArray(supplier.effective?.graph?.units)) return members
+  if(to.kind==='contract'||to.kind==='requirement') {
+    const rows=to.kind==='contract'?supplier.contracts:supplier.requirements
+    const matches=rows?.filter(row=>row.id===to.id)
+    if(matches?.length!==1 || !matches[0].units?.length ||
+      !matches[0].units.every(id=>supplier.units?.some(unit=>unit.id===id))) return members
+  }
+  const include=id=>{
+    for(const member of resultMembers(supplier.effective.graph,id)) members.add(member)
+  }
+  if(condition==='done') {
+    if(to.kind==='plan') include()
+    else for(const row of waitUnits(supplier,to)) include(row.id)
+  } else if(condition==='delivered') {
+    for(const part of parts??[]) for(const id of [...part.units,...part.results]) if(id!=='plan') include(id)
+  }
+  return members
+}
+
+function inspectResult(supplier,id,reviewSource,context) {
+  const {stamp,effective:{graph},facts={},waits}=supplier
+  const key=waitKey(stamp), token=JSON.stringify([key,stamp.revision,id])
+  if(context.nodes.has(token)) return context.nodes.get(token)
+  const reasons=[],dependencies=[]
+  const fail=(status,code)=>reasons.push({status,code,message:id,target:id})
+  const unit=graph.units.find(u=>u.id===id)
+  if(!unit) return {reasons:[{status:'UNKNOWN',code:'DEPENDENCY_UNKNOWN',target:id}],dependencies}
+  const lineage=withAncestors(graph,[id])
+  for(const row of graph.units.filter(u=>lineage.has(u.id))) {
+    for(const dep of row.dependsOn??[]) {
+      const condition=dep.condition??graph.settings.execution.dependency
+      if(!waits.edges.some(e=>e.source==='local' && waitKey(e.from.key)===key && e.from.id===row.id &&
+        waitKey(e.to.key)===key && e.to.id===(dep.id??dep) && e.condition===condition))
+        fail('UNKNOWN','DEPENDENCY_UNKNOWN')
     }
+  }
+  for(const edge of context.links.get(key)?.values()??[]) {
+    if(edge.from.kind==='plan' || waitUnits(supplier,edge.from).some(row=>lineage.has(row.id)))
+      dependencies.push(edge)
+  }
+  if(facts.stale?.includes(id)||supplier.stale?.includes(id)) fail('UNKNOWN','PROGRESS_UNKNOWN')
+  else if(own(supplier.progress,id)!=='done') fail('BLOCKED','DEPENDENCY_PENDING')
+  else if(!graph.units.some(u=>u.parent===id) && !hash(own(supplier.results,id)))
+    fail('UNKNOWN','RESULT_UNKNOWN')
+  else {
+    const review=implementationReview(supplier,id,reviewSource)
+    if(review.status!=='READY') fail(review.status,review.reasons[0].code)
+  }
+  const node={reasons,dependencies}
+  context.nodes.set(token,node)
+  return node
+}
+
+export function dependencyDeliveries(plan,edges,reviewSource,context=dependencyContext(plan)) {
+  const deliveries=new Map(), reasons=[], proofs=[]
+  const visiting=new Set(), checked=new Set()
+  const fail=(status,code,id)=>reasons.push({status,code,message:id,target:id})
+  const unknown=id=>fail('UNKNOWN','DEPENDENCY_UNKNOWN',id)
+
+  function result(supplier,id) {
+    const node=inspectResult(supplier,id,reviewSource,context)
+    if(visiting.has(node)) return unknown(id)
+    if(checked.has(node)) return
+    visiting.add(node)
+    reasons.push(...node.reasons)
+    for(const edge of node.dependencies) visit(supplier,edge)
+    visiting.delete(node)
+    checked.add(node)
+  }
+
+  function visit(owner,edge) {
+    const {from,to,parts,condition}=edge
+    const key=waitKey(to.key)
+    if(from.revision!==owner.stamp.revision) return unknown(to.id)
+    if(owner.cancelled?.includes(key)) return fail('BLOCKED','DEPENDENCY_CANCELLED',to.id)
+    if(condition!=='delivered' && !(condition==='done' && key===waitKey(owner.stamp))) {
+      const token=digest(edge)
+      if(!context.conditions.has(token)) context.conditions.set(token,
+        owner.facts?.satisfies?.(structuredClone(edge),structuredClone(owner.stamp)))
+      const met=context.conditions.get(token)
+      if(met!==true) return fail(met===false?'BLOCKED':'UNKNOWN','DEPENDENCY_CONDITION',to.id)
+      if(condition!=='done') return
+    }
+    const supplier=context.suppliers.get(key)
+    if(!Array.isArray(supplier?.effective?.graph?.units) || !supplier.effective.settings || !supplier.progress ||
+       supplier.stamp.revision!==to.revision || !Array.isArray(supplier.waits?.edges))
+      return fail('UNKNOWN',condition==='delivered'?'DELIVERY_UNKNOWN':'DEPENDENCY_UNKNOWN',to.id)
+    const {graph}=supplier.effective
+    if(['cancelled','superseded'].includes(supplier.status)) return fail('BLOCKED','DEPENDENCY_CANCELLED',to.id)
+    if(!['requirement','contract','plan'].includes(to.kind) &&
+      !graph.units.some(u=>u.id===to.id && u.kind===to.kind)) return unknown(to.id)
+    if(condition==='delivered') {
+      if(!parts?.length) return unknown(to.id)
+      const incoming=owner.waits.edges.filter(e=>e.condition==='delivered' && waitKey(e.to.key)===key).map(e=>e.to.id)
+      const actual=deliveryParts(graph,to.kind==='plan'?'plan':to.id,incoming)
+      if(actual.status!=='READY' || digest(actual.value)!==digest(parts)) return fail('BLOCKED','DELIVERY_MISMATCH',to.id)
+      if(!deliveries.has(supplier)) deliveries.set(supplier,new Map())
+      collectParts(deliveries.get(supplier),actual.value)
+    }
+    const members=dependencyMembers(supplier,edge)
+    if(!members.size) return unknown(to.id)
+    for(const id of members) result(supplier,id)
+  }
+  for(const edge of edges) {
+    try {visit(plan,edge)} catch {unknown(edge.to.id)}
+  }
+  for(const [supplier,delivery] of deliveries) {
+    const parts=[...delivery.values()]
     for (const part of parts) {
       const refusal=own(supplier.facts?.deliveryFailures,part.id)
       if (refusal && refusal.status!=='READY')
         for (const reason of refusal.reasons) fail(refusal.status,reason.code,part.id)
     }
-    const proof=verifyParts(bindParts({...supplier,now:plan.now},parts),supplier.facts?.evidence)
+    const token=digest([supplier.stamp,parts])
+    if(!context.proofs.has(token)) context.proofs.set(token,
+      verifyParts(bindParts({...supplier,now:plan.now},parts),supplier.facts?.evidence))
+    const proof=context.proofs.get(token)
     if (proof.status!=='READY') reasons.push(...proof.reasons.map(r=>({...r,status:r.status??proof.status})))
     else proofs.push({stamp:supplier.stamp,deliveries:proof.value})
   }
   return reasons.length?{status:reasons.some(r=>r.status==='BLOCKED')?'BLOCKED':'UNKNOWN',reasons}:
     {status:'READY',value:proofs}
+}
+
+// Для status сохраняем записанный прогресс отдельно от действующих
+// оснований. Само чтение не изменяет план и не запрашивает поставку.
+export function externalResults(plan) {
+  const local=waitKey(plan.stamp)
+  return plan.waits?.edges.filter(e=>waitKey(e.from.key)===local && waitKey(e.to.key)!==local &&
+    ['done','delivered'].includes(e.condition))??[]
+}
+
+export function externalBlocks(plan) {
+  const blocked=new Map(plan.reviewBlocks),context=dependencyContext(plan)
+  for(const edge of externalResults(plan)) {
+    const verdict=dependencyDeliveries(plan,[edge],plan.reviewSource,context)
+    if(verdict.status==='READY') continue
+    const roots=edge.from.kind==='plan'?plan.units:waitUnits(plan,edge.from)
+    for(const root of roots) for(const unit of descendants(plan,root.id))
+      if(blocked.get(unit.id)?.status!=='BLOCKED') blocked.set(unit.id,verdict)
+  }
+  return blocked
 }

@@ -749,3 +749,244 @@ test("05. Отдельная публикация не заменяет этап
     status(outcome(plan,rows(plan)),"BLOCKED");
   }
 });
+
+function linkPlans(consumer,supplier,condition="delivered",from=consumer.units[0],to=supplier.units[0]) {
+  const subject=({stamp:{project,store,id,generation,revision}},unit)=>({key:{project,store,id,generation},
+    revision,kind:unit.kind,id:unit.id});
+  const link={type:"depends-on",condition,source:"registry",from:subject(consumer,from),to:subject(supplier,to)};
+  consumer.waits=ready(buildWaits({...consumer.effective.graph,...consumer.stamp,
+    workspacePlans:[{...supplier.effective.graph,...supplier.stamp}]},[link]));
+  consumer.facts.suppliers=[supplier];
+}
+
+test("13. Поставка зависит от контракта CI поставщика, включая пустые условия",async()=>{
+  const {ciBinding}=await installedModule("kernel/policy");
+  const {resolveCandidate}=await installedModule("kernel/settings");
+  for(const rule of [{},{jobs:[]},{workflow:{requireSuccessfulCI:false}},{jobs:["build"]}]) {
+    const p=fixture(),s=fixture();
+    s.effective=ready(resolveCandidate({version:4,project:"shop"},undefined,{units:stages,settings:{delivery:{...direct,...rule}}}));
+    Object.assign(s,s.effective.graph);
+    s.stamp={...s.stamp,id:"api",intent:digest(s.effective.graph)};
+    s.waits=ready(buildWaits({...s.effective.graph,...s.stamp}));
+    linkPlans(p,s);
+    s.facts.evidence=rows(s,"S-01").map(row=>rule.jobs?.length?{...row,jobsComplete:true,
+      jobs:[{name:"build",revision:row.input,passed:true}]}:row);
+    function expect(code) {
+      for(const decision of [workAdmission({...p,progress:{}},stages[0]),outcome(p)]) {
+        status(decision,code?"BLOCKED":"READY");
+        if(code) assert.ok(decision.reasons.some(r=>r.code===code),JSON.stringify(decision));
+      }
+    }
+    if(!Object.keys(rule).length) {expect();continue;}
+    const migration="CORE_POLICY_MIGRATION_REQUIRED";
+    s.policyHash=digest("supplier");
+    const ci=ciBinding(s.stamp,s.policyHash,s.effective);
+    p.policyHash=s.policyHash;
+    p.ciConfirmation=ciBinding(p.stamp,p.policyHash,p.effective);
+    for(const ciConfirmation of [undefined,p.ciConfirmation,...Object.entries({store:"other",project:"other",id:"other",
+      generation:2,revision:2,policyHash:digest("wrong"),conditions:digest("wrong")}).map(([k,v])=>({...ci,[k]:v}))]) {
+      s.ciConfirmation=ciConfirmation;
+      expect(migration);
+    }
+    s.ciConfirmation=ci;
+    expect();
+    if(rule.jobs?.length) {
+      s.facts.evidence[0].jobs[0].passed=false;
+      status(outcome(p),"BLOCKED");
+    }
+  }
+});
+
+function upstream(condition="delivered",scope="unit") {
+  const p=fixture({units:chain,settings:{delivery:direct,execution:{dependency:"done"},
+    review:{implementation:{required:true,scope}}}});
+  p.stamp.id="api";
+  p.waits=ready(buildWaits({...p.effective.graph,...p.stamp}));
+  if(condition==="delivered") p.facts.evidence=rows(p,"S-02");
+  const q=fixture({units:[stage("C"),{...stage("D"),dependsOn:["C"]},stage("E")],
+    settings:{execution:{dependency:"done"}}});
+  linkPlans(q,p,condition,q.units[0],p.units[1]);
+  q.facts.satisfies=()=>true;
+  return {p,q};
+}
+
+for(const condition of ["delivered","done"]) test("13. Отзыв A снимает B для C и завершённый C для D · "+condition,()=>{
+  const {p,q}=upstream(condition);
+  let revoked=false;
+  const source=target=>independent(target,{revoked:revoked&&target.subject==="S-01"});
+  const check=expected=>{
+    for(const i of [0,1]) {
+      const item=q.units[i];
+      status(workAdmission({...q,progress:{...q.progress,[item.id]:"in_progress"}},item,source),expected);
+    }
+    status(workAdmission({...q,progress:{}},q.units[2],source),"READY");
+    status(evaluateOutcome(q,[],"complete",source),expected);
+  };
+  check("READY");
+  revoked=true;
+  check("BLOCKED");
+  revoked=false;
+  check("READY");
+  if(condition==="done") {
+    q.facts.satisfies=()=>false;
+    check("BLOCKED");
+    q.facts.satisfies=()=>undefined;
+    check("UNKNOWN");
+    q.facts.satisfies=()=>true;
+  }
+  for(const suppliers of [[],[p,p],[{...p,stamp:{...p.stamp,generation:2}}],[{...p,waits:undefined}],
+    [{...p,results:{}}],[{...p,effective:undefined}],[{...p,progress:undefined}]]) {
+    q.facts.suppliers=suppliers;
+    check("UNKNOWN");
+  }
+  q.facts.suppliers=[p];
+  status(workAdmission({...q,progress:{}},q.units[0]),"UNKNOWN");
+  const planOnly=upstream(condition,"plan").q;
+  status(workAdmission({...planOnly,progress:{}},planOnly.units[0]),"READY");
+});
+
+test("13. Общие предшественники проверяются один раз за решение, цикл не даёт допуск",()=>{
+  const {p,q}=upstream("done");
+  const seen=[];
+  const source=target=>{seen.push(target.subject);return independent(target);};
+  const edge=q.waits.edges.find(e=>e.source==="registry");
+  q.waits.edges.push({...edge,to:{...edge.to,id:"S-01"}});
+  status(workAdmission({...q,progress:{}},q.units[0],source),"READY");
+  assert.deepEqual(seen.sort(),["S-01","S-02"]);
+  p.waits.edges.push({...edge,from:{...edge.to,id:"S-01"}});
+  status(workAdmission({...q,progress:{}},q.units[0],source),"UNKNOWN");
+});
+
+test("13. Ссылка P → R из общего графа сохраняется при локальном снимке P",async()=>{
+  const {p,q}=upstream("done");
+  const r=fixture({settings:{review:{implementation:{required:true}}}});
+  r.stamp.id="base";
+  const {waitSubject}=await installedModule("kernel/decision/links");
+  const edge={from:waitSubject(p.stamp,p.units[0]),to:waitSubject(r.stamp,r.units[0]),
+    condition:"done",source:"registry",type:"depends-on"};
+  q.waits=ready(buildWaits({...q.effective.graph,...q.stamp,workspacePlans:[p,r].map(s=>({...s.effective.graph,...s.stamp}))},
+    [q.waits.edges.find(e=>e.source==="registry"),edge]));
+  let calls=0;
+  p.facts.satisfies=()=>{calls++;return true;};
+  let revoked=true;
+  const source=target=>independent(target,{revoked:revoked&&target.id==="base"});
+  const check=expected=>{
+    status(workAdmission({...q,progress:{}},q.units[0],source),expected);
+    status(evaluateOutcome(q,[],"complete",source),expected);
+  };
+  check("UNKNOWN");
+  q.facts.suppliers.push(r);
+  check("BLOCKED");
+  revoked=false;
+  check("READY");
+  assert.equal(calls,6);
+});
+
+test("13. Внешний done плана и контракта учитывает отзыв составного этапа",async()=>{
+  const {waitSubject}=await installedModule("kernel/decision/links");
+  const p=fixture({units:[stage("S"),{kind:"task",parent:"S",id:"A",criterion:"works"}],
+    settings:{review:{implementation:{required:true,scope:"stage"}}}});
+  p.stamp.id="api";
+  delete p.results.S;
+  p.contracts=[{id:"http",units:["S"]}];
+  const q=fixture();
+  q.facts.suppliers=[p];
+  q.facts.satisfies=()=>true;
+  for(const to of [waitSubject(p.stamp),waitSubject(p.stamp,{kind:"contract",id:"http"})]) {
+    const link={from:waitSubject(q.stamp,q.units[0]),to,type:"depends-on",condition:"done",source:"registry"};
+    q.waits=ready(buildWaits({...q.effective.graph,...q.stamp,
+      workspacePlans:[{...p.effective.graph,...p.stamp,contracts:p.contracts}]},[link]));
+    for(const [source,expected] of [[undefined,"UNKNOWN"],[target=>independent(target,{revoked:true}),"BLOCKED"],
+      [target=>independent(target),"READY"]]) {
+      status(workAdmission({...q,progress:{}},q.units[0],source),expected);
+      status(evaluateOutcome(q,[],"complete",source),expected);
+    }
+  }
+});
+
+test("13. При двух версиях общего поставщика выбор и закрытие требуют сверки",async()=>{
+  const {selectWork}=await installedModule("kernel/context");
+  const {p,q}=upstream("done");
+  const r=fixture({settings:{review:{implementation:{required:true}}}});
+  r.stamp.id="base";
+  linkPlans(p,r,"done");
+  p.facts.satisfies=()=>true;
+  const other=fixture();
+  other.stamp.id="other";
+  linkPlans(other,{...r,results:{...r.results,"S-01":digest("changed")}},"done");
+  other.facts.satisfies=()=>true;
+  q.facts.suppliers.push(other);
+  const {waitSubject}=await installedModule("kernel/decision/links");
+  const link={from:waitSubject(q.stamp,q.units[2]),to:waitSubject(other.stamp,other.units[0]),condition:"done",
+    source:"registry",type:"depends-on"};
+  q.waits=ready(buildWaits({...q.effective.graph,...q.stamp,workspacePlans:[p,other].map(s=>({...s.effective.graph,...s.stamp}))},
+    [q.waits.edges.find(e=>e.source==="registry"),link]));
+  const actor={id:"alice",workspace:"one",session:"a"};
+  const select=()=>selectWork({...q,progress:{},attempts:[],reviewSource:target=>independent(target)},actor,[]);
+  status(select(),"UNKNOWN");
+  status(evaluateOutcome(q,[],"complete",target=>independent(target)),"UNKNOWN");
+  other.facts.suppliers=[r];
+  status(select(),"READY");
+});
+
+test("13. Сбор свидетельств для D учитывает локальную поставку предшественника C",async()=>{
+  const {observeDeliveries}=await installedModule("application/core-delivery");
+  const p=fixture({settings:{delivery:direct},units:[stage("B"),
+    {...stage("C"),dependsOn:[{id:"B",condition:"delivered"}]},
+    {...stage("D"),dependsOn:[{id:"C",condition:"done"}]}]});
+  p.unit="D";
+  delete p.progress.D;
+  const [observation]=rows(p,"B");
+  const requests=[];
+  await observeDeliveries({deliverySource:req=>{
+    requests.push(req.part);
+    return {status:"READY",value:{observation,head:observation.output}};
+  }},p,"begin");
+  assert.deepEqual(requests,[observation.part]);
+  status(workAdmission(p,p.units[2]),"READY");
+});
+
+test("13. Сбор свидетельств проходит из Q через P обратно к другому этапу Q",async()=>{
+  const {observeDeliveries}=await installedModule("application/core-delivery");
+  const {waitSubject}=await installedModule("kernel/decision/links");
+  const q=fixture({settings:{delivery:direct},units:[stage("A"),stage("D"),stage("E")]});
+  const p=fixture();
+  p.stamp.id="api";
+  q.unit="D";
+  delete q.progress.D;
+  const edges=[{from:waitSubject(q.stamp,q.units[1]),to:waitSubject(p.stamp,p.units[0]),condition:"done"},
+    {from:waitSubject(p.stamp,p.units[0]),to:waitSubject(q.stamp,q.units[0]),condition:"delivered"}];
+  q.waits=ready(buildWaits({...q.effective.graph,...q.stamp,workspacePlans:[{...p.effective.graph,...p.stamp}]},
+    edges.map(edge=>({...edge,type:"depends-on",source:"registry"}))));
+  q.facts.suppliers=[p];
+  q.facts.satisfies=()=>true;
+  const [observation]=rows(q,"A");
+  const requests=[];
+  await observeDeliveries({deliverySource:req=>{
+    requests.push(req.part);
+    return {status:"READY",value:{observation,head:observation.output}};
+  }},q,"begin");
+  assert.deepEqual(requests,[observation.part]);
+  status(workAdmission(q,q.units[1]),"READY");
+});
+
+test("13. Пропажа контракта не мешает сбору свидетельств и выбору независимого E",async()=>{
+  const {observeDeliveries}=await installedModule("application/core-delivery");
+  const {selectWork}=await installedModule("kernel/context");
+  const {waitSubject}=await installedModule("kernel/decision/links");
+  const q=fixture({settings:{delivery:direct},units:[stage("D"),stage("E")]});
+  const p=fixture();
+  p.stamp.id="api";
+  const link={from:waitSubject(q.stamp,q.units[0]),to:waitSubject(p.stamp,{kind:"contract",id:"api"}),
+    condition:"done",source:"registry",type:"depends-on"};
+  q.waits=ready(buildWaits({...q.effective.graph,...q.stamp,workspacePlans:[
+    {...p.effective.graph,...p.stamp,contracts:[{id:"api",units:["S-01"]}]}]},[link]));
+  q.facts.suppliers=[p];
+  q.facts.satisfies=()=>true;
+  q.attempts=[];
+  q.progress={};
+  await observeDeliveries({deliverySource:()=>assert.fail("Лишний запрос")},q,"begin");
+  const next=ready(selectWork(q,{id:"alice",workspace:"one",session:"a"},[]));
+  assert.equal(next.id,"E");
+  assert.equal(next.excluded[0].status,"UNKNOWN");
+});

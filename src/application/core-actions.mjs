@@ -7,7 +7,7 @@ export {operationCatalog} from "./core-catalog.mjs";
 import {digest,failure} from "../kernel/hash.mjs";
 import {randomUUID} from "node:crypto";
 import {safe} from "../config/roots.mjs";
-import {accessFor} from "./core-access.mjs";
+import {accessFor,latestObservation} from "./core-access.mjs";
 import {continuationContext} from "./core-continuation.mjs";
 import {coveragePlan} from "./core-extension-results.mjs";
 import {workCoverage} from "../kernel/planning/coverage.mjs";
@@ -110,7 +110,8 @@ export function checkActive(options,plan,choice) {
   const {doneUnits,pending}=compositeProgress({...plan,stale:[...blocked]},plan.finishFacts,plan.progress,options.reviewSource);
   plan.reviewBlocks=reviewBlocks({...plan,stale:[...blocked]},pending);
   for(const {id} of pending) propagate(id);
-  plan.facts={...options.workFacts,sizes:options.workFacts?.sizes??options.revisionFacts?.sizes,
+  const {workFacts}=options[latestObservation]?.current??options;
+  plan.facts={...workFacts,sizes:workFacts?.sizes??options.revisionFacts?.sizes,
     stale:[...blocked],unsynced,...plan.deliveryFacts};
   const executable=new Set(plan.tasks.map(row=>row.unitId));
   for(const row of plan.units) if(!executable.has(row.id)) {

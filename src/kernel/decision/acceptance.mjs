@@ -301,7 +301,7 @@ function outcomeWork(plan,subject,need) {
           if (!edge.parts?.length) need(undefined,'DELIVERY_MISSING',edge.to.id)
           else collectParts(delivery,edge.parts)
         }
-      } else if (edge.condition==='delivered') external.push(edge)
+      } else if (edge.condition==='delivered'||edge.condition==='done') external.push(edge)
       else need(facts.satisfies?.(structuredClone(edge),structuredClone(stamp)),'DEPENDENCY_CONDITION',edge.to.id)
     }
   }

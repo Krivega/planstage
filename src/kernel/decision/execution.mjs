@@ -136,7 +136,7 @@ import { waitKey, waitUnits } from './links.mjs'
 
 // Наблюдения по внешним связям и поставке проверяются клиентом для
 // конкретного ребра с поколениями, предметами и всеми целями поставки.
-export function workAdmission(plan, item, reviewSource=plan.reviewSource) {
+export function workAdmission(plan, item, reviewSource=plan.reviewSource,dependencies) {
   const {facts = {},progress = {},effective,stamp,waits} = plan
   const review=plan.reviewBlocks?.get(item.id)
   if(review) return review
@@ -170,15 +170,14 @@ export function workAdmission(plan, item, reviewSource=plan.reviewSource) {
     if (waitKey(edge.from.key)!==waitKey(stamp)) continue
     if (edge.from.kind!=='plan' && !waitUnits(plan,edge.from).some(row=>lineage.includes(row.id))) continue
     if (plan.cancelled?.includes(waitKey(edge.to.key))) return failure('DEPENDENCY_CANCELLED','BLOCKED',edge.to.id)
-    if (edge.source==='local' && edge.condition==='done' && waitKey(edge.to.key)===waitKey(stamp)) continue
-    if (edge.condition==='delivered') {
+    if (edge.condition==='delivered' || edge.condition==='done') {
       deliveries.push(edge)
       continue
     }
     const met = facts.satisfies?.(structuredClone(edge),structuredClone(stamp))
     if (met !== true) return failure('DEPENDENCY_CONDITION',met===false?'BLOCKED':'UNKNOWN',edge.to.id)
   }
-  const proof=dependencyDeliveries(plan,deliveries,reviewSource)
+  const proof=dependencyDeliveries(plan,deliveries,reviewSource,dependencies)
   if (proof.status!=='READY') return proof
   return {status:'READY',value:warnings}
 }

@@ -140,6 +140,7 @@ export async function exploreChanges(options,query="",allowed) {
 import {workKey} from "./operations.mjs";
 import {executableUnits} from "./document.mjs";
 import {workIdentity,holdsLease} from "./decision/authority.mjs";
+import {dependencyContext} from "./decision/delivery.mjs";
 import {workAdmission} from "./decision/execution.mjs";
 import {leaseConflict,leaseScope} from "./decision/reservation.mjs";
 import {waitKey} from "./decision/links.mjs";
@@ -160,7 +161,7 @@ export function selectWork(plan,actor,leases,refused) {
   if(!Array.isArray(leases) || !Array.isArray(plan.attempts)) return failure("REGISTRY_INCOMPLETE","UNKNOWN");
   const layout=executableUnits(plan);
   if(layout.status!=="READY") return layout;
-  const {stamp,coordination:c}=plan,choices=[],excluded=[];
+  const {stamp,coordination:c}=plan,choices=[],excluded=[],dependencies=dependencyContext(plan);
   const check=(condition,code,status="BLOCKED")=>{
     if(!condition) throw Object.assign(Error(code),{result:failure(code,status)});
   };
@@ -168,7 +169,7 @@ export function selectWork(plan,actor,leases,refused) {
     const {id,assignee,priority=0}=item;
     if(!layout.value.executable.has(id) || plan.unit!==undefined && id!==plan.unit) continue;
     try {
-      const admission=refused?.get(id)??workAdmission(plan,item);
+      const admission=refused?.get(id)??workAdmission(plan,item,plan.reviewSource,dependencies);
       if(admission.status!=="READY") throw {result:admission};
       const scope=leaseScope(plan,id,c?.exclusivity??"task",check,path=>plan.verifyPath?.(path));
       const held=leases.find(row=>waitKey(row.expected)===waitKey(stamp) &&

@@ -79,6 +79,12 @@ test("Строгий TypeScript-потребитель видит типы ве�
   writeFileSync(join(cwd,"consumer.mts"),`
     import {runCoreCli, type RevisionSource, coreRecoveryKey, type CoreApplication, createPlanStageCore, createCoreClient, type CoreClient, createExtensions, type ExtensionByKind, type ExtensionInput, type CoreOptions, type CoreChange} from "planstage";
     import {type SqliteProjectContext,type SqliteAdoption,sqliteBinding,openSqliteSource,adoptSqliteSource} from "planstage";
+    import type {WorkPlan,WorkFacts,SupplierPlan,CIContract} from "planstage";
+    declare const supplier:WorkPlan, confirmation:CIContract;
+    const upstream={...supplier,policyHash:confirmation.policyHash,ciConfirmation:confirmation} satisfies SupplierPlan;
+    const inputs={suppliers:[supplier,{...supplier,policyHash:upstream.policyHash,ciConfirmation:confirmation,contracts:[{id:"api",units:["A"]}]}]} satisfies WorkFacts;
+    // @ts-expect-error Привязка CI требует полный контракт.
+    const invalidSupplier={suppliers:[{...supplier,ciConfirmation:"ok"}]} satisfies WorkFacts;
     const sqliteContext:SqliteProjectContext=root=>({projectBinding:{root,store:root,project:"store",projectHash:"hash"}});
     function connect(directory:string,root:string,proof:SqliteAdoption) {
       const binding=sqliteBinding(root);

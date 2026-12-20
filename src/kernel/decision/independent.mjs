@@ -97,10 +97,10 @@ export function closingReviews(plan,source,ids,prepared=true) {
 
 // Не меняем журнал и отметки. Недействительное доказательство снимает
 // применимость результата у предков и всех потребителей done и delivered.
-export function reviewBlocks(plan,pending) {
+export function reviewBlocks(plan,pending,dependencies=new Map()) {
   const blocked=new Map();
   const rule=plan.effective.settings.review?.implementation;
-  if(!rule?.required || rule.scope==="plan") return blocked;
+  if((!rule?.required || rule.scope==="plan") && !dependencies.size) return blocked;
   const byId=new Map(plan.units.map(u=>[u.id,u]));
   function add(row,decision) {
     for(let item=row;item&&!blocked.has(item.id);item=byId.get(item.parent)) {
@@ -108,6 +108,7 @@ export function reviewBlocks(plan,pending) {
       if(item.required===false) break;
     }
   }
+  for(const [id,decision] of dependencies) add(byId.get(id),decision);
   for(const {id,reasons} of pending) {
     const reason=reasons.find(r=>r.code.startsWith("REVIEW_"))??reasons[0];
     if(reason) add(byId.get(id),{status:reason.status??"UNKNOWN",reasons:[reason]});

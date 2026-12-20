@@ -1,8 +1,9 @@
 import {digest,failure} from "../kernel/hash.mjs";
 import {CoreRefusal} from "../kernel/refusal.mjs";
-import {bindParts,collectParts,deliveryParts,verifyParts} from "../kernel/decision/delivery.mjs";
+import {bindParts,collectParts,deliveryParts,verifyParts,dependencyMembers,dependencyContext} from "../kernel/decision/delivery.mjs";
 import {outcomeParts} from "../kernel/decision/acceptance.mjs";
 import {compareDecisionTimes} from "../kernel/decision/common.mjs";
+import {withAncestors} from "../kernel/decision/obligations.mjs";
 import {waitKey,waitUnits} from "../kernel/decision/links.mjs";
 import {includedCarrier} from "../kernel/settings.mjs";
 
@@ -100,14 +101,29 @@ export async function checkPublicationProof(options,publication) {
 
 function requiredParts(plan,all) {
   if(all) return outcomeParts(plan);
-  const lineage=new Set();
-  for(let id=plan.unit;id;id=plan.units.find(u=>u.id===id)?.parent) lineage.add(id);
-  const parts=new Map();
-  for(const edge of plan.waits?.edges??[]) {
-    if(edge.condition!=="delivered" || waitKey(edge.to.key)!==waitKey(plan.stamp)) continue;
-    if(waitKey(edge.from.key)!==waitKey(plan.stamp)) continue;
-    if(plan.unit && edge.from.kind!=="plan" && !waitUnits(plan,edge.from).some(u=>lineage.has(u.id))) continue;
-    collectParts(parts,edge.parts??[]);
+  // Связь может вернуться к другому этапу исходного плана. Собираем
+  // только его поставки, внешние факты по-прежнему даёт поставщик.
+  const {links,suppliers}=dependencyContext(plan);
+  const parts=new Map(),pending=[[plan,plan.unit]],seen=new Set();
+  for(const [owner,id] of pending) {
+    if(!Array.isArray(owner.units)) continue;
+    const lineage=withAncestors(owner,[id]);
+    for(const edge of links.get(waitKey(owner.stamp))?.values()??[]) {
+      if(seen.has(edge)||edge.from.revision!==owner.stamp.revision) continue;
+      // Неполную ветвь оценит допуск конкретного узла. Не прерываем
+      // сбор наблюдений по соседним задачам при отсутствии привязки.
+      if(id && edge.from.kind!=="plan") {
+        let consumers;
+        try {consumers=waitUnits(owner,edge.from);}
+        catch {continue;}
+        if(!consumers.some(u=>lineage.has(u.id))) continue;
+      }
+      seen.add(edge);
+      const supplier=suppliers.get(waitKey(edge.to.key));
+      if(!supplier?.effective?.graph||supplier.stamp.revision!==edge.to.revision) continue;
+      if(edge.condition==="delivered" && supplier===plan) collectParts(parts,edge.parts??[]);
+      for(const member of dependencyMembers(supplier,edge)) pending.push([supplier,member]);
+    }
   }
   return [...parts.values()];
 }

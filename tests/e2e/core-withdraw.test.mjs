@@ -303,7 +303,9 @@ test("P36 отмена поставщика после активации зав
     type:"depends-on",condition:"done",source:"registry"}];
   const view=ready(await prepareRevision(o,request));
   const consumer=ready(await applyRevision(o,{...request,operationId:view.operationId,digest:view.digest}));
-  o.workFacts={satisfies:()=>true};
+  const completed=ready(await state.inspect(expected)).events.find(e=>e.type==="finish");
+  o.workFacts={satisfies:()=>true,suppliers:[{...supplier,stamp:expected,effective:choice.effective,waits:choice.waits,
+    progress:{T:"done"},results:{T:completed.result},attempts:[]}]};
   const begin=()=>nextWork(o,{expected:consumer.stamp,unit:"T"});
   ready(await begin());
   status(await applyCancellation(ready(await cancel(o,expected)),o),"READY");

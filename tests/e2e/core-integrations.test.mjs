@@ -372,3 +372,80 @@ test(`09. Архив ${mode}, SQLite ${+shared}, план ${plan}${planTarget?" 
   if(joint) required.push("plan/gitlab/next");
   assert.deepEqual(new Set(reads),new Set(required));
 });
+
+test("13. Отзыв между preview и apply не выдаёт резерв и не записывает результат",async t=>{
+  const {catalog}=await import("../helpers/core-public.mjs");
+  const {installedModule}=await import("../helpers/openspec.mjs");
+  const {resolveSettings}=await installedModule("kernel/settings");
+  const {buildWaits}=await installedModule("kernel/decision/waits");
+  const {waitSubject}=await installedModule("kernel/decision/links");
+  const {digest}=await installedModule("kernel/hash");
+  const {api,open,request,id,unit,root,options}=await catalog(t,{coordination:{registry:"local",exclusivity:"task"}});
+  const draft=await call(api,request);
+  const units=["A","B"].map(id=>({id,kind:"stage",criterion:"works",paths:["src/"+id]}));
+  units[1].dependsOn=["A"];
+  const effective=resolveSettings({version:4,project},undefined,{units,settings:{execution:{dependency:"done"},
+    review:{implementation:{required:true,scope:"unit"}}}}).value;
+  const stamp={...draft.stamp,id:"supplier",intent:digest(effective.graph)};
+  const supplier={...effective.graph,stamp,effective,status:"active",attempts:[],progress:{A:"done",B:"done"},
+    results:{A:digest("A"),B:digest("B")},waits:buildWaits({...effective.graph,...stamp}).value};
+  const link={type:"depends-on",condition:"done",source:"registry",from:waitSubject(draft.stamp,request.graph.units[0]),
+    to:waitSubject(stamp,units[1])};
+  let revoked=false,reads=0,changing=false;
+  const client=open({revisionFacts:{links:[link],workspacePlans:[{...effective.graph,...stamp}]},
+    observe:({phase})=>{
+      const met=!(changing&&phase==="apply"&&++reads>1);
+      return {workFacts:{suppliers:[supplier],satisfies:()=>met}};
+    },
+    reviewSource:target=>report(target,revoked&&target.subject==="A"),
+    outcomeFacts:{result:digest("finished")}});
+  const active=await call(client,{action:"activate",id,expected:draft.stamp,
+    graph:{units:[{...request.graph.units[0],criterion:"Catalog shown"}]}});
+  let expected=active.stamp;
+  const read=async action=>ready(await client.read({action,id}));
+  for(const action of ["claim","begin","finish","complete"]) {
+    const input={id,action,expected,...(action!=="complete"&&{unit})};
+    const {digest,operationId,confirmation}=ready(await client.preview(input));
+    const history=await read("history"),entries=(await read("registry")).registry.entries;
+    revoked=true;
+    const refusal=await client.apply({...input,digest,operationId,...(confirmation&&{confirmation})});
+    expect(refusal,"BLOCKED","REVIEW_REVOKED");
+    if(action==="claim") {
+      const adapter=`
+        import {runCoreCli} from "planstage";
+        const {options,supplier}=JSON.parse(process.argv[1]);
+        const report=${report.toString()};
+        process.exitCode=await runCoreCli(["claim","--apply","--json"],{...options,
+          workFacts:{suppliers:[supplier],satisfies:()=>true},reviewSource:target=>report(target,target.subject==="A")});
+      `;
+      const cli=spawnSync(process.execPath,["--input-type=module","-e",adapter,JSON.stringify({options,supplier})],
+        {cwd:root,env:{PATH:process.env.PATH,HOME:root,XDG_STATE_HOME:process.env.XDG_STATE_HOME,GIT_CONFIG_NOSYSTEM:"1"},
+          encoding:"utf8",input:JSON.stringify({id,unit,expected,digest,operationId})});
+      assert.equal(cli.status,1,cli.stderr+cli.stdout);
+      assert.deepEqual(JSON.parse(cli.stdout).reasons,refusal.reasons);
+    }
+    assert.deepEqual(await read("history"),history);
+    assert.deepEqual((await read("registry")).registry.entries,entries);
+    if(action==="complete") {
+      const current=await read("status");
+      assert.equal(current.recordedProgress[unit],"done");
+      assert.notEqual(current.progress[unit],"done");
+    } else expect(await client.read({id,action:"next"}),"BLOCKED","REVIEW_REVOKED");
+    revoked=false;
+    changing=true;
+    reads=0;
+    const changed=await client.apply({...input,digest,operationId,...(confirmation&&{confirmation})});
+    changing=false;
+    expect(changed,"BLOCKED","DEPENDENCY_CONDITION");
+    assert.deepEqual(await read("history"),history);
+    assert.deepEqual((await read("registry")).registry.entries,entries);
+    const result=await call(client,input);
+    if(action==="claim") {
+      revoked=true;
+      await call(client,{action:"release",id,unit,expected});
+      revoked=false;
+      await call(client,input);
+    }
+    expected=result.stamp??expected;
+  }
+});

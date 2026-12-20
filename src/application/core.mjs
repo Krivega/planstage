@@ -1,4 +1,5 @@
 import {configuredSqlite} from "../storage/core-sqlite.mjs";
+import {externalResults} from "../kernel/decision/delivery.mjs";
 import {deliveryGuard} from "./core-delivery.mjs";
 import {refusalOf} from "../kernel/refusal.mjs";
 import {checkAuthority} from "../kernel/policy.mjs";
@@ -21,7 +22,7 @@ import {confirmedChoice,previewClosure,previewCancelledArchive,applyCancellation
 import {prepareChange,applyChange} from "./core-create.mjs";
 import {prepareRevision,applyRevision} from "./core-revise.mjs";
 import {checkActive,prepareBegin,applyBegin,prepareFinish,applyFinish,prepareProgress,applyProgress} from "./core-actions.mjs";
-import {accessFor} from "./core-access.mjs";
+import {accessFor,latestObservation} from "./core-access.mjs";
 import {connectProviders,coverageExecution,coveragePlan,runCoverage} from "./core-extension-results.mjs";
 import {invalidInput,operationCatalog} from "./core-catalog.mjs";
 import {readCore,unsupported,ready,valueOf,withWork} from "./core-read.mjs";
@@ -146,7 +147,7 @@ export async function bind(options,input,method,makeState=createBoundStateClient
 // Асинхронный клиент повторно подтверждает доступ у каждой границы
 // записи. Синхронные проверки файлов и оснований остаются под CAS.
 function guarded(options,input,original) {
-  const deliveries={};
+  const deliveries={},observation={};
   const {state}=options;
   async function check() {
     const current=await accessFor(original,input,input.action==="recover"?"recover":"apply",input.expected);
@@ -154,6 +155,7 @@ function guarded(options,input,original) {
     for(const k of ["actor","revisionFacts","finishFacts","outcomeFacts","workFacts","evidence","archiveFacts","proofs"])
       if(!same([options[k]],[current.value[k]])) return failure("OBSERVATION_STALE");
     await deliveries.verify?.();
+    observation.current=current.value;
     const paused=options[sessionGuard]?.();
     if(paused) return paused;
     const config=readBoundProject(options);
@@ -181,7 +183,7 @@ function guarded(options,input,original) {
   }
   const client=protect(state,["confirmCI","saveSnapshot","start","writeFinish","progressClosure","commit","register","withdraw","finishCleanup"]);
   Object.defineProperty(client,"registry",{value:who=>protect(state.registry(who),["transition","defer","switchPolicy"])});
-  return {...options,state:client,recheck:check,[deliveryGuard]:deliveries};
+  return {...options,state:client,recheck:check,[deliveryGuard]:deliveries,[latestObservation]:observation};
 }
 
 function reply(result,extra={}) {
@@ -234,7 +236,7 @@ async function lease(options,input,apply) {
       return selectWork(work.plan,options.actor,work.view.entries);
     };
     const required=work.plan.effective.settings.review?.implementation?.required ||
-      work.plan.facts.suppliers?.some(p=>p?.effective?.settings?.review?.implementation?.required);
+      externalResults(work.plan).length>0;
     return transition(work.view,undefined,required?verify:undefined);
   });
   const stamp=valueOf(await options.state.read(expected));
