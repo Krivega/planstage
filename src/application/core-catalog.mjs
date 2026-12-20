@@ -8,14 +8,14 @@ const reads={
   checks:["id"],delivery:["id"],next:["id","unit?"],context:["id","unit?"],continue:["id"],compare:["id"],evaluate:["request"]
 };
 const changes={
-  policy:["expectedVersion"],create:draft,propose:draft,attach:["id","graph?"],"prepare-graph":[...plan,"graph","replaceLegacySettings?"],
+  "confirm-ci":[...plan,"expectedVersion"],policy:["expectedVersion"],create:draft,propose:draft,attach:["id","graph?"],"prepare-graph":[...plan,"graph","replaceLegacySettings?"],
   activate:[...plan,"graph?"],revise:[...plan,"graph?","mapping?","exclusions?","replaceLegacySettings?"],
   claim:step,release:step,renew:step,begin:step,finish:step,progress:step,
   verify:[...plan,"mode?","focus?"],complete:plan,archive:plan,
   cancel:[...plan,"reason"],supersede:[...plan,"reason","replacement"],withdraw:[...plan,"originalDigest"]
 };
 const modes=["focused","affected","stage","full","final"];
-const confirmations=new Set(["begin","finish","progress"]);
+const confirmations=new Set(["confirm-ci","begin","finish","progress"]);
 const fields=(list)=>list.map(item=>{
   const name=item.replace(/\?$/,"");
   return {name,required:name===item,...(name==="mode"&&{values:modes})};
@@ -29,10 +29,11 @@ export function operationCatalog() {
   }
   for(const [id,items] of Object.entries(reads)) add(id,"read",fields(items));
   for(const [id,items] of Object.entries(changes)) add(id,"change",[...fields(items),
+    ...(["create","propose","attach","prepare-graph","activate","revise"].includes(id)?fields(["ciConfirmation?"]):[]),
     {name:"operationId",required:true,...(id!=="withdraw"&&{when:"apply"})},
     {name:"digest",required:true,when:"apply"},
-    ...(confirmations.has(id)?[{name:"confirmation",required:false,when:"apply"}]:[])]);
-  add("recover","recovery",fields(["expected","operationId","digest"]));
+    ...(confirmations.has(id)?[{name:"confirmation",required:id==="confirm-ci",when:"apply"}]:[])]);
+  add("recover","recovery",fields(["expected","operationId","digest","ciConfirmation?"]));
   return structuredClone(result);
 }
 
@@ -52,7 +53,7 @@ function plain(v) {
     !["__proto__","prototype","constructor"].includes(k)&&plain(item));
 }
 const checks={
-  expectedVersion:positive,expected:stamp,id:name,replacement:name,generation:positive,digest:hash,originalDigest:hash,
+  ciConfirmation:hash,expectedVersion:positive,expected:stamp,id:name,replacement:name,generation:positive,digest:hash,originalDigest:hash,
   operationId:s=>string(s)&&/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,160}$/.test(s),
   graph:record,replaceLegacySettings:value=>value===true,mapping:m=>record(m)&&Object.values(m).every(v=>Array.isArray(v)&&v.every(string)),
   exclusions:m=>record(m)&&Object.values(m).every(string),confirmation:record,

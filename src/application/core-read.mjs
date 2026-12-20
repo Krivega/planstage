@@ -1,3 +1,5 @@
+import {conditionsOf} from "../kernel/policy.mjs";
+import {savedCI} from "./core-ci.mjs";
 import {revisionAdmission} from "../kernel/decision/review.mjs";
 import {readdirSync} from "node:fs";
 import {safe,stat} from "../config/roots.mjs";
@@ -6,7 +8,7 @@ import {digest,failure} from "../kernel/hash.mjs";
 import {publishedWork} from "../kernel/closure.mjs";
 import {verifyCurrent,bindingProof,reviewedChoice} from "./core-change-files.mjs";
 import {coverage} from "../kernel/planning/coverage.mjs";
-import {resolveSettings} from "../kernel/settings.mjs";
+import {resolveCandidate as resolveSettings} from "../kernel/settings.mjs";
 import {exploreChanges} from "../kernel/context.mjs";
 import {savedMigration} from "../kernel/migration.mjs";
 import {deliveryParts,bindParts,verifyParts} from "../kernel/decision/delivery.mjs";
@@ -154,7 +156,9 @@ async function savedStatus(options,record,action) {
   const plan={...graph,id,project,store,generation,stamp,status,title:initial.input.title,goal:initial.input.goal};
   const refusal=savedMigration(choice)??(current.status!=="READY"?current:undefined);
   const scope=refusal?{...choice.scope,admission:refusal}:choice.scope;
-  const result={...metadata,plan,effective:current.value,rules:current,scope,preparation:choice.preparation,
+  const ci=refusal?{}:savedCI(options,record,choice,current.value);
+  const result={...metadata,plan,policyHash:options.policyHash,projectVersion:record.projectVersion,
+    ...(current.value&&{conditions:conditionsOf(current.value)}),...(ci.binding&&{ci:ci.binding}),effective:current.value,rules:current,scope,preparation:choice.preparation,
     deltas:choice.deltas,waits:choice.waits,parts:choice.parts,proof:choice.proof,materials:choice.tasks};
   if(action==="compare") {
     const prior=snapshots.at(-2);
@@ -164,6 +168,7 @@ async function savedStatus(options,record,action) {
   if(pending.length) return ready({...result,...pendingActions(metadata.pending)});
   if(status==="completed"||events.some(e=>e.type==="archive"))
     return ready({...result,receipt:record.receipt,nextActions:["history"]});
+  if(ci.refusal) return {...result,...ci.refusal,nextActions:["history","confirm-ci"]};
   if(status==="cancelled"||status==="superseded") return ready({...result,nextActions:["archive"]});
   if(refusal) return {...result,...refusal,nextActions:["history",event.graphHash?"revise":"prepare-graph"]};
   const tracked=await readTracking(options,{id},{draft:status==="draft",graphSha256:event.graphHash});

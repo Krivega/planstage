@@ -4,13 +4,11 @@ import {join} from "node:path";
 import {safe,stat} from "../config/roots.mjs";
 import {read} from "../storage/transactions.mjs";
 import {digest,failure} from "./hash.mjs";
-import {cycles} from "./planning/common.mjs";
 import {planKinds} from "./extensions.mjs";
 import {validId} from "./document.mjs";
 
 export const configPath=".planstage/core.yaml";
 const ok={version:1,status:"READY",reasons:[]};
-const ids=items=>Array.isArray(items)&&items.every(validId)&&new Set(items).size===items.length;
 function matchesRegistration(registration,graph) {
   const pinned=new Map(registration.modules.map(mod=>[mod.id,mod]));
   return graph.modules.every(mod=>pinned.has(mod.id)&&digest(pinned.get(mod.id))===digest(mod));
@@ -124,20 +122,7 @@ export function parseProjectConfig(root,raw,inputs=new Map(),client){
   const project=strictYaml(raw,configPath);
   validateProjectConfig(project);
   if(!project.declarations && client===undefined) return project;
-  const checks=new Map(),edges=new Map();
-  function add(kind,row,path) {
-    if(!record(row)||!validId(row.id)) throw Error(path);
-    const {id,...fields}=row;
-    if(edges.has(id)) throw Object.assign(Error(path+" — "+id),{code:"DECLARATION_CONFLICT"});
-    if(kind==="checks"){
-      edges.set(id,[]);
-      for(const file of fields.files??[]) safe(root,file);
-      checks.set(id,{id,...fields});
-    }else{
-      if(Object.keys(fields).length!==1||!ids(fields.checks)||!fields.checks.length) throw Error(path);
-      edges.set(id,fields.checks);
-    }
-  }
+  const rows=[];
   for(const [kind,paths] of Object.entries(project.declarations??{})) for(const file of paths){
     const path=".planstage/"+file;
     if(!file.startsWith(kind+"/")||!/[.]ya?ml$/.test(file)) throw Error(path);
@@ -146,23 +131,9 @@ export function parseProjectConfig(root,raw,inputs=new Map(),client){
     inputs.set(path,bytes);
     const {version,...row}=strictYaml(bytes,path);
     if(version!==1) throw Error(path);
-    add(kind,row,path);
+    rows.push({kind,row,path});
   }
-  // Определения клиента уже прочитаны доверенным приложением. Они
-  // дополняют тот же граф, не могут заменять ID и менять пути проекта.
-  if(client!==undefined) {
-    if(!record(client)) throw Error("policy.declarations");
-    for(const [kind,rows] of Object.entries(client)) {
-      if(!["checks","rules"].includes(kind)||!Array.isArray(rows)) throw Error("policy.declarations."+kind);
-      for(const row of rows) add(kind,row,"policy.declarations."+kind);
-    }
-  }
-  if(cycles(edges).length) throw Object.assign(Error("declarations.rules"),{code:"DECLARATION_CYCLE"});
-  for(const refs of edges.values()) for(const id of refs){
-    if(!checks.has(id)) throw Object.assign(Error(id),{code:"DECLARATION_DEPENDENCY"});
-    checks.get(id).required=true;
-  }
-  registerDeclarations(project,[...checks.values()]);
+  registerDeclarations(project,rows,client,file=>safe(root,file));
   return project;
 }
 
@@ -215,19 +186,4 @@ export function readStageGraph(binding,expected,client,{forRevision=false,replac
   }catch(error){ return configError(path,error); }
 }
 
-// Единый отпечаток обязательных условий для доверенного StateClient и
-// проверки локальных входов. Общие ID не зависят от пути рабочей копии.
-/**
- * @param {import("./types.js").CoreOptions} options
- * @param {import("./types.js").ProjectConfig} project
- */
-export function policyProof(options,project) {
-  const {defaults,language,...policy}=project;
-  // Учитываем не только ID, но и фактические версии доверенных
-  // привязок и их зависимостей. Незадействованные модули сюда не входят.
-  const authority=options.extensions?.authority(project.extensions?.required);
-  return digest({policy,store:options.openSpec?.store?.id??"main",
-    authority:authority?.modules.length?authority:undefined,
-    definitions:options.projectBinding?.files,client:options.projectBinding?.trustedPolicy,
-    constraints:options.policy?.constraints,declarations:options.policy?.declarations});
-}
+export {policyProof} from "./policy.mjs";

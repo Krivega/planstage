@@ -352,7 +352,7 @@ function deliveryCapabilities(rule,parts,capabilities) {
     if(value===true) return;
     const prefix=value===false?"Невозможно подтвердить":"Нет сведений, можно ли подтвердить";
     reasons.push({code:"DELIVERY_CAPABILITY",target,status:value===false?"BLOCKED":"UNKNOWN",
-      message:prefix+" "+kind+" на новой вершине "+target+", в том числе после публикации архива."});
+      message:prefix+" "+kind+(kind.includes("CI")?" для исходного SHA при поставке в ":" на новой вершине ")+target+"."});
   };
   for(const target of new Set(parts.flatMap(part=>part.targets))) {
     const route=capabilities?.[target];

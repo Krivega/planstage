@@ -1,3 +1,5 @@
+import {checkAuthority} from "../kernel/policy.mjs";
+import {confirmCI,checkSavedCI,checkArchivePolicy} from "./core-ci.mjs";
 import {migration,obsolete,policyMigration,priorRules} from "../kernel/migration.mjs";
 import {randomUUID} from "node:crypto";
 import {userInfo} from "node:os";
@@ -66,6 +68,8 @@ export async function bind(options,input,method) {
   if(project!==undefined&&project!==projectBinding.project) return failure("PROJECT_BINDING");
   const config=valueOf(readBoundProject({...options,projectBinding},{root,store:openSpec?.store?.path??root,storeId:openSpec?.store?.id}));
   const policyHash=policyProof({...options,projectBinding},config);
+  const refusal=checkAuthority(options,policyHash);
+  if(refusal) return refusal;
   const changing=input.action==="policy";
   const accepted=changing&&options.acceptedPolicy;
   if(changing&&!accepted) return failure("POLICY_UNCONFIRMED","UNKNOWN","Укажите действующий отпечаток политики в доверенном клиенте.");
@@ -94,7 +98,8 @@ function guarded(options,input,original) {
     if(paused) return paused;
     const config=readBoundProject(options);
     if(config.status!=="READY") return config;
-    return ready(true);
+    if(policyProof(options,config.value)!==options.policyHash) return failure("POLICY_CHANGED");
+    return checkAuthority(options,options.policyHash)??ready(true);
   }
   if(!state) return options;
   function protect(target,keys) {
@@ -114,7 +119,7 @@ function guarded(options,input,original) {
     }});
     return out;
   }
-  const client=protect(state,["saveSnapshot","start","writeFinish","progressClosure","commit","register","withdraw","finishCleanup"]);
+  const client=protect(state,["confirmCI","saveSnapshot","start","writeFinish","progressClosure","commit","register","withdraw","finishCleanup"]);
   Object.defineProperty(client,"registry",{value:who=>protect(state.registry(who),["transition","defer","switchPolicy"])});
   return {...options,state:client,recheck:check};
 }
@@ -346,6 +351,8 @@ async function policyChange(options,input,apply) {
   const {expectedVersion:version,operationId}=input;
   const current=valueOf(await state.project());
   if(!current.version||policyHash===current.policyHash) return failure("POLICY_UNCHANGED");
+  const conflict=await checkArchivePolicy(options,current.awaitingArchive);
+  if(conflict) return conflict;
   const registry=state.registry({actor:actor.id,session:actor.session,workspace:actor.workspace});
   const command={version,operationId,policyHash,...(config.coordination&&{coordination:config.coordination})};
   const {pending,attempts,coordination}=valueOf(await registry.read());
@@ -387,6 +394,7 @@ async function policyChange(options,input,apply) {
 
 function change(options,input,apply) {
   const {action}=input;
+  if(action==="confirm-ci") return confirmCI(options,input,apply);
   if(action==="policy") return policyChange(options,input,apply);
   if(["create","propose","attach","prepare-graph"].includes(action)) return (apply?applyChange:prepareChange)(options,input);
   if(["activate","revise"].includes(action)) return (apply?applyRevision:prepareRevision)(options,input);
@@ -427,6 +435,8 @@ export function createPlanStageCore(options) {
       if(base[transientSession] && !connected.actor && !connected.identify &&
         (method==="preview"||method==="apply") && !["attach","create","propose","prepare-graph"].includes(input.action))
         return reply(failure("SESSION_REQUIRED","UNKNOWN",base[transientSession]));
+      const refusal=await checkSavedCI(project,input);
+      if(refusal) return reply(refusal);
       const client=valueOf(await accessFor(project,input,method,input.expected));
       if(base[sessionActor]&&!same(client.actor,base[sessionActor])) return reply(failure("IDENTITY_CHANGED","UNKNOWN"));
       if(method==="read") return reply(await readCore(client,input));

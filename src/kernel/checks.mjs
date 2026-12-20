@@ -266,7 +266,7 @@ export function planChecks({plan,checks=[],rules=[],mode="full",policy="explicit
       mandatory.has(row.id) || (policy==="adaptive" && affected.has(row.id));
     const prev=rows.get(row.id);
     if(prev && ["type","unit","command","environment","files","inputs"].some(k=>digest(prev[k]??null)!==digest(row[k]??null)))
-      return failure("CHECK_CONFLICT");
+      return {...failure("CHECK_CONFLICT"),conflictId:row.id};
     const combined={...prev,...row,required:required||Boolean(prev?.required),
       reason:explicit?"explicit":prev?.reason??(affected.has(row.id)?"affected":"policy")};
     if(prev) {

@@ -1,3 +1,4 @@
+import {confirmProposal,conditionsOf} from "../kernel/policy.mjs";
 import {savedMigration,replacementBase} from "../kernel/migration.mjs";
 import {randomUUID} from "node:crypto";
 import {writeFileSync} from "node:fs";
@@ -6,7 +7,7 @@ import {parse,stringify} from "yaml";
 import {safe,stat} from "../config/roots.mjs";
 import {proposeBindings} from "../kernel/planning/authoring.mjs";
 import {readBoundProject,readStageGraph} from "../kernel/project.mjs";
-import {resolveSettings} from "../kernel/settings.mjs";
+import {resolveCandidate as resolveSettings} from "../kernel/settings.mjs";
 import {coreEvent,snapshotEntries} from "../kernel/revisions.mjs";
 import {trackVerified,withVerifiedBinding} from "./core-root.mjs";
 import {changeIntent,archivePath,bindingInputs,bindingProof,changeFiles,policyProof,fileDiff,requireChange,verifyCurrent,writeChange} from "./core-change-files.mjs";
@@ -129,7 +130,9 @@ async function buildPreview(options,input,operationId) {
     const intent=changeIntent(proof,effective.graph,after,tasks);
     const entries=snapshotEntries({before,after});
     const expected=original?input.expected:registration;
-    const preview={input,binding,registration,expected,operationId,diff,effective,tasks,archive,intent,...entries};
+    const stamp=original?{...expected,revision:expected.revision+1}:{...registration,generation:registration.lastGeneration+1,revision:1};
+    confirmProposal(choice,stamp,operationId,{expected,entries,intent,proof});
+    const preview={policyHash:policy,conditions:conditionsOf(effective),input,binding,registration,expected,operationId,diff,effective,tasks,archive,intent,...entries};
     if(replacedSettings) preview.replacedSettings=choice.replacedSettings=replacedSettings;
     const fingerprint=digest({choice,preview});
     return ok({preview:{...preview,digest:fingerprint},snapshot:{before,after,choice}});
@@ -218,7 +221,7 @@ export function applyChange(options,input) {
       if(completed) {
         verifyCurrent(options,binding,snapshot,"after");
         const result=unwrap(await state.outcome(row.stamp,operationId));
-        return ok({binding,stamp:result.stamp,effective:choice.effective,tasks:choice.tasks});
+        return ok({binding,stamp:result.stamp,effective:choice.effective,policyHash:choice.policy,conditions:conditionsOf(choice.effective),tasks:choice.tasks});
       }
 
       const graph=!!row.events;
@@ -233,7 +236,7 @@ export function applyChange(options,input) {
         writeChange(options,binding,snapshot,lock);
         const proof=graph?{operationId,digest:fingerprint,status:"READY",sha256:ref.sha256}:undefined;
         const stamp=unwrap(await state.commit(request,events,proof));
-        return ok({binding,stamp,effective:choice.effective,tasks:choice.tasks});
+        return ok({binding,stamp,effective:choice.effective,policyHash:choice.policy,conditions:conditionsOf(choice.effective),tasks:choice.tasks});
       });
     }),recoveryMetadata);
   });

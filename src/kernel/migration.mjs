@@ -24,7 +24,8 @@ export function migration(input) {
     ["outcomeFacts",input?.outcomeFacts]]) {
     for(const key of ["acceptances","approvals","reviews"]) if(present(value,key)) return obsolete(name+"."+key);
   }
-  const policy=policyMigration(input?.policy,"policy")??policyMigration(input?.policy?.constraints,"policy.constraints");
+  // Прежний policy.delivery нельзя принять за ограничения policy.constraints.delivery.
+  const policy=policyMigration(input?.policy,"policy",false,false)??policyMigration(input?.policy?.constraints,"policy.constraints");
   if(policy) return policy;
   if(present(input?.policy,"review")) return obsolete("policy.review");
   for(const [name,rows] of [["evidence",input?.evidence],["facts.evidence",input?.facts?.evidence]]) {
@@ -34,7 +35,7 @@ export function migration(input) {
   }
 }
 
-export function policyMigration(settings,path="settings",saved=false) {
+export function policyMigration(settings,path="settings",saved=false,allowCI=true) {
   if(!settings) return;
   for(const field of ["actions","quorum","approvals"]) if(present(settings,field)) return obsolete(path+"."+field);
   for(const name of ["acceptance","review"]) {
@@ -61,7 +62,7 @@ export function policyMigration(settings,path="settings",saved=false) {
     }
     return obsolete(path+"."+name+(key?"."+key:""));
   }
-  for(const key of ["exactHead","jobs","workflow"])
+  for(const key of allowCI?["exactHead"]:["exactHead","jobs","workflow"])
     if(present(settings.delivery,key)) return obsolete(path+".delivery."+key);
   if(settings.complete?.require?.includes?.("review")) return obsolete(path+".complete.require");
 }
@@ -94,7 +95,7 @@ export function savedMigration(choice) {
 export function replacementBase(graph) {
   const {review,acceptance,delivery,complete,...rest}=graph.settings;
   if(review && !policyMigration({review})) rest.review=review;
-  const {exactHead,jobs,workflow,...route}=delivery;
+  const {exactHead,...route}=delivery;
   if(complete) rest.complete=complete.require?.includes("review")
     ? {...complete,require:complete.require.filter(key=>key!=="review")} : complete;
   return {...graph,settings:{...rest,delivery:route}};

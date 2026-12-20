@@ -1,3 +1,4 @@
+import {confirmProposal,conditionsOf} from "../kernel/policy.mjs";
 import {migration,savedMigration,replacementBase} from "../kernel/migration.mjs";
 import {randomUUID} from "node:crypto";
 import {writeFileSync} from "node:fs";
@@ -8,10 +9,10 @@ import {lockedChange} from "../storage/transactions.mjs";
 import {digest,failure,sha256} from "../kernel/hash.mjs";
 import {coreEvent,snapshotEntries} from "../kernel/revisions.mjs";
 import {readBoundProject,readStageGraph,policyProof} from "../kernel/project.mjs";
-import {resolveSettings} from "../kernel/settings.mjs";
+import {resolveCandidate as resolveSettings} from "../kernel/settings.mjs";
 import {bindTasks} from "../kernel/document.mjs";
 import {archivePolicyMessage} from "../kernel/planning/sync.mjs";
-import {revisionHistory,revisionReadiness} from "../kernel/lifecycle.mjs";
+import {revisionAfter,revisionHistory,revisionReadiness} from "../kernel/lifecycle.mjs";
 import {reviewRevision,revisionAdmission} from "../kernel/decision/review.mjs";
 import {withVerifiedBinding,trackVerified} from "./core-root.mjs";
 import {archivePath,materialBasis,bindingInputs,bindingProof,changeFiles,changeIntent,fileDiff,
@@ -67,7 +68,7 @@ async function currentRevision(options,input,binding) {
   const policy=policyProof(options,project);
   const control=unwrap(await state.project());
   requireChange(control.policyHash===policy && (project.coordination?.registry!=="shared" || state.shared),"POLICY_CHANGED");
-  const {stamp,status,pending,events}=unwrap(await state.inspect(expected));
+  const {stamp,status,pending,events,ciConfirmation}=unwrap(await state.inspect(expected));
   requireChange(same(stamp,expected),"STALE_REVISION");
   requireChange(status==="draft" || status==="active" && input.action==="revise","INVALID_PLAN_STATUS");
   if(pending.length) unwrap(failure("RECOVERY_REQUIRED","UNKNOWN"));
@@ -80,7 +81,7 @@ async function currentRevision(options,input,binding) {
   requireChange(files["stages.yaml"],"GRAPH_REQUIRED");
   const intent=changeIntent(proof,graph,files,tasks);
   requireChange(intent===stamp.intent,"SNAPSHOT_MISMATCH");
-  const current={...choice,id,stamp,status,intent,graph,materials:materialBasis(files,tasks)};
+  const current={...choice,ciConfirmation:ciConfirmation?.revision===stamp.revision?ciConfirmation:choice.ciConfirmation,id,stamp,status,intent,graph,materials:materialBasis(files,tasks)};
   return {current,project,policy,prior:event.snapshot};
 }
 
@@ -187,10 +188,12 @@ async function propose(options,input,operationId,context) {
     specs,specEffects,effective,tasks,preparation,deltas,links,...readiness,scope,
     factHash:digest({facts,proofs:options.proofs,actor:options.actor}),...history};
   const entries=snapshotEntries({before,after});
+  confirmProposal(choice,{...expected,revision:revisionAfter(expected,action,intent)},operationId,
+    {expected,entries,intent,proof},current.ciConfirmation);
   // Отчёт может поступить после просмотра. Подтверждаем предмет,
   // а актуальность отчёта проверяем при каждой попытке записи.
   const fingerprint=digest({choice:{...choice,scope:{...scope,admission:undefined}},entries,intent,operationId});
-  const preview={input,operationId,digest:fingerprint,expected,intent,schemaChange,archive,archiveRequired,specEffects,effective,tasks,preparation,deltas,scope,diff,
+  const preview={policyHash:policy,conditions:conditionsOf(effective),input,operationId,digest:fingerprint,expected,intent,schemaChange,archive,archiveRequired,specEffects,effective,tasks,preparation,deltas,scope,diff,
     ...entries,...readiness,...history};
   return {preview,snapshot:{before,after,choice}};
 }
@@ -251,7 +254,7 @@ async function commitRevision(options,binding,request,events,snapshot,starting) 
       }
       unwrap(verify());
       const stamp=unwrap(await state.commit(request,events,proof,verify));
-      return ok({stamp,intent,snapshot:events[0].snapshot});
+      return ok({stamp,intent,snapshot:events[0].snapshot,policyHash:snapshot.choice.policy,conditions:conditionsOf(snapshot.choice.effective)});
     });
     if(effect && result.status==="BLOCKED")
       return rejectLocal(state,binding,request,events,lock,result);
@@ -269,9 +272,10 @@ export function applyRevision(options,input) {
     if(prior) {
       const result=unwrap(await state.outcome(expected,operationId));
       requireChange(result.digest===fingerprint && prior.type===action && prior.inputHash===digest(body),"OPERATION_CONFLICT");
-      const legacy=savedMigration(unwrap(await state.snapshot(prior.snapshot)).choice);
+      const {choice}=unwrap(await state.snapshot(prior.snapshot));
+      const legacy=savedMigration(choice);
       if(legacy) unwrap(legacy);
-      return ok({stamp:result.stamp,intent:prior.intent,snapshot:prior.snapshot});
+      return ok({stamp:result.stamp,intent:prior.intent,snapshot:prior.snapshot,policyHash:choice.policy,conditions:conditionsOf(choice.effective)});
     }
     return withVerifiedBinding(options,{id},context=>attempt(async()=>{
       const {binding}=context;

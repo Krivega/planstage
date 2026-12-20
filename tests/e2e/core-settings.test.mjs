@@ -204,7 +204,7 @@ test("setup preview is read-only and stale confirmations fail before creating fi
 
 test("Прежние требования нельзя скрыть переопределением плана",()=>{
   for(const settings of [{acceptance:{mode:"none"}},{acceptance:{scope:"task"}},
-    {review:{plan:{required:true,source:"user"}}},{delivery:{jobs:["ci"]}}]){
+    {review:{plan:{required:true,source:"user"}}},{delivery:{exactHead:true}}]){
     blocked(resolve(settings,{}),"CORE_POLICY_MIGRATION_REQUIRED");
     blocked(resolve({},settings),"CORE_POLICY_MIGRATION_REQUIRED");
   }
@@ -219,7 +219,7 @@ test("missing absence check preserves UNKNOWN and its reason",()=>{
 test("incompatible check definitions preserve BLOCKED and CHECK_CONFLICT",()=>{
   const config={...project,constraints:{checks:{rules:[check]}}};
   const result=resolveSettings(config,undefined,{checks:[{...check,type:"manual"}]});
-  assert.deepEqual(result,{status:"BLOCKED",reasons:[{code:"CHECK_CONFLICT",message:"CHECK_CONFLICT"}]});
+  assert.deepEqual(result,{status:"BLOCKED",reasons:[{code:"CHECK_CONFLICT",message:"graph.checks[0] / project.constraints.checks.rules[0]"}]});
 });
 
 test("N06 N10 общий отпечаток включает обязательные правила и привязку, исключает язык и defaults",async()=>{
@@ -365,4 +365,171 @@ test("02. Ограничения YAML и клиента с пропущенны�
   assert.equal(savedMigration({effective}),undefined);
   effective.obligations.review[0].review.implementation.actions=[];
   blocked(savedMigration({effective}),"CORE_POLICY_MIGRATION_REQUIRED");
+});
+
+const {parseProjectConfig}=await installedModule("kernel/project");
+const yamlPolicy=constraints=>parseProjectConfig(".",`version: 4\nproject: shop\nconstraints: ${JSON.stringify(constraints)}\n`);
+const sourcesFor=constraints=>[[yamlPolicy(constraints),{}],[project,constraints],[yamlPolicy(constraints),constraints]];
+const stages=dep=>[{id:"A",kind:"stage",criterion:"A"},{id:"B",kind:"stage",criterion:"B",
+  dependsOn:dep===undefined?[]:[dep]}];
+
+test("03. Одинаковые ограничения YAML и API не изменяют граф при принятии и отказе",()=>{
+  const delivery={...stage,provider:"gitlab",server:"git.lab",target:"next"};
+  const graph=ready(resolveSettings(project,undefined,{units:stages("A"),settings:{
+    delivery,execution:{dependency:"delivered"},checks:{policy:"strict"}}})).graph;
+  const before=structuredClone(graph);
+  const mismatch={
+    target:"alternate",strategy:"plan",provider:"github",server:"other"
+  };
+  for(const [key,value] of Object.entries(mismatch)){
+    for(const [config,client] of sourcesFor({delivery:{[key]:delivery[key]}})){
+      ready(resolveSettings(config,graph,{},client));
+      const failure=resolveSettings(config,graph,{settings:{delivery:{...delivery,[key]:value}}},client);
+      blocked(failure,"INVALID_SETTINGS");
+      assert.ok(failure.reasons[0].message.includes("constraints.delivery."+key));
+    }
+  }
+  const combined={allowedTypes:["feature"],execution:{size:{stage:hard(2)}},
+    checks:{policy:"strict",rules:[check]},complete:{require:["release"]},
+    review:{plan:{required:true},implementation:{independent:true,scope:"stage"}}};
+  for(const [config,client] of sourcesFor(combined)){
+    const {obligations,settings}=ready(resolveSettings(config,graph,{},client));
+    assert.deepEqual(obligations.complete,["release"]);
+    assert.equal(obligations.limits.stage,2);
+    assert.deepEqual(obligations.checks.map(row=>[row.id,row.required]),[["test",true]]);
+    assert.equal(settings.review.implementation.scope,"stage");
+    for(const patch of [{type:"research"},{settings:{checks:{policy:"adaptive"}}},
+      {settings:{review:{plan:{independent:false}}}},{settings:{review:{implementation:{required:false}}}}])
+      blocked(resolveSettings(config,graph,patch,client));
+  }
+  assert.deepEqual(graph,before);
+});
+
+test("03. Конфликты обязательных значений указывают оба источника",()=>{
+  for(const [left,right,key] of [
+    [{allowedTypes:["feature"]},{allowedTypes:["migration"]},"allowedTypes"],
+    [{delivery:{target:"main"}},{delivery:{target:"next"}},"delivery.target"],
+    [{checks:{policy:"strict"}},{checks:{policy:"adaptive"}},"checks.policy"],
+    [{checks:{rules:[check]}},{checks:{rules:[{...check,type:"manual"}]}},"checks.rules[0]"]
+  ]){
+    const failure=resolveSettings(yamlPolicy(left),undefined,{},right);
+    blocked(failure);
+    for(const source of ["project","client"])
+      assert.ok(failure.reasons[0].message.includes(source+".constraints."+key));
+  }
+  for(const invalid of [{delivery:{epic:"x"}},{delivery:{directOnly:false}},
+    {delivery:{workflow:{extra:true}}},{delivery:{jobs:["ci","ci"]}},
+    {checks:{policy:"optional"}},{execution:{stageDependency:"done"}},{execution:{dependency:"done"}}]){
+    assert.throws(()=>yamlPolicy(invalid));
+    blocked(resolveSettings(project,undefined,{},invalid));
+  }
+});
+
+test("03. Цель по умолчанию заменяется, обязательная требует конечной интеграции",()=>{
+  const defaults={delivery:{...stage,target:"next",targets:[{id:"stable",required:true}]}};
+  const alternate={settings:{delivery:{target:"alternate"}}};
+  assert.equal(ready(resolveSettings({...project,defaults},undefined,alternate)).settings.delivery.target,"alternate");
+  for(const directOnly of [false,true]){
+    const constraint={delivery:{target:"next",...(directOnly&&{directOnly})}};
+    for(const [source,client] of sourcesFor(constraint)){
+      const config={...source,defaults};
+      blocked(resolveSettings(config,undefined,alternate,client));
+      const graph=ready(resolveSettings(config,undefined,{},client)).graph;
+      assert.deepEqual(graph.settings.delivery,defaults.delivery);
+      for(const epicMerge of ["mr","git","none"]){
+        const delivery={epic:"feature",stageTarget:"feature",epicMerge};
+        const result=resolveSettings(config,graph,{settings:{delivery}},client);
+        if(directOnly||epicMerge==="none") blocked(result);
+        else assert.equal(ready(result).settings.delivery.epicMerge,epicMerge);
+      }
+    }
+  }
+});
+
+test("03. Условие плана и прямые связи этапов проверяются независимо",()=>{
+  for(const key of ["dependency","stageDependency"]){
+    for(const [config,client] of sourcesFor({execution:{[key]:"delivered"}})){
+      for(const dependency of ["done","delivered"]){
+        for(const dep of [undefined,"A",{id:"A"},{id:"A",condition:"done"},{id:"A",condition:"delivered"}]){
+          const patch={settings:{delivery:stage,execution:{dependency}},units:stages(dep)};
+          const result=resolveSettings(config,undefined,patch,client);
+          const valid=key==="dependency"?dependency==="delivered":!dep||(dep.condition??dependency)==="delivered";
+          if(valid) ready(result);
+          else {
+            blocked(result);
+            assert.ok(result.reasons[0].message.includes("constraints.execution."+key));
+            if(key==="stageDependency") assert.match(result.reasons[0].message,/B → A/);
+          }
+        }
+      }
+      if(key==="stageDependency"){
+        for(const index of [0,1]){
+          const units=stages("A");
+          units[index].kind="task";
+          ready(resolveSettings(config,undefined,{units},client));
+        }
+      }
+    }
+  }
+});
+
+test("03. Обязательные задания объединяются, успех конвейера требуется отдельно",()=>{
+  const workflow={requireSuccessfulCI:true};
+  const delivery={...stage,provider:"gitlab",workflow,jobs:["build","feature:check","report"]};
+  const required={delivery:{jobs:["build","feature:check"],workflow}};
+  for(const [config,client] of [...sourcesFor(required),
+    [yamlPolicy({delivery:{jobs:["build"]}}),{delivery:{jobs:["feature:check"],workflow}}]]){
+    const run=(change={},confirmation)=>resolveSettings(config,undefined,{settings:{delivery:{...delivery,...change}}},
+      client,undefined,{proposalId:"example",confirmation});
+    const preview=run();
+    blocked(preview);
+    const digest=preview.ci.digest;
+    assert.deepEqual(ready(run({},digest)).settings.delivery,delivery);
+    for(const change of [{jobs:["build"]},{jobs:["feature:check"]},{workflow:{requireSuccessfulCI:false}}]){
+      const failure=run(change);
+      blocked(failure,"INVALID_SETTINGS");
+      assert.ok(failure.reasons[0].message.includes("constraints.delivery."));
+    }
+    blocked(run({jobs:["build","feature:check"]},digest));
+  }
+});
+
+test("03. Публичный расчёт применяет определения API и проверяет обязательные модули",()=>{
+  const declarations={checks:[{id:"lint",type:"unit",files:["src/a"]}],rules:[{id:"gate",checks:["lint"]}]};
+  const resolved=resolveSettings(project,undefined,{},undefined,"plan",{declarations});
+  assert.equal(ready(resolved).obligations.checks.find(row=>row.id==="lint").required,true);
+  const pinned={...project,trustedPolicy:"v1"};
+  for(const trustedPolicy of [undefined,"v2"])
+    assert.equal(resolveSettings(pinned,undefined,{},undefined,"plan",{trustedPolicy}).status,"UNKNOWN");
+  ready(resolveSettings(pinned,undefined,{},undefined,"plan",{trustedPolicy:"v1"}));
+  const external={...project,extensions:{required:["lint"]}};
+  assert.equal(resolveSettings(external,undefined,{}).status,"UNKNOWN");
+  const extensions={inspect:()=>({enabled:true}),authority:()=>({modules:[{id:"lint",version:"1"}]})};
+  const context={extensions,declarations};
+  const proof=resolveSettings(external,undefined,{},undefined,"plan",context);
+  ready(proof);
+  const authority={checkerVerified:true,dependenciesVerified:true,policyHash:proof.policyHash};
+  ready(resolveSettings(external,undefined,{},undefined,"plan",{...context,authority}));
+  extensions.authority=()=>({modules:[{id:"lint",version:"2"}]});
+  blocked(resolveSettings(external,undefined,{},undefined,"plan",{...context,authority}),"POLICY_CHANGED");
+});
+
+test("03. Согласие на восстановление прежней операции CI не переносится на другие действия",async()=>{
+  const {checkSavedCI}=await installedModule("application/core-ci");
+  const delivery={...stage,jobs:["build"]};
+  const {resolveCandidate}=await installedModule("kernel/settings");
+  const effective=ready(resolveCandidate(project,undefined,{settings:{delivery}}));
+  const stamp={project:"shop",id:"plan",generation:1,revision:1,store:"main",stateVersion:2};
+  const request={operationId:"old",digest:"a".repeat(64),expected:stamp};
+  const record={stamp,events:[{type:"prepare",snapshot:"saved"}],pending:[{request,events:[{type:"finish"}]}]};
+  const state={inspect:async()=>({status:"READY",value:record}),snapshot:async()=>({status:"READY",value:{choice:{effective}}})};
+  const options={config:project,state,policyHash:"b".repeat(64)};
+  const input={action:"recover",...request};
+  const challenge=await checkSavedCI(options,input);
+  blocked(challenge,"CORE_POLICY_MIGRATION_REQUIRED");
+  const consent={...input,ciConfirmation:challenge.ci.digest};
+  assert.equal(await checkSavedCI(options,{...consent}),undefined);
+  blocked(await checkSavedCI(options,{...consent,operationId:"another"}));
+  record.pending=[];
+  blocked(await checkSavedCI(options,consent));
 });

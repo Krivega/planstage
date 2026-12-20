@@ -74,8 +74,9 @@ export type CoreCheckSelectionMode = "focused" | "affected" | "stage" | "full" |
 export type VerificationScope = {mode?:"plan"|CoreCheckSelectionMode;focus?:string;unit?:string;selectionMode?:CoreCheckSelectionMode};
 type Creating = {action:"create"|"propose";id:string;graph?:StageGraphPatch;schema?:string;preset?:string;title?:string;goal?:string};
 type Existing = {id:string;expected:Stamp};
-export type CoreChange = {operationId?:string} & (
+export type CoreChange = {operationId?:string;ciConfirmation?:string} & (
   | {action:"policy";expectedVersion:number}
+  | (Existing & {action:"confirm-ci";expectedVersion:number})
   | Creating
   | {action:"attach";id:string;graph?:StageGraphPatch}
   | (Pick<RevisionInput,"id"|"expected"|"graph">&{action:"activate"})
@@ -94,7 +95,7 @@ export type CoreChange = {operationId?:string} & (
 declare const digestKind: unique symbol;
 export type CoreEventDigest = string & {readonly [digestKind]?: "event"};
 export type CoreRequestDigest = string & {readonly [digestKind]?: "request"};
-export type CoreRecovery = Pick<Request,"expected"|"operationId"> & {digest:CoreRequestDigest};
+export type CoreRecovery = Pick<Request,"expected"|"operationId"> & {digest:CoreRequestDigest;ciConfirmation?:string};
 export type CorePendingOperation =
   | (Pick<RegisterRequest,"expected"|"operationId"|"digest"> & {
       phase:"preparing"; action?:never; stage?:never; reference?:never;
@@ -104,7 +105,8 @@ export type CorePendingOperation =
     });
 export type CorePublicationKey = Pick<CoreRecovery,"operationId"|"digest"> & {sha256:string};
 export type CoreApplication = {operationId:string;digest:CoreRequestDigest} & (
-  | Exclude<CoreChange,{action:"claim"|"renew"|"release"|"begin"|"finish"|"progress"}>
+  | Existing & {action:"confirm-ci";expectedVersion:number;confirmation:CIContract}
+  | Exclude<CoreChange,{action:"confirm-ci"|"claim"|"renew"|"release"|"begin"|"finish"|"progress"}>
   | Existing & {action:"begin"|"finish"|"progress";unit:string;confirmation?:Fields}
   | Existing & {action:"claim"|"release"|"renew";unit:string}
 );
@@ -153,6 +155,10 @@ export interface CoreResult<Pending=Fields> extends Fields {
   operationId?:string;
   digest?:string;
   confirmation?:Fields;
+  policyHash?:string;
+  projectVersion?:number;
+  conditions?:string;
+  ci?:CIContract & {proposalId?:string;snapshot?:string;digest?:string};
   recovery?:CoreRecovery;
   retryHint?:string;
   stamp?:Stamp;
@@ -292,7 +298,26 @@ export interface IndependentReport extends ReviewTarget {
 /** Синхронное чтение проверенного средой отчёта. Идентификаторы авторов и проверяющих устойчивы между сеансами. */
 export type ReviewSource=(target:ReviewTarget)=>IndependentReport|undefined;
 
+export interface CIContract extends Fields {
+  contract:"source-sha-v1"; project:string; store:string; id:string;
+  generation:number; revision:number; policyHash:string; conditions:string;
+}
+export interface PolicyAuthority {
+  policyHash:string; checkerVerified:boolean; dependenciesVerified:boolean;
+}
+export type SettingsResolution = CoreOperationResult<EffectiveSettings> & {
+  policyHash?:string;
+  conditions?:string;
+  ci?:Omit<CIContract,"generation"|"revision"> & {proposalId:string;snapshot:string;digest:string};
+};
+export interface ResolutionContext {
+  proposalId?:string; confirmation?:string;
+  extensions?:CoreOptions["extensions"]; authority?:PolicyAuthority; store?:string; trustedPolicy?:string;
+  files?:Record<string,string>; declarations?:NonNullable<CoreOptions["policy"]>["declarations"];
+}
+
 export interface CoreOptions {
+  policyAuthority?:()=>PolicyAuthority|undefined;
   reviewSource?:ReviewSource;
   authorize?:never;
   publication?:PublicationClient; evidence?:Observation[];
@@ -395,7 +420,7 @@ type DeliverySettings = {
   provider?:"git"|"gitlab"|"github"|"manual"|"external"; server?:string; target?:string;
   epic?:string; stageTarget?:string; epicMerge?:"mr"|"git"|"none"; integrationRequired?:boolean;
   targets?:{id:string;required?:boolean}[]; groups?:string[][]; parts?:string[];
-
+  jobs?:string[]; workflow?:{requireSuccessfulCI:boolean};
 };
 interface ExecutionSettings {
   execution:{dependency:Dependency;size?:Partial<Record<UnitKind,SizeRule>>};
@@ -408,8 +433,9 @@ interface ExecutionSettings {
 type SettingsPatch = {[K in Exclude<keyof ExecutionSettings,"acceptance">]?:Partial<ExecutionSettings[K]>};
 export interface Constraints {
   allowedTypes?:WorkType[];
-  execution?:{size?:Partial<Record<UnitKind,HardLimit>>};
-  checks?:{rules?:CheckDefinition[]};
+  execution?:{size?:Partial<Record<UnitKind,HardLimit>>;dependency?:"delivered";stageDependency?:"delivered"};
+  checks?:{rules?:CheckDefinition[];policy?:ExecutionSettings["checks"]["policy"]};
+  delivery?:Partial<Pick<DeliverySettings,"strategy"|"provider"|"server"|"target"|"jobs"|"workflow">> & {directOnly?:true};
   review?:Reviews;
   complete?:{require?:Requirement[]};
 }
@@ -522,7 +548,7 @@ export interface RevisionSource {
   compareAndSwap(expected:string|null,next:{checksum:string; state:Fields}):AsyncValue<boolean>;
 }
 export interface StateProject {
-  version:number; policyRevision:number; policyHash:string; data:Fields;
+  version:number; policyRevision:number; policyHash:string; data:Fields; awaitingArchive?:Stamp[];
 }
 export interface StateProof {
   protocol?:Fields;
@@ -559,7 +585,9 @@ export interface StateClient {
   register(request:RegisterRequest):Promise<CoreOperationResult<Stamp>>;
   registration(key:ChangeKey,operationId:string):Promise<CoreOperationResult<{request:RegisterRequest;stamp:Stamp}>>;
   read(key:Key):Promise<CoreOperationResult<Stamp>>;
-  inspect(key:Key):Promise<CoreOperationResult<{projectVersion:number;stamp:Stamp;status:string;
+  confirmCI(request:{expected:Stamp;operationId:string;digest:string;expectedVersion:number;binding:CIContract},
+    verify:()=>CoreOperationResult<boolean>):Promise<CoreOperationResult<{stamp:Stamp;version:number;binding:CIContract}>>;
+  inspect(key:Key):Promise<CoreOperationResult<{projectVersion:number;stamp:Stamp;status:string;ciConfirmation?:CIContract;
     events:CoreEvent[];pending:Fields[];cancelled?:string[]}>>;
   start(request:Request,events:readonly CoreEvent[],verify?:()=>CoreOperationResult<boolean>,saved?:StateSnapshot):Promise<CoreOperationResult<Stamp>>;
   commit(request:Request,events:readonly CoreEvent[],proof?:StateProof, verify?:()=>CoreOperationResult<boolean>):Promise<CoreOperationResult<Stamp>>;

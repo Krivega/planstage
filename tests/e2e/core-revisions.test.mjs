@@ -96,6 +96,43 @@ test("N08 N13 stale policy, project CAS and A B A intent revisions",async()=>{
   assert.equal((await a.setPolicy(prev.version,digest("old"))).status,"BLOCKED");
 });
 
+test("CI confirmation binds a preview to one revision and advances only state versions",async()=>{
+  const {a,client,active,request,commit,digest,draft,event}=await setup();
+  const expected=await active();
+  const before=value(await a.inspect(expected));
+  const {policyHash,version:expectedVersion}=value(await a.project());
+  const binding={contract:"source-sha-v1",...key,generation:expected.generation,
+    revision:expected.revision,policyHash,conditions:digest("resolved")};
+  function preview(extra={}) {
+    const body={expected,operationId:"ci",expectedVersion,binding,...extra};
+    return {...body,digest:digest(body)};
+  }
+  const verify=()=>({status:"READY",value:true});
+  for(const patch of [{contract:"other"},{project:"other"},{store:"other"},{id:"other"},
+    {generation:2},{revision:2},{policyHash:digest("other")},{conditions:"invalid"}])
+    assert.equal((await a.confirmCI(preview({binding:{...binding,...patch}}),verify)).status,"BLOCKED");
+  assert.equal((await a.confirmCI({...preview(),digest:digest("wrong")},verify)).status,"BLOCKED");
+  assert.equal((await a.confirmCI(preview({expectedVersion:expectedVersion-1}),verify)).reasons[0].code,"STALE_PROJECT");
+  assert.equal((await a.confirmCI(preview(),()=>({status:"READY",value:false}))).status,"BLOCKED");
+  assert.deepEqual(value(await a.inspect(expected)),before);
+  const result=value(await a.confirmCI(preview(),verify));
+  const stamp={...expected,stateVersion:expected.stateVersion+1};
+  assert.deepEqual(result,{stamp,version:expectedVersion+1,binding});
+  assert.deepEqual(value(await client().confirmCI(preview(),()=>assert.fail())),result);
+  const changed=preview({binding:{...binding,conditions:digest("other")}});
+  assert.equal((await a.confirmCI(changed,verify)).reasons[0].code,"OPERATION_CONFLICT");
+  assert.equal((await a.confirmCI(preview({operationId:"stale",expectedVersion:result.version}),verify)).reasons[0].code,"STALE_REVISION");
+  assert.deepEqual(value(await a.inspect(stamp)),{...before,stamp,ciConfirmation:binding,projectVersion:result.version});
+  const next=value(await commit(a,request(stamp,"edit"),"revise",{intent:digest("new")}));
+  assert.equal(value(await a.inspect(next)).ciConfirmation,undefined);
+  const {snapshot,before:files,after}=await draft();
+  const req=request(next,"publish",{effect:{snapshot,before:files,after,external:true,paths:[path]}});
+  value(await a.start(req,[event(req,"deliver")]));
+  const pending=preview({expected:next,expectedVersion:value(await a.project()).version,
+    operationId:"next",binding:{...binding,revision:next.revision}});
+  assert.equal((await a.confirmCI(pending,verify)).reasons[0].code,"RECOVERY_REQUIRED");
+});
+
 test("registration pins exact bytes, manifests, binding and draft choice across generations",async()=>{
   const {a,client,f,localRevisionSource,request,commit,draft,digest}=await setup();
   const req=await draft();

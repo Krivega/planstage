@@ -380,7 +380,7 @@ function verifyDelivery(part,row,target,need) {
  * @returns {import('../types.js').CoreOperationResult<import('../types.js').DeliveryProof[]>} */
 export function verifyParts(parts,observations) {
   for(const part of parts) {
-    const legacy=policyMigration({delivery:part.rule},"settings")
+    const legacy=policyMigration({delivery:part.rule},"settings",false,false)
     if(legacy) return legacy
   }
   const reasons=[], proofs=[], used=new Set()

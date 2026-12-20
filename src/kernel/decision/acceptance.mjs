@@ -369,7 +369,7 @@ function extraConditions(plan,evidence,action,target,need) {
  * @param {import('../types.js').ReviewSource} [reviewSource]
  * @returns {import('../types.js').CoreResult} */
 export function evaluateOutcome(plan,evidence,action,reviewSource) {
-  const legacy=migration(plan)??migration({evidence})??savedMigration(plan)??policyMigration(plan?.settings,"settings",true)
+  const legacy=migration(plan)??migration({evidence})??savedMigration(plan)??policyMigration(plan?.settings,"settings",true,false)
   if(legacy) return legacy
   if(action==="accept") return obsolete("action.accept")
   if(action!=="complete") return failure("INVALID_ACTION")

@@ -70,16 +70,21 @@ const reviewRule=implementation=>(rule,p)=>{
   return true;
 };
 const review=fields({plan:reviewRule(false),implementation:reviewRule(true)});
-const constraints=fields({review,allowedTypes:list(workType),execution:fields({size:limits(hard)}),
-  checks:fields({rules:checks}),complete:requirements});
+const checkPolicy=one("explicit","adaptive","strict");
+const deliveryFields={strategy:one("none","plan","stage","group","incremental","manual"),
+  provider:one("git","gitlab","github","manual","external"),server:text,target:text,
+  jobs:list(text),workflow:fields({requireSuccessfulCI:flag},["requireSuccessfulCI"])};
+const constraints=fields({review,allowedTypes:list(workType),
+  execution:fields({size:limits(hard),dependency:one("delivered"),stageDependency:one("delivered")}),
+  delivery:fields({...deliveryFields,directOnly:one(true)}),
+  checks:fields({rules:checks,policy:checkPolicy}),complete:requirements});
 const route=["epic","stageTarget","epicMerge","integrationRequired"];
-const delivery={strategy:one("none","plan","stage","group","incremental","manual"),
-  provider:one("git","gitlab","github","manual","external"),server:text,target:text,epic:text,stageTarget:text,
+const delivery={...deliveryFields,epic:text,stageTarget:text,
   epicMerge:one("mr","git","none"),integrationRequired:flag,targets:rows({id:text,required:flag}),
   groups:list(list(validId,1),1),parts:list(validId,1)};
 const settings={
   execution:fields({dependency,size:limits(size)}),
-  checks:fields({policy:one("explicit","adaptive","strict"),verifyImplementation:flag,exactBuild:flag}),
+  checks:fields({policy:checkPolicy,verifyImplementation:flag,exactBuild:flag}),
   review:(v,p)=>v?.mode==="full"?fields({mode:one("full")})(v,p):review(v,p),
   delivery:fields(delivery),
   acceptance:fields({mode:one("none")}),
@@ -140,7 +145,7 @@ export function validateDeliverySettings(d) {
   need((d.strategy==="group")===!!d.groups && (d.strategy==="incremental")===!!d.parts,"settings.delivery.groups/parts");
   const branch=s=>s?.replace(/^refs\/heads\//,"");
   if(route.some(k=>k in d)){
-    need(d.strategy==="stage"&&d.epic&&branch(d.epic)===branch(d.stageTarget)&&branch(d.target)!==branch(d.epic)
+    need(d.strategy==="stage"&&d.epic&&d.epic===d.stageTarget&&branch(d.target)!==branch(d.epic)
       &&d.epicMerge,"settings.delivery.epicMerge");
     need(d.integrationRequired===undefined||d.integrationRequired===(d.epicMerge!=="none"),"settings.delivery.integrationRequired");
   }
@@ -238,17 +243,78 @@ function resolveReview(layers,obligations){
   return Object.keys(result).length?result:undefined;
 }
 
+// Сперва сверяем обязательные значения между собой. Несогласованность
+// двух источников нельзя маскировать первой же ошибкой в плане.
+function validateConstraints(graph,layers,origin){
+  const {execution,delivery}=graph.settings;
+  const mandatory=new Map();
+  const jobs=new Map();
+  let allowed,typesPath;
+  for(const [source,layer] of layers){
+    if(source==="plan") continue;
+    const prefix=source+".constraints.";
+    if(layer.allowedTypes){
+      origin("allowedTypes",source);
+      allowed=layer.allowedTypes.filter(type=>!allowed||allowed.includes(type));
+      const path=prefix+"allowedTypes";
+      need(allowed.length,typesPath?typesPath+" / "+path:path);
+      if(!layer.allowedTypes.includes(graph.type)||!typesPath) typesPath=path;
+    }
+    function requireField(key,value){
+      if(value===undefined) return;
+      origin(key,source);
+      const path=prefix+key,previous=mandatory.get(key);
+      need(!previous||previous.value===value,previous?.path+" / "+path);
+      mandatory.set(key,{path,value});
+    }
+    requireField("checks.policy",layer.checks?.policy);
+    requireField("execution.dependency",layer.execution?.dependency);
+    requireField("execution.stageDependency",layer.execution?.stageDependency);
+    for(const key of ["strategy","provider","server","target","directOnly"])
+      requireField("delivery."+key,layer.delivery?.[key]);
+    requireField("delivery.workflow.requireSuccessfulCI",layer.delivery?.workflow?.requireSuccessfulCI);
+    for(const [i,job] of (layer.delivery?.jobs??[]).entries()){
+      jobs.set(job,prefix+"delivery.jobs["+i+"]");
+      origin("delivery.jobs."+job,source);
+    }
+  }
+  need(!allowed||allowed.includes(graph.type),typesPath+" / graph.type");
+  for(const [key,{path,value}] of mandatory){
+    if(key==="execution.stageDependency"){
+      const stages=new Set(graph.units.filter(u=>u.kind==="stage").map(u=>u.id));
+      for(const [index,unit] of graph.units.entries()){
+        if(unit.kind!=="stage") continue;
+        for(const [i,dep] of (unit.dependsOn??[]).entries()){
+          if(!stages.has(dep.id??dep)) continue;
+          need((dep.condition??execution.dependency)===value,
+            path+" / graph.units["+index+"].dependsOn["+i+"]"+
+            (dep.condition?".condition":" / graph.settings.execution.dependency")+
+            " ("+unit.id+" → "+(dep.id??dep)+")");
+        }
+      }
+    }else if(key==="delivery.directOnly"){
+      need(!delivery.epic,path+" / graph.settings.delivery.epic");
+    }else{
+      const actual=key.split(".").reduce((row,k)=>row?.[k],graph.settings);
+      need(actual===value,path+" / graph.settings."+key);
+      if(key==="delivery.target")
+        need(delivery.epicMerge!=="none",path+" / graph.settings.delivery.epicMerge");
+    }
+  }
+  const selected=new Set(delivery.jobs);
+  for(const [job,path] of jobs) need(selected.has(job),path+" / graph.settings.delivery.jobs");
+}
+
 function obligationsFor(graph,layers,declared){
   const obligations={review:[],acceptance:[],complete:[],limits:{},checks:[],sources:{}};
   const rules=[...declared];
   function origin(key,source){
     (obligations.sources[key]??=[]).push(source);
   }
+  validateConstraints(graph,layers,origin);
   for(const row of declared) origin("checks."+row.id,"declarations");
   for(const row of graph.checks??[]) origin("checks."+row.id,"plan");
   for(const [source,layer] of layers){
-    if(layer.allowedTypes) origin("allowedTypes",source);
-    need(!layer.allowedTypes||layer.allowedTypes.includes(graph.type),source+".constraints.allowedTypes / type");
     for(const [kind,value] of Object.entries(layer.execution?.size??{})){
       if(value.mode==="hard"){
         obligations.limits[kind]=Math.min(obligations.limits[kind]??Infinity,value.limit);
@@ -273,6 +339,17 @@ function obligationsFor(graph,layers,declared){
   // или absenceCheck обязательно проверит compareDeltas перед активацией.
   const plan={...graph,requirements:graph.requirements?.filter(d=>d.operation!=="REMOVED"||d.absenceCheck)};
   const combined=planChecks({plan,checks:(graph.checks??[]).map(encode),rules:rules.map(encode)});
+  if(combined.conflictId){
+    const paths=[];
+    function locate(rows,path){
+      const index=rows?.findIndex(row=>row.id===combined.conflictId);
+      if(index>=0) paths.push(path+"["+index+"]");
+    }
+    locate(graph.checks,"graph.checks");
+    locate(declared,"declarations.checks");
+    for(const [source,layer] of layers) locate(layer.checks?.rules,source+".constraints.checks.rules");
+    need(false,paths.join(" / "),"CHECK_CONFLICT");
+  }
   if(combined.status!=="READY") return {status:combined.status,reasons:combined.reasons};
   obligations.checks=combined.selected.map(row=>{
     if(graph.settings.checks.policy==="strict") row.required=true;
@@ -284,9 +361,39 @@ function obligationsFor(graph,layers,declared){
 
 // Прочитанные определения не могут быть объявлены внутри YAML в обход проверок файлов.
 const definitions=new WeakMap();
-export function registerDeclarations(project,declared){
+export function registerDeclarations(project,rows,client,checkFile){
+  const checksById=new Map(),edges=new Map();
+  function add(kind,row,path) {
+    if(!record(row)||!validId(row.id)) throw Error(path);
+    const {id,...fields}=row;
+    if(edges.has(id)) throw Object.assign(Error(path+" — "+id),{code:"DECLARATION_CONFLICT"});
+    if(kind==="checks"){
+      edges.set(id,[]);
+      for(const file of fields.files??[]) checkFile?.(file);
+      checksById.set(id,{id,...fields});
+    }else{
+      if(Object.keys(fields).length!==1||!ids(fields.checks,path+".checks")||!fields.checks.length) throw Error(path);
+      edges.set(id,fields.checks);
+    }
+  }
+  for(const {kind,row,path} of rows) add(kind,row,path);
+  // Определения клиента уже прочитаны доверенным приложением. Они
+  // дополняют тот же граф, не могут заменять ID и менять пути проекта.
+  if(client!==undefined) {
+    if(!record(client)) throw Error("policy.declarations");
+    for(const [kind,rows] of Object.entries(client)) {
+      if(!["checks","rules"].includes(kind)||!Array.isArray(rows)) throw Error("policy.declarations."+kind);
+      for(const row of rows) add(kind,row,"policy.declarations."+kind);
+    }
+  }
+  if(cycles(edges).length) throw Object.assign(Error("declarations.rules"),{code:"DECLARATION_CYCLE"});
+  for(const refs of edges.values()) for(const id of refs){
+    if(!checksById.has(id)) throw Object.assign(Error(id),{code:"DECLARATION_DEPENDENCY"});
+    checksById.get(id).required=true;
+  }
+  const declared=[...checksById.values()];
   need(checks(declared,"declarations.checks"),"declarations.checks");
-  definitions.set(project,{digest:digest(project.declarations??{}),declared});
+  definitions.set(project,{digest:digest(project.declarations??{}),declared,client:digest([client])});
 }
 
 /**
@@ -297,7 +404,7 @@ export function registerDeclarations(project,declared){
  * @param {string} [planId]
  * @returns {import("./types.js").CoreOperationResult<import("./types.js").EffectiveSettings>}
  */
-export function resolveSettings(project,saved,patch={},client={},planId){
+export function resolveCandidate(project,saved,patch={},client={},planId){
   return resolve(project,saved,patch,client,graph=>validateStageGraph(graph,planId));
 }
 
@@ -321,6 +428,9 @@ function resolve(project,saved,patch,client,validate){
     return {status:"READY",value:structuredClone({graph,type:graph.type,settings,sources,obligations,
       coordination:project.coordination&&{leaseSeconds:1800,exclusivity:"task",...project.coordination}})};
   }catch(error){
+    const path=ciField(patch?.settings,"graph.settings")??ciField(saved?.settings,"saved.settings")??
+      (!saved?ciField(project?.defaults,"project.defaults"):undefined);
+    if(path && error.message==="settings.delivery.strategy") return requireCI(path);
     return {status:"BLOCKED",reasons:[{code:error.code??"INVALID_SETTINGS",message:error.message}]};
   }
 }
@@ -333,4 +443,57 @@ export function measureSize(effective,kind,actual,allowed){
   if(rule?.mode==="custom"&&allowed!==true) return fail("UNKNOWN","SIZE_CUSTOM");
   const warning=rule?.mode==="warn"&&(!count(actual)||actual>rule.limit);
   return {status:"READY",value:{warnings:warning?[count(actual)?"SIZE_LIMIT":"SIZE_UNKNOWN"]:[]}};
+}
+
+import {policyProof,checkAuthority,ciField,ciBinding,ciProposal,conditionsOf,requireCI} from "./policy.mjs";
+
+/**
+ * @param {import("./types.js").ProjectConfig} project
+ * @param {import("./types.js").StageGraph|undefined} saved
+ * @param {import("./types.js").StageGraphPatch} [patch]
+ * @param {import("./types.js").Constraints} [client]
+ * @param {string} [planId]
+ * @param {import("./types.js").ResolutionContext} [context]
+ * @returns {import("./types.js").SettingsResolution}
+ */
+export function resolveSettings(project,saved,patch={},client,planId,context={}) {
+  try {
+    return resolvePublic(project,saved,patch,client,planId,context);
+  } catch(error) {
+    return {status:"BLOCKED",reasons:[{code:error.code??"INVALID_SETTINGS",message:error.message}]};
+  }
+}
+
+function resolvePublic(project,saved,patch,client,planId,context) {
+  const store=context.store??"main";
+  if(project?.trustedPolicy && project.trustedPolicy!==context.trustedPolicy)
+    return {status:"UNKNOWN",reasons:[{code:"TRUSTED_POLICY_REQUIRED",message:"project.trustedPolicy"}]};
+  if(project?.extensions?.required?.some(id=>!context.extensions?.inspect(id)?.enabled))
+    return {status:"UNKNOWN",reasons:[{code:"EXTENSION_REQUIRED",message:"project.extensions.required"}]};
+  const prepared=definitions.get(project);
+  if(prepared && prepared.client!==digest([context.declarations]))
+    return {status:"UNKNOWN",reasons:[{code:"DECLARATION_REQUIRED",message:"policy.declarations"}]};
+  if(context.declarations!==undefined && !prepared && !project?.declarations) {
+    project={...project};
+    registerDeclarations(project,[],context.declarations);
+  }
+  const policyHash=policyProof({extensions:context.extensions,openSpec:{store:{id:store}},projectBinding:{files:context.files,trustedPolicy:context.trustedPolicy},
+    policy:{constraints:client,declarations:context.declarations}},project??{});
+  if("authority" in context) {
+    const refusal=checkAuthority({policyAuthority:()=>context.authority},policyHash);
+    if(refusal) return refusal;
+  }
+  const result=resolveCandidate(project,saved,patch,client,planId);
+  const path=ciField(patch?.settings,"graph.settings")??ciField(saved?.settings,"saved.settings")??
+    (!saved?ciField(project?.defaults,"project.defaults"):undefined);
+  if(result.status!=="READY") return result;
+  const effective=result.value;
+  const proof={policyHash,conditions:conditionsOf(effective)};
+  if(!ciField(effective.settings)) return {...result,...proof};
+  const subject=path??ciField(effective.settings);
+  if(!text(context.proposalId)) return requireCI(subject);
+  const binding=ciBinding({project:project.project,store,id:planId??context.proposalId},policyHash,effective);
+  const ci=ciProposal(binding,context.proposalId,{saved,patch});
+  if(context.confirmation!==ci.digest) return requireCI(subject,ci);
+  return {...result,...proof,ci};
 }

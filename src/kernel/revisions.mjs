@@ -26,7 +26,10 @@ const text=v=>typeof v==="string" && v.trim().length>0;
 const opId=v=>typeof v==="string" && /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,160}$/.test(v);
 const same=(a,b)=>digest(a)===digest(b);
 const change=({project,store,id})=>({project,store,id});
-const projectView=({version,policyRevision,policyHash,data})=>({version,policyRevision,policyHash,data});
+function projectView({version,policyRevision,policyHash,data,changes}) {
+  const awaitingArchive=Object.values(changes).filter(plan=>plan.archivePending).map(plan=>plan.stamp);
+  return {version,policyRevision,policyHash,data,...(awaitingArchive.length&&{awaitingArchive})};
+}
 const closed=plan=>["completed","cancelled","superseded"].includes(plan.status);
 
 function validPath(path) {
@@ -72,7 +75,7 @@ function checkedPlan(state,key) {
   const last=plan?.stamp.generation??0;
   if(plan) valid(Number.isSafeInteger(last) && last>0 && same(change(plan.stamp),change(key)));
   const registered=new Set();
-  for(const [domain,journal] of [["registration",state.registrations],["plan",state.plan],["lease",state.lease]]) {
+  for(const [domain,journal] of [["registration",state.registrations],["plan",state.plan],["lease",state.lease],["ci",state.ci??{}]]) {
     for(const [id,{stamp,request}] of Object.entries(journal)) {
       if(stamp.id!==key.id && request.expected.id!==key.id) continue;
       const generation=stamp.generation;
@@ -129,6 +132,33 @@ function register(state,req) {
   return stamp;
 }
 
+function confirmCI(state,request) {
+  const {expected,operationId,expectedVersion,binding}=request;
+  check(object(expected) && object(binding) && hash(binding.conditions) &&
+    request.digest===digest({expected,operationId,expectedVersion,binding}),"INVALID_CONFIRMATION");
+  const id=operationKey(expected,operationId,"ci");
+  const prior=state.ci?.[id];
+  if(prior) {
+    check(prior.request.digest===request.digest,"OPERATION_CONFLICT");
+    return prior.result;
+  }
+  const stamp=current(state,expected);
+  check(same(expected,stamp),"STALE_REVISION");
+  check(expectedVersion===state.version,"STALE_PROJECT");
+  check(same(binding,{contract:"source-sha-v1",...change(stamp),generation:stamp.generation,
+    revision:stamp.revision,policyHash:state.policyHash,conditions:binding.conditions}),"INVALID_BINDING");
+  check(!state.registry.pending,"REGISTRY_FROZEN");
+  check(!pendingConflict(state,expected),"RECOVERY_REQUIRED","UNKNOWN");
+  const plan=state.changes[expected.id];
+  check(["draft","active"].includes(plan.status)||plan.archivePending,"INVALID_PLAN_STATUS");
+  stamp.stateVersion++;
+  plan.stamp=stamp;
+  plan.ciConfirmation=binding;
+  const result={stamp,version:state.version+1,binding};
+  (state.ci??={})[id]={stamp,request,result};
+  return result;
+}
+
 const allowed={
   prepare:["preparing"],activate:["draft"],revise:["draft","active"],
   begin:["active"],finish:["active"],lease:["active"],complete:["active"],
@@ -158,6 +188,7 @@ function applyEvents(plan,stamp,events) {
     stamp.stateVersion++;
     const revision=revisionAfter(stamp,type,intent);
     if(revision!==stamp.revision) {
+      delete plan.ciConfirmation;
       stamp.revision=revision;
       stamp.intent=intent;
     }
@@ -761,6 +792,10 @@ export function createStateClient({root,project,store,source,shared=false,coordi
     list:()=>access(null,false,state=>Object.keys(state.changes).sort()),
     lookup:key=>access(key,false,state=>lookup(state,key)),
     register:req=>operation(req,register),
+    confirmCI:(req,verify)=>operation(req,confirmCI,undefined,undefined,()=>{
+      const guard=verify?.();
+      return guard?.status==="READY" && guard.value!==true?failure("INVALID_CONFIRMATION"):guard;
+    }),
     registration:(key,id)=>access(key,false,state=>{
       const row=state.registrations[operationKey(key,id,"registration")];
       check(row,"REGISTRATION_MISSING","UNKNOWN");

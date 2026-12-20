@@ -11,7 +11,7 @@ import {sha256} from "../kernel/hash.mjs";
 import {latestVerification} from "../kernel/events.mjs";
 import {coreEvent} from "../kernel/revisions.mjs";
 import {readBoundProject,policyProof} from "../kernel/project.mjs";
-import {resolveSettings} from "../kernel/settings.mjs";
+import {resolveCandidate as resolveSettings} from "../kernel/settings.mjs";
 import {bindTasks} from "../kernel/document.mjs";
 import {workIdentity,finishIdentity,holdsLease} from "../kernel/decision/authority.mjs";
 import {migration,savedMigration,obsolete} from "../kernel/migration.mjs";
