@@ -1,6 +1,11 @@
 import {realpathSync} from "node:fs";
 import {digest} from "./hash.mjs";
 
+// Транзакционный адаптер сам ведёт намерение и подтверждение для всей
+// транзакции, включая вложенные наблюдения времени во время prepare.
+const transactions=new WeakMap();
+export function registerTransactionalSource(source,backend) {transactions.set(source,backend);}
+
 const same=(a,b)=>digest(a)===digest(b);
 const number=n=>Number.isSafeInteger(n)&&n>=0;
 const text=v=>typeof v==="string"&&v.trim().length>0;
@@ -28,6 +33,12 @@ export async function withBoundSource(options,install,check,run) {
     const {id,address,generation}=initial;
     known(text(id)&&text(address)&&number(generation)&&generation>0);
     const key={project,store,id,address,generation};
+    const transaction=transactions.get(source);
+    if(transaction) {
+      known(install(key,false));
+      transaction.read();
+      return run(transaction);
+    }
     function identity() {
       const actual=source.identity();
       known(actual && text(actual.id)&&text(actual.address)&&number(actual.generation)&&number(actual.observed));

@@ -1,3 +1,4 @@
+import {configuredSqlite} from "../storage/core-sqlite.mjs";
 import {deliveryGuard} from "./core-delivery.mjs";
 import {refusalOf} from "../kernel/refusal.mjs";
 import {checkAuthority} from "../kernel/policy.mjs";
@@ -57,15 +58,32 @@ export function stateRefusal(options) {
   if("state" in options) return failure("INVALID_STATE_CLIENT","BLOCKED","Передайте source вместо state.");
 }
 
+// Настройка реестра использует те же ограничения клиента, что и обычная
+// операция, но не открывает локальное состояние при первом подключении.
+export function setupRegistry(root,mode,options) {
+  return configuredSqlite(root,mode,()=>{
+    const raw=read(root,configPath);
+    if(raw===null) return failure("PROJECT_MISSING","UNKNOWN");
+    const projectBinding=options.projectBinding??{root,store:root,project:parse(raw,{maxAliasCount:0}).project,projectHash:sha256(raw)};
+    if((options.project!==undefined&&options.project!==projectBinding.project)||
+      (projectBinding.storeId??"main")!=="main") return failure("PROJECT_BINDING");
+    const context={...options,root,projectBinding};
+    const config=readBoundProject(context,{root,store:options.openSpec?.store?.path??root,storeId:options.openSpec?.store?.id});
+    if(config.status!=="READY") return config;
+    return checkAuthority(context,policyProof(context,config.value));
+  });
+}
+
 // Без привязки от приложения доступен только простой локальный проект.
 // Требования к доверенной политике и внешним определениям не угадываем.
-export async function bind(options,input,method,makeState=createBoundStateClient) {
+export async function bind(options,input,method,makeState=createBoundStateClient,onClose) {
   const refusalState=stateRefusal(options);
   if(refusalState) return refusalState;
   const legacy=migration(options)??options.extensions?.migration??migration(input)??policyMigration(input.graph?.settings,"graph.settings")??
     policyMigration(options.policy?.constraints,"policy.constraints");
   if(legacy) return legacy;
-  const {root,project,source,shared,openSpec}=options;
+  const {root,project,shared,openSpec}=options;
+  let {source}=options;
   const raw=read(root,configPath);
   let local;
   try {local=raw===null?null:parse(raw,{maxAliasCount:0});}
@@ -102,6 +120,11 @@ export async function bind(options,input,method,makeState=createBoundStateClient
   if(changing&&!accepted) return failure("POLICY_UNCONFIRMED","UNKNOWN","Укажите действующий отпечаток политики в доверенном клиенте.");
   if(config.extensions?.required?.some(id=>!options.extensions?.inspect(id)?.enabled))
     return failure("EXTENSION_REQUIRED","UNKNOWN");
+  if(source===undefined&&(shared||config.coordination?.registry==="shared")&&onClose) {
+    const opened=valueOf(await configuredSqlite(root,"open"));
+    onClose(opened.close);
+    source=opened.source;
+  }
   const state=makeState({root,project:config.project,store:projectBinding.storeId??"main",
     coordination:accepted?accepted.coordination:config.coordination,source,shared,policyHash:accepted?accepted.policyHash:policyHash});
   if((config.coordination?.registry==="shared"||shared)&&!state.shared) return failure("STATE_UNAVAILABLE","UNKNOWN");
@@ -454,6 +477,7 @@ export function createCoreWithClient(options,makeState) {
   const local={id:userInfo().username,source:"local",session:randomUUID(),workspace:digest(options.root)};
   const base=copyCoreOptions(options);
   async function invoke(method,raw) {
+    let close;
     try {
       const legacy=migration(options)??migration(base)??migration(raw)??base.extensions?.migration;
       if(legacy) return reply(legacy);
@@ -467,7 +491,7 @@ export function createCoreWithClient(options,makeState) {
       if(input.action==="catalog") return reply(ready({operations:operationCatalog()}));
       if(input.action==="evaluate") return invoke("preview",input.request);
       const connected=base.extensions?connectProviders(singleObserver(base)):base;
-      const project=valueOf(await bind({...connected,actor:connected.actor??local},input,method,makeState));
+      const project=valueOf(await bind({...connected,actor:connected.actor??local},input,method,makeState,fn=>{close=fn}));
       // evaluate входит сюда как preview. При отсутствии сеанса сначала
       // возвращаем диагностику формата и привязки, не вызывая операцию.
       if(base[transientSession] && !connected.actor && !connected.identify &&
@@ -485,7 +509,7 @@ export function createCoreWithClient(options,makeState) {
       return reply(result,{action:input.action,id:input.id,operationId:input.operationId,...(apply&&{digest:input.digest})});
     } catch(error) {
       return reply(refusalOf(error)??failure("CORE_UNAVAILABLE","UNKNOWN","Не удалось подтвердить состояние проекта."));
-    }
+    } finally {close?.();}
   }
   return Object.freeze({read:(input={})=>invoke("read",input),preview:input=>invoke("preview",input),
     apply:input=>invoke("apply",input),recover:input=>invoke("recover",input)});

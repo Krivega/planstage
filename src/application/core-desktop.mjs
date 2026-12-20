@@ -348,7 +348,7 @@ const fields=(data,keys)=>Object.keys(data).every(key=>keys.includes(key));
 const response=result=>({nextActions:[],...result});
 export function clientTools(base,transient=false,makeState) {
   const {root,desktop:adapter}=base;
-  async function invoke(input,restoring=false) {
+  async function invoke(input,restoring=false,onClose) {
     if(!input||typeof input!=="object"||Array.isArray(input)) return invalid();
     const {tool,mode,id,unit,operationId}=input;
     if(operationId!==undefined&&(typeof operationId!=="string"||!(/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,160}$/).test(operationId))) return invalid();
@@ -366,7 +366,7 @@ export function clientTools(base,transient=false,makeState) {
     const phase=restoring?"recover":mode==="apply"?"apply":"preview";
     const action=restoring?"desktop":tool;
     const request={action,id,unit,operationId};
-    const bound=await bind(connected,request,phase,makeState);
+    const bound=await bind(connected,request,phase,makeState,onClose);
     if(bound.status!=="READY") return bound;
     const projectOptions=bound.value;
     const {project,projectHash}=projectOptions.projectBinding;
@@ -482,8 +482,10 @@ export function clientTools(base,transient=false,makeState) {
     return desktopTool({...scope,read:readSubject,authorize:grant,evaluate,validate,settingsRevision:projectHash});
   }
   async function run(input,recovery=false) {
-    try {return response(await withDesktopJournal(root,()=>invoke(structuredClone(input),recovery)));}
+    let close;
+    try {return response(await withDesktopJournal(root,()=>invoke(structuredClone(input),recovery,fn=>{close=fn})));}
     catch(error) {return response(refusalOf(error)??failure("CLIENT_UNAVAILABLE","UNKNOWN"));}
+    finally {close?.();}
   }
   return {tools:input=>run(input),recover:input=>run(input,true)};
 }

@@ -346,11 +346,12 @@ export function createClientWithFactory(options,makeState) {
 // После обрыва defer не вызываем release заново. Исход принадлежит
 // журналу реестра, а не журналу изменений плана.
 async function releaseOutcome(options,command,makeState) {
+  let close;
   try {
     const {expected,unit,operationId,leaseId,leaseGeneration}=command;
     const input={id:expected.id,action:"release",expected,unit,operationId};
     const connected=options.extensions?connectProviders(singleObserver(options)):options;
-    const bound=await bind(connected,input,"recover",makeState);
+    const bound=await bind(connected,input,"recover",makeState,fn=>{close=fn});
     if(bound.status!=="READY") return bound;
     const access=await accessFor(bound.value,input,"recover",expected);
     if(access.status!=="READY") return access;
@@ -362,5 +363,5 @@ async function releaseOutcome(options,command,makeState) {
     if(lease.action!=="release"||lease.leaseId!==leaseId||lease.leaseGeneration!==leaseGeneration||
       Object.keys(owner).some(key=>lease[key]!==owner[key])) return paused();
     return {version:1,status:"READY",reasons:[],nextActions:[],lease};
-  } catch {return paused();}
+  } catch {return paused();} finally {close?.();}
 }

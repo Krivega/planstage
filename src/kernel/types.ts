@@ -565,15 +565,24 @@ export interface SourcePoint {
 export interface BindingRecord extends SourceIdentity {
   project:string; store:string; roots:string[];
   point:SourcePoint; pending?:SourcePoint;
+  physical?:string; installing?:boolean;
 }
 /** Реализация установки. Записи синхронны и устойчивы до возврата из метода. */
 export interface TrustedBinding {
   exclusive<T>(run:()=>Promise<T>):Promise<T>;
+  /** Для прямого синхронного observeTime SQLite вне транзакции. */
+  exclusiveSync?<T>(run:()=>T):T;
   read():BindingRecord|null;
+  /** Устойчивая фиксация начала и завершения установки SQLite под exclusive. */
+  install?(record:BindingRecord):void;
   intent(next:SourcePoint):void;
   confirm(point:SourcePoint):void;
   /** Только независимое подтверждение, что прерванная запись не совершена. */
   reconcile?(record:BindingRecord):"absent"|undefined;
+}
+export interface SqliteConnection { source:RevisionSource; close():void }
+export interface SqliteAdoption {
+  stopped:true; backup:string; sha256:string; point:SourcePoint; roots:string[];
 }
 export interface RevisionSource {
   readonly binding:TrustedBinding;

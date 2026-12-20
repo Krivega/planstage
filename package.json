@@ -51,6 +51,7 @@
     "dist/storage/catalog.{js,d.ts}",
     "dist/validation/workspace.{js,d.ts}",
     "dist/storage/source.{mjs,d.mts}",
+    "dist/storage/core-sqlite*.{mjs,d.mts}",
     "dist/providers/github.{js,d.ts}",
     "dist/application/{change-provider,check-evidence}.{js,d.ts}",
     "integrations/{github-actions,gitlab-ci}/check.yml",

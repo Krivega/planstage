@@ -56,3 +56,5 @@ export {
   inspectContractLinks,
   confirmedDeletion,
 } from "./validation/contracts.mjs";
+
+export {openSqliteSource,adoptSqliteSource,sqliteBinding} from "./storage/core-sqlite.mjs";

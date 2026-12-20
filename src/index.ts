@@ -253,3 +253,5 @@ export type { CommitSeries, SeriesChallenge, SeriesVerifier, SeriesApproval } fr
 export * as gitlabDelivery from "./providers/gitlab-delivery.js";
 
 export * from "./providers/core-gitlab.js";
+
+export {openSqliteSource,adoptSqliteSource,sqliteBinding} from "./storage/core-sqlite.mjs";

@@ -576,6 +576,22 @@ function excludeHistory({base,name,identity},key,check) {
   }
 }
 
+// Принятие существующей базы проверяет все клоны до первого маркера.
+// Рабочие деревья одного клона разделяют блокировку режима.
+export function installSources(roots,key,check,setup) {
+  const areas=roots.map(revisionArea);
+  const bases=[...new Set(areas.map(a=>a.base))].sort();
+  function install(index) {
+    if(index<bases.length) return chooseMode({base:bases[index]},()=>install(index+1));
+    check(digest(roots.map(revisionArea))===digest(areas),"SOURCE_MISMATCH");
+    const installers=roots.map(root=>sourceInstallation(root,check));
+    for(const apply of installers) apply(key,false);
+    for(const apply of installers) apply(key,true,true);
+    setup();
+  }
+  install(0);
+}
+
 export function sourceInstallation(root,check) {
   const area=revisionArea(root);
   function verify(key) {
@@ -593,18 +609,23 @@ export function sourceInstallation(root,check) {
     excludeHistory(area,key,check);
     return {expected,missing:entries.filter((_,i)=>values[i]===null)};
   }
-  return (key,commit=true)=>{
-    if(!verify(key).missing.length || !commit) return;
-    chooseMode(area,()=>{
+  return (key,commit=true,locked=false)=>{
+    const initial=verify(key);
+    if(!commit) return initial.missing.length===0;
+    if(!initial.missing.length) return;
+    const write=()=>{
       check(digest(revisionArea(root))===digest(area),"SOURCE_MISMATCH");
       const {expected,missing}=verify(key);
+      // Сначала исключаем отложенную локальную запись. При сбое
+      // установки маркеры не разрешат начать с пустой истории.
       for(const [base,name] of missing) {
         const path=safe(base,name);
         mkdirSync(dirname(path),{recursive:true,mode:0o700});
         durable(path,expected);
         syncDirectory(dirname(path));
       }
-    });
+    };
+    return locked?write():chooseMode(area,write);
   };
 }
 

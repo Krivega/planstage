@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { parseArgs } from "node:util";
-import { copyCoreOptions, createPlanStageCore, stateRefusal, transientSession } from "../application/core.mjs";
+import { copyCoreOptions, createPlanStageCore, setupRegistry, stateRefusal, transientSession } from "../application/core.mjs";
 import { createCoreClient } from "../application/core-client.mjs";
 import { invalidInput, operationCatalog } from "../application/core-catalog.mjs";
 import { installation, refusal } from "../application/installation.js";
@@ -16,6 +16,7 @@ const trustHelp = "Критерии, правила архива, наблюде
 const operations = operationCatalog();
 const commands = kind => operations.filter(op => op.kind === kind).map(op => op.id).join("|");
 export const coreHelp = [
+  "planstage core registry-init|registry-bind --json (PLANSTAGE_REGISTRY_DIR)",
   "planstage core " + commands("read") + " [--json] < input.json",
   "planstage core " + commands("change") + " [--preview | --apply] [--json] < input.json",
   "planstage core recover [--json] < input.json",
@@ -90,6 +91,15 @@ export async function runCore(root, args, json, options = {}) {
   }
   let result, status, explanation;
   try {
+    if (action==="registry-init"||action==="registry-bind") {
+      if (!json||brief||args.length!==1||options.source!==undefined)
+        throw new InvalidCall("Используйте planstage core "+action+" --json без другого источника.");
+      const opened=await setupRegistry(root,action.slice(9),options);
+      try {
+        console.log(JSON.stringify({version:1,status:opened.status,reasons:opened.reasons??[],nextActions:[]}));
+        return opened.status==="READY"?0:opened.status==="BLOCKED"?1:2;
+      } finally {opened.value?.close();}
+    }
     if (!route) throw new InvalidCall("Неизвестная команда Core. Список команд — planstage core --help.");
     if (brief && (!canBrief || json || args.includes("--brief")))
       throw new InvalidCall("Используйте --brief один раз с core status или core attach без --json.");

@@ -6,6 +6,7 @@ import {overlappingPaths,publicationIdentity} from "./recovery.mjs";
 import {executableUnits} from "./document.mjs";
 import {cleanupLease,deferWork,checkRegistry,initialRegistry,registryView,leaseTransition,guardPlan,recordAttempts,policyTransition} from "./decision/registry.mjs";
 import {pathParts,safe} from "../config/roots.mjs";
+import {refusalOf} from "./refusal.mjs";
 import {withBoundSource} from "./source-binding.mjs";
 import {setTimeout as delay} from "node:timers/promises";
 import {journalOperation,localRevisionSource,LocalStateBusy,sourceInstallation} from "./store.mjs";
@@ -495,7 +496,7 @@ function clientFor(options,bound) {
   const context={
     check,current,shared:source!=null,
     cancelledDependencies,
-    caseSensitive:()=>caseSensitiveRoot(root)===true && (coordination?.registry==="local"||source?.caseSensitive===true),
+    caseSensitive:()=>caseSensitiveRoot(root)===true && (source?source.caseSensitive===true:coordination?.registry==="local"),
     settings:(state,link)=>snapshot(state,link).choice.effective?.coordination,
     completePaths:paths=>Array.isArray(paths)&&paths.length&&paths.every(path=>{
       try {return validPath(path)&&Boolean(safe(root,path));} catch {return false;}
@@ -518,7 +519,7 @@ function clientFor(options,bound) {
       if(bound && source) return await withBoundSource(options,sourceInstallation(root,check),check,process);
       return await process(backend);
     } catch(error) {
-      return error instanceof StateError?error.result:failure("STATE_UNAVAILABLE","UNKNOWN");
+      return error instanceof StateError?error.result:refusalOf(error)??failure("STATE_UNAVAILABLE","UNKNOWN");
     }
     async function process(backend) {
       for(let attempt=0;attempt<4;attempt++) {
