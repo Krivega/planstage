@@ -193,7 +193,7 @@ constraints:
 
 ### Технический долг Vinteo по условию поставки
 
-**Открыт в 0.16.0-beta.3. Исправление запланировано в 16 и 17.** Целевая граница ответственности сохраняется. PlanStage должен одинаково проверять объявленные ограничения при чтении графа, предварительном просмотре и записи через публичный API. Vinteo выбирает обязательные условия и значения по умолчанию в конфигурации. Автор плана выбирает допустимый маршрут поставки, а для конкретной задачи задаёт её зависимости и проверки.
+**Открыт в 0.16.0-beta.3. В исходниках Core добавлена проверка по плану 16. Переход Vinteo ожидает плана 17.** Целевая граница ответственности сохраняется. PlanStage должен одинаково проверять объявленные ограничения при чтении графа, предварительном просмотре и записи через публичный API. Vinteo выбирает обязательные условия и значения по умолчанию в конфигурации. Автор плана выбирает допустимый маршрут поставки, а для конкретной задачи задаёт её зависимости и проверки.
 
 В [пилоте Vinteo на b5c08708](https://git.vinteo.com/frontend/vinteo.frontend/-/blob/b5c08708e27fbb3c1f256c37149aab22b33b73da/scripts/core-policy.mjs) при `delivery.strategy: stage` требуется `delivered` как общее условие и для каждой прямой связи между этапами. Если S-02 зависит от S-01, нужно подтверждение поставки S-01 в выбранную цель этапа, например в эпик-ветку. S-03 без такой зависимости ждать S-01 по этому правилу не обязан. Нумерация не задаёт порядок. Задачи внутри этапа могут явно зависеть от `done`. При едином MR плана допускается `done` и между этапами, иначе ожидание общей поставки может создать цикл.
 
@@ -205,7 +205,7 @@ constraints:
 
 ### Обязательная поставка только при поставке этапов
 
-**Планируемый синтаксис.** В beta.3 не поддерживается. [План 16](superpowers/plans/2026-12-20-core-16-conditional-dependencies.md) добавит проверку в Core, [17](superpowers/plans/2026-12-20-core-17-vinteo-dependencies.md) проверит переход Vinteo, [18](superpowers/plans/2026-12-20-core-18-trusted-policy.md) отложен.
+**После beta.3.** В опубликованной beta.3 не поддерживается. [План 16](superpowers/plans/2026-12-20-core-16-conditional-dependencies.md) добавляет проверку в исходники Core, [17](superpowers/plans/2026-12-20-core-17-vinteo-dependencies.md) проверит переход Vinteo, [18](superpowers/plans/2026-12-20-core-18-trusted-policy.md) отложен.
 
 Для политики Vinteo задайте в проекте `constraints.execution.byDeliveryStrategy.stage` со значением `{dependency: delivered, stageDependency: delivered}`. В API тот же объект находится в `policy.constraints.execution.byDeliveryStrategy.stage`. [Полный пример YAML и точный контракт](superpowers/specs/2026-12-16-core-settings-design.md#условия-по-стратегии-поставки).
 
@@ -228,7 +228,7 @@ constraints:
 | `execution.size` | Жёсткий предел `hard` проверяется и при `warn` или `off` в плане. Из двух жёстких пределов действует меньший | Проект допускает 500 строк, план 300. При 301 строке нужно разделить работу |
 | `checks.rules` | Обязательные проверки добавляются к проверкам плана и требованиям `declarations.rules` | `required: false` в плане не отменяет обязательный тест проекта |
 | `review.plan`, `review.implementation` | Обязательное независимое ревью и [охват реализации](#review) | `implementation: {required: true, independent: true}` |
-| `execution.byDeliveryStrategy.stage` | [Цель 16](#обязательная-поставка-только-при-поставке-этапов). Условные требования к зависимостям | `{dependency: delivered, stageDependency: delivered}` |
+| `execution.byDeliveryStrategy.stage` | [После beta.3](#обязательная-поставка-только-при-поставке-этапов). Условные требования к зависимостям | `{dependency: delivered, stageDependency: delivered}` |
 | `execution.dependency`, `execution.stageDependency` | Условие по умолчанию и действующее условие каждой прямой связи между этапами проверяются отдельно | `stageDependency: delivered` |
 | `delivery` | Условия маршрута и выбранного CI | `target: next` |
 | `checks.policy`, `complete.require` | Режим проверок и дополнительные обязательства закрытия | `policy: explicit` |

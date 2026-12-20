@@ -107,7 +107,7 @@ export function singleObserver(options) {
 // Форматы OpenSpec. Авторитетная привязка и хеши приходят из подтверждённого снимка.
 import {realpathSync} from "node:fs";
 import {sha256} from "./hash.mjs";
-import {validateProjectConfig,validateSavedGraph,validateStageGraph,registerDeclarations} from "./settings.mjs";
+import {validateClientConstraints,validateProjectConfig,validateSavedGraph,validateStageGraph,registerDeclarations} from "./settings.mjs";
 
 function strictYaml(raw,path) {
   const doc=parseDocument(raw,{stringKeys:true,uniqueKeys:true});
@@ -170,6 +170,9 @@ export function readProjectConfig(root,expected,binding={root,store:root},client
 // Все границы записи и повторные чтения используют те же определения,
 // что и просмотр. YAML не содержит полномочий или параметров клиента.
 export function readBoundProject(options,binding=options.projectBinding) {
+  // Смена политики и подключение реестра могут выполняться без графа.
+  try { validateClientConstraints(options.policy?.constraints); }
+  catch(error) { return failure(error.code??"INVALID_SETTINGS","BLOCKED",error.message); }
   return readProjectConfig(options.root,options.projectBinding,binding,options.policy?.declarations);
 }
 

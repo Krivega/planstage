@@ -659,3 +659,79 @@ test("12. Полная проверка привязки разрешает пр
   blocked(readProjectConfig(root,host.projectBinding),"DECLARATION_DEPENDENCY");
   ready(readProjectConfig(root,host.projectBinding,undefined,host.policy.declarations));
 });
+
+const delivered={dependency:"delivered",stageDependency:"delivered"};
+const conditional=(stage=delivered)=>({execution:{byDeliveryStrategy:{stage}}});
+
+test("16. Условные ограничения выбираются по итоговой стратегии, включая эпик",()=>{
+  for(const [config,client] of sourcesFor(conditional())){
+    const graph=(strategy,dependency,dep)=>({settings:{execution:{dependency},delivery:{...stage,strategy}},units:stages(dep)});
+    const direct=resolveSettings(config,undefined,graph("stage","delivered","A"),client);
+    const saved=ready(direct).graph;
+    const epic={...stage,epic:"feature",stageTarget:"feature",epicMerge:"mr"};
+    ready(resolveSettings(config,saved,{settings:{delivery:epic}},client));
+    for(const delivery of [stage,epic]){
+      for(const patch of [{units:stages({id:"A",condition:"done"})},{units:stages(),settings:{execution:{dependency:"done"}}}]){
+        const result=resolveSettings(config,saved,{...patch,settings:{...patch.settings,delivery}},client);
+        blocked(result,"INVALID_SETTINGS");
+        assert.match(result.reasons[0].message,/execution.byDeliveryStrategy.stage/);
+      }
+    }
+    const plan=graph("plan","done","A");
+    plan.settings.closure={publication:"included"};
+    const single=resolveSettings(config,saved,plan,client);
+    ready(single);
+    assert.equal(single.policyHash,direct.policyHash);
+    blocked(resolveSettings(config,single.value.graph,{settings:{delivery:stage,closure:{publication:"local"}}},client));
+    const tasks=stages({id:"A",condition:"done"}).map(u=>({...u,kind:"task"}));
+    ready(resolveSettings(config,saved,{units:tasks},client));
+  }
+});
+
+test("16. YAML и API объединяют разные части правила, сохраняя происхождение",()=>{
+  const dep=conditional({dependency:"delivered"}),edge=conditional({stageDependency:"delivered"});
+  const run=(a,b,dependency,condition,delivery=stage)=>resolveSettings(yamlPolicy(a),undefined,
+    {settings:{delivery,execution:{dependency}},units:stages({id:"A",condition})},b);
+  for(const [a,b,source,other] of [[dep,edge,"project","client"],[edge,dep,"client","project"]]){
+    const valid=ready(run(a,b,"delivered","delivered"));
+    assert.deepEqual(valid.obligations.sources["execution.dependency"],[source]);
+    assert.deepEqual(valid.obligations.sources["execution.stageDependency"],[other]);
+    const general=run(a,b,"done","delivered"),explicit=run(a,b,"delivered","done");
+    for(const [r,origin,key] of [[general,source,"dependency"],[explicit,other,"stageDependency"]]){
+      blocked(r,"INVALID_SETTINGS");
+      assert.ok(r.reasons[0].message.includes(origin+".constraints.execution.byDeliveryStrategy.stage."+key));
+    }
+    assert.match(explicit.reasons[0].message,/B → A/);
+    const plain={execution:{dependency:"delivered"}};
+    const [left,right]=a===dep?[plain,b]:[a,plain];
+    const plan={...stage,strategy:"plan"};
+    ready(run(left,right,"delivered","done",plan));
+    blocked(run(left,right,"done","done",plan));
+    blocked(run(left,right,"delivered","done"));
+    ready(run(a,b,"done","done",plan));
+  }
+  ready(run(dep,{},"delivered","done"));
+  ready(run({},edge,"done","delivered"));
+  ready(resolveSettings(yamlPolicy(edge),undefined,{settings:{delivery:stage,execution:{dependency:"done"}},units:stages()}));
+  blocked(resolveSettings(yamlPolicy(edge),undefined,{settings:{delivery:stage,execution:{dependency:"done"}},units:stages("A")}));  ready(run({},{},"delivered","done"));
+  blocked(run({execution:delivered},{},"delivered","done",{...stage,strategy:"plan"}));
+  assert.notEqual(run(dep,{},"done","done",{...stage,strategy:"plan"}).policyHash,
+    run(edge,{},"done","done",{...stage,strategy:"plan"}).policyHash);
+});
+
+test("16. Закрытая форма проверяется даже для неактивной ветви",()=>{
+  const patch={settings:{delivery:{...stage,strategy:"plan"}}};
+  for(const byDeliveryStrategy of [null,[],{},false,{plan:delivered},{stage:delivered,extra:{}},
+    ...[{},null,[],false,{dependency:"done"},{stageDependency:"done"},{...delivered,size:{}}].map(stage=>({stage}))]){
+    const invalid={execution:{byDeliveryStrategy}};
+    assert.throws(()=>yamlPolicy(invalid));
+    blocked(resolveSettings(project,undefined,patch,invalid),"INVALID_SETTINGS");
+  }
+  blocked(resolveSettings({...project,defaults:conditional()},undefined,patch));
+  blocked(resolveSettings(project,undefined,{settings:conditional()}));
+});
+
+test("16. Проект без условных правил сохраняет отпечаток beta.3",()=>{
+  assert.equal(resolveSettings({version:4,project:"store"},undefined,{}).policyHash,
+    "faa0de2a43abdb1cf405cc910d09a5f01430ad47855f7a27e1d17be19e514546");
+});

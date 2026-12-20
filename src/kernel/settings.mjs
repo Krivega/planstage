@@ -77,8 +77,13 @@ const checkPolicy=one("explicit","adaptive","strict");
 const deliveryFields={strategy:one("none","plan","stage","group","incremental","manual"),
   provider:one("git","gitlab","github","manual","external"),server:text,target:text,
   jobs:list(text),workflow:fields({requireSuccessfulCI:flag},["requireSuccessfulCI"])};
+const requiredDependencies={dependency:one("delivered"),stageDependency:one("delivered")};
+const stageRequirements=fields(requiredDependencies);
+const byDeliveryStrategy=fields({
+  stage:(value,path)=>stageRequirements(value,path) && Object.keys(value).length>0
+},["stage"]);
 const constraints=fields({review,allowedTypes:list(workType),
-  execution:fields({size:limits(hard),dependency:one("delivered"),stageDependency:one("delivered")}),
+  execution:fields({size:limits(hard),...requiredDependencies,byDeliveryStrategy}),
   delivery:fields({...deliveryFields,directOnly:one(true)}),
   checks:fields({rules:checks,policy:checkPolicy}),complete:requirements});
 const route=["epic","stageTarget","epicMerge","integrationRequired"];
@@ -114,6 +119,10 @@ const graphShape={version:one(6),type:workType,settings:fields(settings),checks,
     assignee:validId,priority:Number.isSafeInteger,dependsOn:list((v,p)=>validId(v)||edge(v,p),0,v=>v.id??v)},["kind","criterion"]),
   requirements:rows({id:validId,area:path,name:text,rule:validId,operation:one("ADDED","MODIFIED","REMOVED","RENAMED"),
     units:ids,checks:ids,absenceCheck:validId,toName:text},["area","operation","rule","name"])};
+
+export function validateClientConstraints(client={}) {
+  need(constraints(client,"client.constraints"),"client.constraints");
+}
 
 export function validateProjectConfig(project) {
   checkMigration(migration(project)??policyMigration(project?.defaults,"project.defaults")??
@@ -309,16 +318,22 @@ function validateConstraints(graph,layers,origin){
       need(allowed.length,typesPath?typesPath+" / "+path:path);
       if(!layer.allowedTypes.includes(graph.type)||!typesPath) typesPath=path;
     }
-    function requireField(key,value){
+    function requireField(key,value,field=key){
       if(value===undefined) return;
       origin(key,source);
-      const path=prefix+key,previous=mandatory.get(key);
+      const path=prefix+field,previous=mandatory.get(key);
       need(!previous||previous.value===value,previous?.path+" / "+path);
       mandatory.set(key,{path,value});
     }
     requireField("checks.policy",layer.checks?.policy);
-    requireField("execution.dependency",layer.execution?.dependency);
-    requireField("execution.stageDependency",layer.execution?.stageDependency);
+    // Стратегия выбирает требования к готовому графу. В политике реестра
+    // остаются все ветви исходных ограничений, независимо от выбора плана.
+    const stage=delivery.strategy==="stage"?layer.execution?.byDeliveryStrategy?.stage:undefined;
+    for(const name of Object.keys(requiredDependencies)){
+      const key="execution."+name;
+      if(layer.execution?.[name]!==undefined) requireField(key,layer.execution[name]);
+      else requireField(key,stage?.[name],"execution.byDeliveryStrategy.stage."+name);
+    }
     for(const key of ["strategy","provider","server","target","directOnly"])
       requireField("delivery."+key,layer.delivery?.[key]);
     requireField("delivery.workflow.requireSuccessfulCI",layer.delivery?.workflow?.requireSuccessfulCI);
@@ -461,7 +476,7 @@ function resolve(project,saved,patch,client,validate){
   try{
     checkMigration(policyMigration(patch?.settings,"graph.settings")??policyMigration(client,"client.constraints"));
     validateProjectConfig(project);
-    need(constraints(client,"client.constraints"),"client.constraints");
+    validateClientConstraints(client);
     if(saved!==undefined) validateSavedGraph(saved);
     const {graph,sources}=compose(saved,project.defaults??{},patch);
     validate(graph);

@@ -201,3 +201,32 @@ test("02. Без источника API, CLI и UI показывают один
   }
   assert.equal((await ui.preview({...input,reviewSource:{verified:true}})).status,"BLOCKED");
 });
+
+test("16. UI и API проверяют условие черновика и вновь добавленные связи",async t=>{
+  const constraints={execution:{byDeliveryStrategy:{stage:{dependency:"delivered",stageDependency:"delivered"}}}};
+  const {options,api,put}=await catalog(t,{constraints});
+  const ui=await server(t,options);
+  const id="new-catalog";
+  const settings={delivery:{strategy:"stage",provider:"git",target:"main"}};
+  const propose={action:"propose",id,goal:"Новый каталог",graph:{settings}};
+  const denied=async(input,pattern)=>{
+    const direct=await api.preview(input);
+    assert.equal(direct.status,"BLOCKED");
+    assert.match(direct.reasons[0].message,pattern);
+    assert.deepEqual((await ui.preview(input)).reasons,direct.reasons);
+  };
+  await denied({action:"create",id,graph:{settings}},/byDeliveryStrategy.stage.dependency/);
+  await denied(propose,/byDeliveryStrategy.stage.dependency/);
+  settings.execution={dependency:"delivered"};
+  const draft=await call(api,propose);
+  const path="openspec/changes/"+id+"/";
+  put(path+"proposal.md","## Why\nНужен каталог\n");
+  put(path+"tasks.md","## 1. API\n- [ ] 1.1 Первый\n- [ ] 1.2 Второй\n");
+  const units=["A","B"].map(id=>({id,kind:"stage",paths:["src/"+id],criterion:"Works"}));
+  units[1].dependsOn=[{id:"A",condition:"done"}];
+  const prepare={action:"prepare-graph",id,expected:draft.stamp,graph:{units,noDeltaReason:"Internal change"}};
+  await denied(prepare,/stageDependency.*B → A/);
+  units[1].dependsOn=["A"];
+  assert.equal(ready(await ui.preview(prepare)).policyHash,ready(await api.preview(prepare)).policyHash);
+  await call(api,prepare);
+});

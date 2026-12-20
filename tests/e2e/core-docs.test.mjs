@@ -119,3 +119,16 @@ test("Пример восстановления получает исход "+ac
   const restore=example("","recoverSaved",pkg);
   assert.deepEqual(ready(await restore(open(),saved)).stamp,stamp);
 });
+
+test("16. Пример условной поставки из справочника работает при прямой записи",async t=>{
+  const [yaml]=codeBlocks("docs/core-configuration.ru.md","yaml").filter(text=>text.includes("byDeliveryStrategy:"));
+  const {root,put,pkg,request}=await catalog(t);
+  put(".planstage/core.yaml",yaml);
+  const api=pkg.createPlanStageCore({root});
+  request.graph.settings={delivery:{strategy:"stage",provider:"git",target:"main"}};
+  const refusal=await api.preview(request);
+  assert.equal(refusal.status,"BLOCKED");
+  assert.match(refusal.reasons[0].message,/byDeliveryStrategy.stage.dependency/);
+  request.graph.settings.execution={dependency:"delivered"};
+  await call(api,request);
+});

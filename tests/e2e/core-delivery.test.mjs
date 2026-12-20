@@ -137,3 +137,45 @@ test("05. Отзыв публикации после начала правки �
   control.merged=true;
   ready(await client.preview(input));
 });
+
+test("16. После finish проверка поставки обязательна для next, claim и begin",async t=>{
+  const constraints={execution:{byDeliveryStrategy:{stage:{dependency:"delivered",stageDependency:"delivered"}}}};
+  const {pkg,id,request,open,path,put,options}=await catalog(t,{coordination:{registry:"local",exclusivity:"task"}});
+  put(path+"tasks.md","## 1. API\n- [ ] 1.1 Первый\n- [ ] 1.2 Второй\n");
+  request.graph.units=["S-01","S-02"].map((id,i)=>({id,kind:"stage",criterion:"Works",paths:["src/"+i],
+    ...(i&&{dependsOn:["S-01"]})}));
+  request.graph.settings={execution:{dependency:"delivered"},delivery:{strategy:"stage",
+    provider:"gitlab",server,target:"main",epic:"epic",stageTarget:"epic",epicMerge:"mr"}};
+  options.finishFacts.criteria={"S-01":true,"S-02":true};
+  const control=transport(pkg);
+  const policy={constraints};
+  const api=open({policy,deliverySource:control.deliverySource});
+  const draft=await call(api,request);
+  const active=await call(api,{id,action:"activate",expected:draft.stamp});
+  const run=(action,expected,unit="S-01")=>call(api,{id,action,expected,unit});
+  await run("claim",active.stamp);
+  const started=await run("begin",active.stamp);
+  const {stamp:expected}=await run("finish",started.stamp);
+  const unit="S-02",claim={id,action:"claim",unit,expected},begin={...claim,action:"begin"};
+  const next={id,action:"next"};
+  const offline=open({policy});
+  for(const result of [await offline.read(next),await offline.preview(claim),await offline.preview(begin)]){
+    assert.notEqual(result.status,"READY");
+    assert.ok(result.reasons.some(r=>r.code.startsWith("DELIVERY")),JSON.stringify(result.reasons));
+  }
+  assert.equal(ready(await api.read(next)).choice.id,unit);
+  await call(api,claim);
+  const {operationId,digest}=ready(await api.preview(begin));
+  control.merged=false;
+  const refused=await api.apply({...begin,operationId,digest});
+  assert.notEqual(refused.status,"READY");
+  assert.ok(refused.reasons.some(r=>["MR_NOT_MERGED","DELIVERY_MISSING"].includes(r.code)),JSON.stringify(refused.reasons));
+  assert.deepEqual(ready(await api.read({id,action:"status"})).stamp,expected);
+  control.merged=true;
+  const resumed=await call(api,begin);
+  assert.equal(resumed.canEdit,true);
+  control.merged=false;
+  const revoked=await api.preview({action:"finish",id,unit,expected:resumed.stamp});
+  assert.notEqual(revoked.status,"READY");
+  assert.ok(revoked.reasons.some(r=>["MR_NOT_MERGED","DELIVERY_MISSING"].includes(r.code)),JSON.stringify(revoked.reasons));  assert.ok(control.calls.every(r=>r.part==="S-01"&&r.target==="epic"));
+});

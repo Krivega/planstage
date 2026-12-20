@@ -448,9 +448,18 @@ interface ExecutionSettings {
   complete?:{enabled?:boolean;require?:Requirement[];verifyBeforeReceipt?:boolean};
 }
 type SettingsPatch = {[K in Exclude<keyof ExecutionSettings,"acceptance">]?:Partial<ExecutionSettings[K]>};
+type RequiredDependencies =
+  | {dependency:"delivered";stageDependency?:"delivered"}
+  | {dependency?:"delivered";stageDependency:"delivered"};
+
 export interface Constraints {
   allowedTypes?:WorkType[];
-  execution?:{size?:Partial<Record<UnitKind,HardLimit>>;dependency?:"delivered";stageDependency?:"delivered"};
+  execution?:{
+    size?:Partial<Record<UnitKind,HardLimit>>;
+    dependency?:"delivered";
+    stageDependency?:"delivered";
+    byDeliveryStrategy?:{stage:RequiredDependencies};
+  };
   checks?:{rules?:CheckDefinition[];policy?:ExecutionSettings["checks"]["policy"]};
   delivery?:Partial<Pick<DeliverySettings,"strategy"|"provider"|"server"|"target"|"jobs"|"workflow">> & {directOnly?:true};
   review?:Reviews;

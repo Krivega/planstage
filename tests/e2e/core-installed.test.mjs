@@ -80,6 +80,16 @@ test("Строгий TypeScript-потребитель видит типы ве�
     import {runCoreCli, type RevisionSource, coreRecoveryKey, type CoreApplication, createPlanStageCore, createCoreClient, type CoreClient, createExtensions, type ExtensionByKind, type ExtensionInput, type CoreOptions, type CoreChange} from "planstage";
     import {type SqliteProjectContext,type SqliteAdoption,sqliteBinding,openSqliteSource,adoptSqliteSource} from "planstage";
     import type {WorkPlan,WorkFacts,SupplierPlan,CIContract} from "planstage";
+    const staged={dependency:"delivered",stageDependency:"delivered"} as const;
+    const constraint={execution:{byDeliveryStrategy:{stage:staged}}};
+    createPlanStageCore({root:".",policy:{constraints:constraint}});
+    createPlanStageCore({root:".",policy:{constraints:{execution:{byDeliveryStrategy:{stage:{stageDependency:"delivered"}}}}}});
+    // @ts-expect-error Условие не может быть пустым.
+    createPlanStageCore({root:".",policy:{constraints:{execution:{byDeliveryStrategy:{stage:{}}}}}});
+    // @ts-expect-error Ограничение не разрешает ослабление.
+    createPlanStageCore({root:".",policy:{constraints:{execution:{byDeliveryStrategy:{stage:{dependency:"done"}}}}}});
+    // @ts-expect-error Поддерживается только условие stage.
+    createPlanStageCore({root:".",policy:{constraints:{execution:{byDeliveryStrategy:{plan:staged}}}}});
     declare const supplier:WorkPlan, confirmation:CIContract;
     const upstream={...supplier,policyHash:confirmation.policyHash,ciConfirmation:confirmation} satisfies SupplierPlan;
     const inputs={suppliers:[supplier,{...supplier,policyHash:upstream.policyHash,ciConfirmation:confirmation,contracts:[{id:"api",units:["A"]}]}]} satisfies WorkFacts;
@@ -918,4 +928,89 @@ test("12. Установленный runCoreCli сохраняет ограни�
       PLANSTAGE_REGISTRY_DIR:join(temp,"reject12")}});
     assert.equal(JSON.parse(output).reasons[0]?.code,"PROJECT_BINDING",output);
   }
+});
+
+test("16. Прямой API пакета применяет правило проекта без обёртки",async t=>{
+  const constraints={execution:{byDeliveryStrategy:{stage:{dependency:"delivered",stageDependency:"delivered"}}}};
+  const {root,pkg,id,put,path,request,run}=await catalog(t,{constraints});
+  const api=pkg.createPlanStageCore({root});
+  put(path+"tasks.md","## 1. API\n- [ ] 1.1 Первый\n- [ ] 1.2 Второй\n");
+  request.graph.units=["S-01","S-02"].map((id,i)=>({id,kind:"stage",criterion:"Works",paths:["src/"+i],
+    ...(i&&{dependsOn:["S-01"]})}));
+  request.graph.settings={execution:{dependency:"delivered"},delivery:{strategy:"stage",provider:"git",target:"main"}};
+  const proposed=ready(await api.preview(request));
+  const before=snapshot(join(root,"openspec"));
+  const bad=structuredClone(request);
+  bad.graph.units[1].dependsOn=[{id:"S-01",condition:"done"}];
+  for(const refusal of [await api.preview(bad),await api.apply({...bad,operationId:proposed.operationId,digest:proposed.digest})]){
+    assert.equal(refusal.status,"BLOCKED");
+    assert.match(refusal.reasons[0].message,/stageDependency.*S-02 → S-01/);
+  }
+  const {action,...input}=bad;
+  const denied=run(["core",action,"--preview"],1,JSON.stringify(input));
+  assert.match(denied.reasons[0].message,/stageDependency.*S-02 → S-01/);
+  assert.deepEqual(snapshot(join(root,"openspec")),before);
+  assert.deepEqual(ready(await api.read({action:"list"})).plans,[]);
+  const attached=await call(api,request);
+  const writer=pkg.createPlanStageCore({root,archiveFacts:{required:true}});
+  const active=await call(writer,{id,action:"activate",expected:attached.stamp});
+  const history=async()=>ready(await api.read({id,action:"history"})).events;
+  const registry=async()=>{
+    const {now,...state}=ready(await api.read({id,action:"registry"})).registry;
+    return state;
+  };
+  const prior={files:snapshot(join(root,"openspec")),events:await history(),registry:await registry()};
+  const revise={action:"revise",id,expected:active.stamp,graph:{units:bad.graph.units}};
+  const rejected=await api.preview(revise);
+  assert.equal(rejected.status,"BLOCKED");
+  assert.match(rejected.reasons[0].message,/stageDependency.*S-02 → S-01/);
+  assert.deepEqual(ready(await api.read({id,action:"status"})).stamp,active.stamp);
+  assert.deepEqual({files:snapshot(join(root,"openspec")),events:await history(),registry:await registry()},prior);
+  const route=(expected,strategy,dependency)=>({id,expected,action:"revise",graph:{settings:{
+    delivery:{strategy,provider:"git",target:"main"},execution:{dependency}
+  }}});
+  const single=await call(writer,route(active.stamp,"plan","done"));
+  const conflict=await writer.preview(route(single.stamp,"stage","done"));
+  assert.equal(conflict.status,"BLOCKED");
+  assert.match(conflict.reasons[0].message,/byDeliveryStrategy.stage.dependency/);
+  const back=await call(writer,route(single.stamp,"stage","delivered"));
+  assert.equal(back.stamp.policyRevision,active.stamp.policyRevision);
+});
+
+test("16. Один реестр принимает stage → plan → stage и обнаруживает изменение неактивного правила",async t=>{
+  const constraints={execution:{byDeliveryStrategy:{stage:{dependency:"delivered",stageDependency:"delivered"}}}};
+  const {root,pkg,id,path,put,request,run}=await catalog(t,{constraints});
+  const open=()=>pkg.createPlanStageCore({root});
+  const ids=[id,"next-catalog","third-catalog"];
+  for(const name of ids.slice(1)) cpSync(join(root,path),join(root,"openspec/changes",name),{recursive:true});
+  const config={version:4,project:"store",constraints};
+  const stamps=new Map(),hashes=new Set();
+  for(const name of ids){
+    const strategy=name===ids[1]?"plan":"stage";
+    const settings={execution:{dependency:strategy==="stage"?"delivered":"done"},delivery:{strategy,provider:"git",target:"main"}};
+    const graph={...request.graph,settings};
+    const input={...request,id:name,graph};
+    const ci=ready(pkg.corePlanning.resolveSettings(config,undefined,graph,undefined,name));
+    const cli=run(["core","attach","--preview"],0,JSON.stringify({id:name,graph}));
+    const preview=ready(await open().preview(input));
+    const {digest,operationId,policyHash}=preview;
+    hashes.add(policyHash);
+    assert.equal(cli.policyHash,policyHash);
+    assert.equal(ci.policyHash,policyHash);
+    assert.deepEqual(cli.effective,JSON.parse(JSON.stringify(preview.effective)));
+    if(strategy==="plan"){
+      put(".planstage/core.yaml",JSON.stringify({...config,constraints:{execution:{byDeliveryStrategy:{stage:{dependency:"delivered"}}}}}));
+      const stale=await open().apply({...input,operationId,digest});
+      put(".planstage/core.yaml",JSON.stringify(config));
+      assert.equal(stale.reasons[0].code,"POLICY_CHANGED");
+      assert.deepEqual(ready(await open().read({action:"list"})).plans.map(p=>p.id),[id]);
+    }
+    const result=ready(await open().apply({...input,operationId,digest}));
+    assert.equal(result.stamp.policyRevision,1);
+    stamps.set(name,result.stamp);
+    const key=pkg.coreRecoveryKey({...input,operationId,digest},ready(await open().read({id:name,action:"history"})));
+    assert.deepEqual(ready(await open().recover(key)).stamp,result.stamp);
+  }
+  assert.equal(hashes.size,1);
+  for(const [id,stamp] of stamps) assert.deepEqual(ready(await open().read({id,action:"status"})).stamp,stamp);
 });

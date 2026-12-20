@@ -75,6 +75,8 @@ export function setupRegistry(root,mode,options) {
     if((options.project!==undefined&&options.project!==projectBinding.project)||
       (projectBinding.storeId??"main")!=="main") return failure("PROJECT_BINDING");
     const context={...options,root,projectBinding};
+    const legacy=migration(context);
+    if(legacy) return legacy;
     const config=readBoundProject(context,{root,store:options.openSpec?.store?.path??root,storeId:options.openSpec?.store?.id});
     if(config.status!=="READY") return config;
     const hash=policyProof(context,config.value);

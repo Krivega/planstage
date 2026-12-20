@@ -503,3 +503,14 @@ for(const action of ["attach","activate"]) test("Потерянный ответ
   assert.deepEqual(await fresh.read({action:"history",id}),history);
   assert.deepEqual(snapshot(root),recorded);
 });
+
+test("16. Прерванное действие нельзя восстановить под изменённым условным правилом",async t=>{
+  const {b,req,state,read,original}=await interrupt(t,"before");
+  const policy={constraints:{execution:{byDeliveryStrategy:{stage:{dependency:"delivered"}}}}};
+  fail(await reconcile(req,{...b,policy}),"BLOCKED","POLICY_CHANGED");
+  assert.equal(ready(await state.inspect(req.expected)).pending.length,1);
+  assert.deepEqual(ready(await state.read(req.expected)),req.expected);
+  assert.deepEqual(read(b),Buffer.from(original));
+  ready(await reconcile(req,b));
+  assert.equal(ready(await state.inspect(req.expected)).pending.length,0);
+});

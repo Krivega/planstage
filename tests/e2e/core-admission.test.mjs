@@ -1,3 +1,4 @@
+import {installedModule} from "../helpers/openspec.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {catalog,ready,snapshot,call} from "../helpers/core-public.mjs";
@@ -224,4 +225,26 @@ test("03. Новые требования не отрезают путь к ар
   const result=await proposed.preview({action:"policy",expectedVersion:version});
   assert.equal(result.reasons[0].code,"CANCELLATION_ARCHIVE_REQUIRED");
   await call(api,{action:"archive",id,expected:cancelled.stamp});
+});
+
+test("16. Смена политики и чтение отклоняют ошибочное правило клиента до записи в реестр",async t=>{
+  const {request,api,open}=await catalog(t);
+  await call(api,request);
+  const {policy}=ready(await api.read({action:"settings"}));
+  const invalid=open({acceptedPolicy:{policyHash:policy.policyHash},
+    policy:{constraints:{execution:{byDeliveryStrategy:{stage:{}}}}}});
+  for(const result of [await invalid.preview({action:"policy",expectedVersion:policy.version}),
+    await invalid.read({action:"settings"})]){
+    assert.equal(result.status,"BLOCKED");
+    assert.equal(result.reasons[0].code,"INVALID_SETTINGS");
+    assert.match(result.reasons[0].message,/client.constraints.execution.byDeliveryStrategy.stage/);
+  }
+  assert.deepEqual(ready(await api.read({action:"settings"})).policy,policy);
+});
+
+test("16. При подключении реестра сохраняется диагностика устаревших правил",async t=>{
+  const {setupRegistry}=await installedModule("application/core");
+  const {root,options}=await catalog(t);
+  const policy={constraints:{review:{rules:[]}}};
+  for(const mode of ["init","bind"]) blocked(setupRegistry(root,mode,{...options,policy}),"policy.constraints.review.rules");
 });
