@@ -126,14 +126,19 @@ async function currentJobs(api:GitLabObservationTransport,pipeline:GitLabPipelin
     known(result.rows.length && result.next===page+1 && attempts.size<total,"CI_INCOMPLETE");
   }
   const rows=[...attempts.values()];
-  const jobs=[...new Set(names)].map(name=>{
+  const jobs:GitLabJob[]=[];
+  let missing=false,ambiguous=false;
+  for(const name of new Set(names)) {
     const history=rows.filter(job=>job.name===name);
-    requireMatch(history.length,"JOB_REQUIRED");
     const current=history.filter(job=>!job.retried);
-    known(current.length===1 && history.every(job=>job.id<=current[0]!.id),"CI_AMBIGUOUS");
-    return current[0]!;
-  });
+    if(!history.length) missing=true;
+    else if(current.length!==1 || history.some(job=>job.id>current[0]!.id)) ambiguous=true;
+    else jobs.push(current[0]!);
+  }
+  // Доказанный провал имеет приоритет над неопределённостью другого задания.
   for(const job of jobs) rejectFailure(job.status);
+  requireMatch(!missing,"JOB_REQUIRED");
+  known(!ambiguous,"CI_AMBIGUOUS");
   return jobs.map(({name,input,status})=>({name,revision:input,passed:success(status)}));
 }
 

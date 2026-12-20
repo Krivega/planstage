@@ -396,6 +396,28 @@ function verifyDelivery(part,row,target,need) {
   checkDeliveryHead(rule,row,own(part.heads,target),need)
 }
 
+// Один MR не может подтверждать разные цели или части. Повторный
+// обход того же основания через другую зависимость допустим.
+function sharedMR(seen,{source,server,project,id},owner) {
+  if(source!=='gitlab' || !text(server) || !text(id)) return false
+  const key=digest([source,server,project,id])
+  if(seen.has(key)) return seen.get(key)!==owner
+  seen.set(key,owner)
+  return false
+}
+
+export function sharedGitLab(parts,observations,seen=new Map()) {
+  if(!Array.isArray(observations)) return false
+  for(const row of observations) {
+    if(row?.kind!=='delivery' || row.superseded || row.source!=='gitlab') continue
+    const part=parts.find(p=>p.id===row.part && p.targets.includes(row.target))
+    if(!part) continue
+    const owner=digest([part.basis,part.id,row.target])
+    if(sharedMR(seen,{...row,project:row.project??part.project},owner)) return true
+  }
+  return false
+}
+
 /** @param {import('../types.js').BoundDeliveryPart[]} parts
  * @param {import('../types.js').Observation[]} observations
  * @returns {import('../types.js').CoreOperationResult<import('../types.js').DeliveryProof[]>} */
@@ -405,6 +427,7 @@ export function verifyParts(parts,observations) {
     if(legacy) return legacy
   }
   const reasons=[], proofs=[], used=new Set()
+  if(sharedGitLab(parts,observations)) reasons.push({status:'BLOCKED',code:'SHARED_DELIVERY',message:'GitLab'})
   const records=Array.isArray(observations)?observations.filter(r=>r?.kind==='delivery' && !r.superseded):[]
   for (const part of parts) {
     for (const target of part.targets.length?part.targets:[undefined]) {
@@ -536,11 +559,17 @@ function inspectResult(supplier,id,reviewSource,context) {
   return node
 }
 
-export function dependencyDeliveries(plan,edges,reviewSource,context=dependencyContext(plan)) {
+export function dependencyDeliveries(plan,edges,reviewSource,{context=dependencyContext(plan),seen=new Map()}={}) {
   const deliveries=new Map(), reasons=[], proofs=[]
   const visiting=new Set(), checked=new Set()
   const fail=(status,code,id)=>reasons.push({status,code,message:id,target:id})
   const unknown=id=>fail('UNKNOWN','DEPENDENCY_UNKNOWN',id)
+
+  function publication({stamp,planPublication}) {
+    if(planPublication && sharedMR(seen,{...planPublication,project:stamp.project},waitKey(stamp)))
+      fail('BLOCKED','SHARED_DELIVERY',stamp.id)
+  }
+  publication(plan)
 
   function result(supplier,id) {
     const node=inspectResult(supplier,id,reviewSource,context)
@@ -570,6 +599,9 @@ export function dependencyDeliveries(plan,edges,reviewSource,context=dependencyC
     if(!Array.isArray(supplier?.effective?.graph?.units) || !supplier.effective.settings || !supplier.progress ||
        supplier.stamp.revision!==to.revision || !Array.isArray(supplier.waits?.edges))
       return fail('UNKNOWN',condition==='delivered'?'DELIVERY_UNKNOWN':'DEPENDENCY_UNKNOWN',to.id)
+    publication(supplier)
+    if(supplier!==plan && supplier.planPublication?.source==='gitlab' && !deliveries.has(supplier))
+      deliveries.set(supplier,new Map())
     const {graph}=supplier.effective
     if(['cancelled','superseded'].includes(supplier.status)) return fail('BLOCKED','DEPENDENCY_CANCELLED',to.id)
     if(!['requirement','contract','plan'].includes(to.kind) &&
@@ -597,11 +629,20 @@ export function dependencyDeliveries(plan,edges,reviewSource,context=dependencyC
         for (const reason of refusal.reasons) fail(refusal.status,reason.code,part.id)
     }
     const token=digest([supplier.stamp,parts])
-    if(!context.proofs.has(token)) context.proofs.set(token,
-      verifyParts(bindParts({...supplier,now:plan.now},parts),supplier.facts?.evidence))
-    const proof=context.proofs.get(token)
+    const rows=supplier.facts?.evidence
+    if(!context.proofs.has(token)) {
+      const bound=bindParts({...supplier,now:plan.now},parts)
+      context.proofs.set(token,{bound,proof:verifyParts(bound,rows)})
+    }
+    const {bound,proof}=context.proofs.get(token)
+    // Кэш проверок общий для кандидатов, набор MR свой у каждого решения.
+    if(sharedGitLab(bound,rows,seen) && !proof.reasons?.some(r=>r.code==='SHARED_DELIVERY')) fail('BLOCKED','SHARED_DELIVERY',supplier.stamp.id)
     if (proof.status!=='READY') reasons.push(...proof.reasons.map(r=>({...r,status:r.status??proof.status})))
-    else proofs.push({stamp:supplier.stamp,deliveries:proof.value})
+    else {
+      const {stamp,planPublication}=supplier
+      const {source,server,id}=planPublication??{}
+      proofs.push({stamp,deliveries:proof.value,...(source==='gitlab' && {planPublication:{source,server,id}})})
+    }
   }
   return reasons.length?{status:reasons.some(r=>r.status==='BLOCKED')?'BLOCKED':'UNKNOWN',reasons}:
     {status:'READY',value:proofs}
@@ -617,12 +658,26 @@ export function externalResults(plan) {
 
 export function externalBlocks(plan) {
   const blocked=new Map(plan.reviewBlocks),context=dependencyContext(plan)
+  const byUnit=new Map()
   for(const edge of externalResults(plan)) {
-    const verdict=dependencyDeliveries(plan,[edge],plan.reviewSource,context)
-    if(verdict.status==='READY') continue
     const roots=edge.from.kind==='plan'?plan.units:waitUnits(plan,edge.from)
-    for(const root of roots) for(const unit of descendants(plan,root.id))
-      if(blocked.get(unit.id)?.status!=='BLOCKED') blocked.set(unit.id,verdict)
+    for(const root of roots) for(const unit of descendants(plan,root.id)) {
+      if(!byUnit.has(unit.id)) byUnit.set(unit.id,new Set())
+      byUnit.get(unit.id).add(edge)
+    }
+  }
+  // Совмещаем местные и внешние основания только для одного
+  // потребителя. Независимые соседи не участвуют в его решении.
+  const local=waitKey(plan.stamp)
+  for(const edge of plan.waits?.edges??[]) {
+    if(!byUnit.size || waitKey(edge.from.key)!==local || waitKey(edge.to.key)!==local ||
+       !['done','delivered'].includes(edge.condition)) continue
+    const roots=edge.from.kind==='plan'?plan.units:waitUnits(plan,edge.from)
+    for(const root of roots) for(const unit of descendants(plan,root.id)) byUnit.get(unit.id)?.add(edge)
+  }
+  for(const [id,edges] of byUnit) {
+    const verdict=dependencyDeliveries(plan,edges,plan.reviewSource,{context})
+    if(verdict.status!=='READY' && blocked.get(id)?.status!=='BLOCKED') blocked.set(id,verdict)
   }
   return blocked
 }

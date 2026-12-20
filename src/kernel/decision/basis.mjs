@@ -1,4 +1,4 @@
-import { branchRef } from "./git.mjs"
+import { branchRef, sharesArchiveCommit } from "./git.mjs"
 import { syncStatus } from '../planning/preparation.mjs'
 import { digest } from '../hash.mjs'
 import { descendants, acceptanceScope, changeApproval, compareDecisionTimes, matchesChange, hash, outcome, own, policyIdentity, sameScope, text, validApprovalFields, validTime } from './common.mjs'
@@ -425,6 +425,14 @@ export function preservedDeliveries(initial,current,route,publication,rule,corre
   const carrier=proof=>joint && proof.part===route.carrier && proof.target===route.target
   const original=joint && {id:route.provider==='mr'?String(publication.iid):
     route.provider==='git'?publication.input:publication.reference,input:publication.input}
+  if(route.mode==='mr' || route.provider==='mr') {
+    const shared=proof=>proof?.source==='gitlab' && proof.server===publication.server &&
+      proof.id===String(publication.iid)
+    for(const basis of [initial,current]) for(const dependency of basis.dependencies??[]) {
+      if(dependency.stamp.project===publication.project &&
+        (shared(dependency.planPublication) || dependency.deliveries.some(shared))) return false
+    }
+  }
   let replaced=false,found=false
   for(const proof of current.deliveries) {
     const {part,target}=proof
@@ -440,7 +448,11 @@ export function preservedDeliveries(initial,current,route,publication,rule,corre
           proof.sourceBranch && (!publication.source || branchRef(proof.sourceBranch)!==branchRef(publication.source)))) return false
     } else if(!prior) {
       // Дополнительные цели единой поставки подтверждаются самостоятельно.
-      if(!joint || part!==route.carrier || delayed && !corrected && !matches(proof,delayed)) return false
+      if(!joint || part!==route.carrier) return false
+      if(delayed && !corrected) {
+        if(!matches(proof,delayed) || delayed.source && delayed.source!==proof.source) return false
+        if(proof.source==='gitlab' && proof.server!==(delayed.server??rule.server)) return false
+      }
     } else if(!corrected && digest(identity(prior))!==digest(identity(proof))) return false
     if(corrected) {
       const previous=shared?original:prior??delayed
@@ -454,7 +466,7 @@ export function preservedDeliveries(initial,current,route,publication,rule,corre
         rule.exactHead && proof.output!==publication.head)) return false
     if(!shared && (route.mode==='mr' || route.provider==='mr') &&
         proof.server===publication.server && proof.id===String(publication.iid)) return false
-    if(!shared && [proof.input,proof.output].includes(publication.merge)) return false
+    if(!shared && sharesArchiveCommit(proof,publication)) return false
   }
   return (!joint || found) && (!correction || replaced) && initial.deliveries.every(
     p=>current.deliveries.some(q=>p.part===q.part && p.target===q.target))

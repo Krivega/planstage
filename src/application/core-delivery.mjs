@@ -135,17 +135,19 @@ export async function observeDeliveries(options,plan,purpose,recordIntegrated) {
   const parts=bindParts(plan,requiredParts(plan,all));
   // Закрепляем только подтверждённую интеграцию. Отсутствие или сбой
   // CI не отменяет слияние, но по-прежнему запрещает закрытие.
-  async function remember(part,target,head,rows) {
+  const pending=[],observed=[];
+  function remember(part,target,head,rows) {
     if(!recordIntegrated || !rule.targets?.some(t=>t.id===target && t.afterIntegration && t.required)) return;
     const scoped={...part,targets:[target],heads:{[target]:head},materials:undefined};
     const verified=verifyParts([scoped],rows);
     if(verified.status!=="READY" && !verified.reasons.every(r=>/^(JOB|PIPELINE)_/.test(r.code))) return;
     const row=rows.find(r=>r?.kind==="delivery" && !r.superseded && r.part===part.id && r.target===target);
-    if(row?.integrated===true) await recordIntegrated(part.id,target,row);
+    if(row?.integrated===true) pending.push({part:part.id,target,row});
   }
   if(!options.deliverySource) {
     for(const part of parts) for(const target of part.targets)
-      await remember(part,target,options.outcomeFacts?.targetHeads?.[target]??part.heads?.[target],options.evidence??[]);
+      remember(part,target,options.outcomeFacts?.targetHeads?.[target]??part.heads?.[target],options.evidence??[]);
+    if(pending.length) await recordIntegrated(pending,parts,options.evidence);
     return;
   }
   const successful=[];
@@ -157,7 +159,12 @@ export async function observeDeliveries(options,plan,purpose,recordIntegrated) {
       const request=requestFor(plan,part,target);
       const result=await read(options,request);
       const integrated=result.status==="READY"?result.value:result.integrated;
-      if(integrated?.observation) await remember(part,target,integrated.head,[integrated.observation]);
+      if(integrated?.observation) {
+        const row=integrated.observation;
+        if(row.part!==part.id || row.target!==target) throw new CoreRefusal(failure("DELIVERY_MISMATCH"));
+        observed.push(row);
+        remember(part,target,integrated.head,[row]);
+      }
       if(result.status!=="READY") delete result.integrated;
       if(result.status!=="READY") {
         if(deliveryFailures[part.id]?.status!=="BLOCKED") deliveryFailures[part.id]=result;
@@ -171,6 +178,7 @@ export async function observeDeliveries(options,plan,purpose,recordIntegrated) {
       successful.push({request,hash:fingerprint(result.value)});
     }
   }
+  if(pending.length) await recordIntegrated(pending,parts,observed);
   const failures=Object.values(deliveryFailures);
   if(all && failures.length) throw new CoreRefusal(failures.find(r=>r.status==="BLOCKED")??failures[0]);
   // Условная запись не должна использовать отозванное за время работы

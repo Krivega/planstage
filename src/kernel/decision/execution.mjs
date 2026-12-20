@@ -177,7 +177,7 @@ export function workAdmission(plan, item, reviewSource=plan.reviewSource,depende
     const met = facts.satisfies?.(structuredClone(edge),structuredClone(stamp))
     if (met !== true) return failure('DEPENDENCY_CONDITION',met===false?'BLOCKED':'UNKNOWN',edge.to.id)
   }
-  const proof=dependencyDeliveries(plan,deliveries,reviewSource,dependencies)
+  const proof=dependencyDeliveries(plan,deliveries,reviewSource,{context:dependencies})
   if (proof.status!=='READY') return proof
   return {status:'READY',value:warnings}
 }

@@ -39,6 +39,12 @@ export async function localGitEvidence({ git, link, now }) {
   }
 }
 
+// Вершина повторной проверки Git может уже содержать отдельный архив.
+export function sharesArchiveCommit(proof,publication) {
+  return Boolean(publication.merge && (proof.input===publication.merge ||
+    proof.source!=='git' && proof.output===publication.merge))
+}
+
 // input — исходный коммит, output — редакция проверки. Для старого
 // output требуется отдельное подтверждение сохранности на новой вершине.
 export function checkDeliveryHead(rule,row,head,need) {

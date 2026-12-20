@@ -990,3 +990,91 @@ test("13. Пропажа контракта не мешает сбору сви�
   assert.equal(next.id,"E");
   assert.equal(next.excluded[0].status,"UNKNOWN");
 });
+
+function sharedDelivery(decision) {
+  status(decision,"BLOCKED");
+  assert.ok(decision.reasons.some(r=>r.code==="SHARED_DELIVERY"),JSON.stringify(decision.reasons));
+}
+
+test("14. GitLab не допускает один IID на две цели, Git допускает продвижение одного SHA",()=>{
+  for(const provider of ["gitlab","git"]) {
+    const plan=deliveryPlan({...direct,provider,targets:[{id:"stable",required:true}]});
+    const evidence=rows(plan);
+    const first=evidence[0],extra=evidence.find(r=>r.part===first.part && r.target==="stable");
+    status(admission(plan,evidence),"READY");
+    status(outcome(plan,evidence),"READY");
+    extra.id=first.id;
+    if(provider==="git") extra.input=first.input;
+    for(const result of [admission(plan,evidence),outcome(plan,evidence)])
+      if(provider==="git") status(result,"READY"); else sharedDelivery(result);
+    extra.project="other";
+    assert.ok(outcome(plan,evidence).reasons.some(r=>r.code==="DELIVERY_PROJECT"));
+  }
+});
+
+test("14. Идентичность MR охватывает поставщиков и сам план, но ограничена проектом",()=>{
+  function supplier(id,target,project="shop") {
+    const s=fixture({units:[stage("S-01")],settings:{delivery:{...direct,provider:"gitlab",target}}});
+    Object.assign(s.stamp,{id,project});
+    s.waits=ready(buildWaits({...s.effective.graph,...s.stamp}));
+    s.facts.evidence=rows(s).map(r=>({...r,project,id:"17"}));
+    return s;
+  }
+  for(const project of ["shop","other"]) {
+    const p=fixture(),a=supplier("api","main"),b=supplier("data","stable",project);
+    linkPlans(a,b);
+    linkPlans(p,a);
+    for(const decision of [workAdmission({...p,progress:{}},stages[0]),outcome(p),outcome(a,a.facts.evidence)])
+      if(project==="shop") sharedDelivery(decision); else status(decision,"READY");
+    b.facts.evidence[0].id="18";
+    status(outcome(p),"READY");
+    status(outcome(a,a.facts.evidence),"READY");
+  }
+});
+
+test("14. Статус объединяет связи одной работы, а публикация плана не заменяет внешнюю поставку",async()=>{
+  const {externalBlocks}=await installedModule("kernel/decision/delivery");
+  const p=fixture();
+  const suppliers=["main","stable"].map(target=>{
+    const s=fixture({settings:{delivery:{...direct,provider:"gitlab",target}}});
+    s.stamp.id="api-"+target;
+    s.waits=ready(buildWaits({...s.effective.graph,...s.stamp}));
+    s.facts.evidence=rows(s,"S-01").map(row=>({...row,id:"17"}));
+    return s;
+  });
+  const links=suppliers.map(s=>{
+    linkPlans(p,s);
+    return p.waits.edges.find(e=>e.source==="registry");
+  });
+  const bind=()=>{
+    p.facts.suppliers=suppliers;
+    p.waits=ready(buildWaits({...p.effective.graph,...p.stamp,
+      workspacePlans:suppliers.map(s=>({...s.effective.graph,...s.stamp}))},links));
+  };
+  bind();
+  sharedDelivery(workAdmission({...p,progress:{}},stages[0]));
+  sharedDelivery(outcome(p));
+  assert.deepEqual([...externalBlocks(p).keys()],["S-01"]);
+  links[1].from={...links[1].from,id:"S-02"};
+  bind();
+  assert.equal(externalBlocks(p).size,0);
+  status(workAdmission({...p,progress:{}},stages[0]),"READY");
+  suppliers[0].facts.evidence[0].id="18";
+  p.planPublication={source:"gitlab",server:"git.example.invalid",id:"17",target:"main"};
+  sharedDelivery(workAdmission({...p,progress:{}},stages[1]));
+  sharedDelivery(outcome(p));
+  p.planPublication.server="another.example.invalid";
+  suppliers[0].planPublication={source:"gitlab",server:"git.example.invalid",id:"21"};
+  const decision=outcome(p);
+  status(decision,"READY");
+  assert.deepEqual(decision.basis.dependencies.find(d=>d.stamp.id==="api-main").planPublication,
+    suppliers[0].planPublication);
+
+  const local=deliveryPlan({...direct,provider:"gitlab"});
+  linkPlans(local,suppliers[1],"delivered",stages[1]);
+  local.facts.evidence=rows(local,"S-01").map(row=>({...row,id:"17"}));
+  sharedDelivery(admission(local,local.facts.evidence));
+  assert.deepEqual([...externalBlocks(local).keys()],["S-02"]);
+  local.facts.evidence[0].id="19";
+  assert.equal(externalBlocks(local).size,0);
+});

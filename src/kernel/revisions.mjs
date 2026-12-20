@@ -759,10 +759,11 @@ function clientFor(options,bound) {
           } else check(prior.stage!=="writing","OUTCOME_UNKNOWN","UNKNOWN");
           row.closure={...prior,stage,publication,reference:publication.reference};
           if(update.delivery) {
-            const {part,target,id,input}=update.delivery;
+            const {part,target,id,input,source,server}=update.delivery;
             check(prior.stage==="published" && same(prior.publication,publication) && text(part) &&
-              text(target) && text(id) && text(input) && !prior.deferred?.some(p=>p.target===target),"INVALID_PUBLICATION");
-            row.closure.deferred=[...prior.deferred??[],{part,target,id,input}];
+              text(target) && text(id) && text(input) && text(source) && (source!=="gitlab" || text(server)) &&
+              (server===undefined || text(server)) && !prior.deferred?.some(p=>p.target===target),"INVALID_PUBLICATION");
+            row.closure.deferred=[...prior.deferred??[],{part,target,id,input,source,...(server && {server})}];
           }
         }
         return row.closure;

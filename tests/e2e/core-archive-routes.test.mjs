@@ -131,7 +131,7 @@ for(const direct of [false,true]) test("06. Отложенная цель и з�
       author:"alice",complete:true,revoked:false,method:"merge",reachable:true,preserved:true,state:"merged"}),
     pipeline:({input})=>({server,project,input,id:1,status:"success",complete:true}),
     jobs:({input})=>({page:1,total:1,next:null,rows:[{id:7,pipeline:1,server,project,input,name:"build",
-      status:input==="3".repeat(40)?"failed":"success",retried:false}]})});
+      status:input==="3".repeat(40) || dependent===2 && input==="2".repeat(40)?"failed":"success",retried:false}]})});
   const publication={server,assess:()=>({result,correction,reassessment}),observe(origin,bundle){
     return {status:"READY",value:{origin,target:"main",base:C,server,project,reference:"mr-1",iid:1,
       input:"1".repeat(40),source:"code-1",integrated:merged,head:B,merge:B,method:"merge",
@@ -154,6 +154,9 @@ for(const direct of [false,true]) test("06. Отложенная цель и з�
   merged=true;
   const key={expected,operationId,digest};
   const recover=()=>api.recover(key);
+  dependent=2;
+  reason(await recover(),"SHARED_DELIVERY");
+  dependent=3;
   if(direct) {
     const evidence=[];
     const targetHeads={};
@@ -169,6 +172,8 @@ for(const direct of [false,true]) test("06. Отложенная цель и з�
     const options={publication,revisionFacts:{deliveryCapabilities}};
     const invalid=await open({...options,deliverySource:reader,outcomeFacts:{result}}).recover(key);
     reason(invalid,"DELIVERY_INTEGRATION");
+    const collision=evidence.map(row=>row.target==="dependent"?{...row,id:"2"}:row);
+    reason(await open({...options,evidence:collision,outcomeFacts:{result,targetHeads}}).recover(key),"SHARED_DELIVERY");
     const failed=await open({...options,evidence,outcomeFacts:{result,targetHeads}}).recover(key);
     reason(failed,"JOB_UNKNOWN");
   } else reason(await recover(),"CI_FAILED");
@@ -181,4 +186,34 @@ for(const direct of [false,true]) test("06. Отложенная цель и з�
   reassessment={verified:true,target:refused.reasons[0].message,sha256:result};
   assert.ok(ready(await recover()).receipt);
   assert.deepEqual(seen,new Set(["independent","main","dependent"]));
+});
+
+test("14. Git различает исходный коммит и вершину проверки для плана, реализации и архива",async()=>{
+  const {preservedDeliveries}=await installedModule("kernel/decision/basis");
+  const prior={source:"git",part:"plan",id:A,input:A,output:B,head:B,target:"next"};
+  const route={mode:"git",target:"next",base:B},publication={head:C,merge:C};
+  const check=(patch={},head=C)=>preservedDeliveries({deliveries:[{...prior,...patch}]},
+    {deliveries:[{...prior,output:C,...patch,head}]},route,publication,{});
+  assert.equal(check(),true);
+  const {sharesArchiveCommit}=await installedModule("kernel/decision/git");
+  assert.equal(sharesArchiveCommit({...prior,output:C},publication),false);
+  assert.equal(sharesArchiveCommit({...prior,input:C},publication),true);
+  assert.equal(check({input:C,id:C}),false);
+  assert.equal(check({},B),false);
+  assert.equal(check({source:"gitlab",id:"42",server}),false);
+});
+
+test("14. Отдельный архив не использует MR поставщика в том же проекте",async()=>{
+  const {preservedDeliveries}=await installedModule("kernel/decision/basis");
+  const route={mode:"mr",target:"main",base:B},publication={server,project,iid:1,head:C,merge:C};
+  const supplier={stamp:{project},deliveries:[{source:"gitlab",server,id:"1",target:"stable"}]};
+  const basis={deliveries:[],dependencies:[supplier]};
+  assert.equal(preservedDeliveries(basis,basis,route,publication,{}),false);
+  const changed=structuredClone(basis);
+  changed.dependencies[0].deliveries[0].id="2";
+  assert.equal(preservedDeliveries(basis,changed,route,publication,{}),false);
+  changed.dependencies[0].planPublication={source:"gitlab",server,id:"1"};
+  assert.equal(preservedDeliveries(changed,changed,route,publication,{}),false);
+  supplier.stamp.project="other";
+  assert.equal(preservedDeliveries(basis,basis,route,publication,{}),true);
 });

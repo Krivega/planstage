@@ -13,7 +13,7 @@ import { digest, failure, sha256 } from '../hash.mjs'
 import { requiredWork, approvalTime, decisionPolicyDigest, acceptanceScope, sameScope, current, descendants, fresh, hash, outcome, own, publicEvidence, text } from './common.mjs'
 import { verifyImplementation } from '../checks.mjs'
 import { acceptanceContext, checkObligations, resultObligations } from './obligations.mjs'
-import { confirmedCI, deliveryDecision, deliveryParts, bindParts, verifyParts, collectParts, dependencyDeliveries } from './delivery.mjs'
+import { confirmedCI, deliveryDecision, deliveryParts, bindParts, verifyParts, sharedGitLab, collectParts, dependencyDeliveries } from './delivery.mjs'
 import { acceptanceRules, checkReviews, quorum } from './review.mjs'
 
 export { acceptanceRules }
@@ -339,6 +339,17 @@ export function outcomeParts(plan) {
   return requiredParts(plan,outcomeWork(plan,{kind:"plan"},()=>{}).parts)
 }
 
+// До записи отложенных целей сверяем также интеграции с неуспешным
+// CI. Они не входят в положительные доказательства для complete.
+export function conflictingIntegrations(plan,parts,rows) {
+  const seen=new Map()
+  if(sharedGitLab(parts,rows,seen)) return true
+  const {external}=outcomeWork(plan,{kind:"plan"},()=>{})
+  if(!external.length) return false
+  const result=dependencyDeliveries(plan,external,undefined,{seen})
+  return result.reasons?.some(r=>r.code==='SHARED_DELIVERY')
+}
+
 function extraConditions(plan,evidence,action,target,need) {
   const {obligations,settings}=plan.effective
   const required=new Set()
@@ -407,10 +418,13 @@ export function evaluateOutcome(plan,evidence,action,reviewSource) {
   if (plan.pending || plan.facts.pendingOperations?.length) need(false,'PENDING_OPERATION')
   if (plan.leases?.length) need(false,'ACTIVE_RESERVATION')
   const {ids,parts,external}=outcomeWork(plan,subject,need)
-  const dependencies=dependencyDeliveries(plan,external,reviewSource)
+  const bound=bindParts(plan,requiredParts(plan,parts))
+  const seen=new Map()
+  if(external.length) sharedGitLab(bound,evidence,seen)
+  const dependencies=dependencyDeliveries(plan,external,reviewSource,{seen})
   if (dependencies.status!=='READY') reasons.push(...dependencies.reasons)
   const {required,controls}=extraConditions(plan,evidence,action,target,need)
-  const delivery=verifyParts(bindParts(plan,requiredParts(plan,parts)),evidence)
+  const delivery=verifyParts(bound,evidence)
   if (delivery.status!=='READY') reasons.push(...delivery.reasons)
   if (!parts.length && required.has('delivery')) need(false,'DELIVERY_POLICY')
   const relevant=subject.kind==='plan'?undefined:new Set(['plan',...graph.units.filter(u=>ids.has(u.id)).map(revisionSubject)])

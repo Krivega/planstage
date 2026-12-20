@@ -449,3 +449,90 @@ test("13. Отзыв между preview и apply не выдаёт резерв 
     expected=result.stamp??expected;
   }
 });
+
+test("14. Прямой Git сохраняет A после B и отдельного архива C в next",async t=>{
+  const {catalog}=await import("../helpers/core-public.mjs");
+  const {installedModule}=await import("../helpers/openspec.mjs");
+  const {localGitEvidence}=await installedModule("kernel/decision/git");
+  const {publicationEffects}=await installedModule("kernel/clients");
+  const {mkdirSync}=await import("node:fs");
+  const {root,put,id,unit,request,open,git,path}=await catalog(t);
+  const target="next";
+  git("checkout","-qb",target);
+  function commit(message,...paths) {
+    git("add",...paths);
+    git("-c","user.name=t","-c","user.email=t@example.org","commit","-qm",message);
+    return git("rev-parse","HEAD");
+  }
+  request.graph.settings={planning:{publication:"git",target},delivery:{strategy:"stage",provider:"git",target},
+    closure:{publication:"git"}};
+  const observations=[];
+  let plan,code,base,archive;
+  const deliverySource=async ({now,...r})=>{
+    const proposal=r.role==="plan";
+    const observation=await localGitEvidence({git,now,link:{...r,kind:"delivery",id:proposal?plan:code,
+      paths:proposal?[path+"stages.yaml"]:["src/a"],author:"alice",authorized:true,revoked:false}});
+    if(!proposal) observations.push(observation);
+    return {status:"READY",value:{head:observation.output,observation}};
+  };
+  const publication={assess:()=>({result:sha("catalog")}),observe(origin,bundle){
+    if(!archive) {
+      mkdirSync(join(root,"openspec/changes/archive"),{recursive:true});
+      git("mv",path.slice(0,-1),bundle.archive);
+      archive=commit("C","openspec");
+      throw Error("Ответ потерян после публикации архива");
+    }
+    return {status:"READY",value:{origin,target,base,head:archive,merge:archive,reference:archive,
+      integrated:true,complete:true,diffVerified:true,activeAbsent:true,effects:publicationEffects(bundle)}};
+  }};
+  const client=()=>open({deliverySource,publication,outcomeFacts:{result:sha("catalog"),targetHeads:{next:archive??base}}});
+  const draft=await call(client(),request);
+  plan=commit("plan","openspec",".planstage/core.yaml");
+  const active=await call(client(),{action:"activate",id,expected:draft.stamp});
+  put("src/a","implementation");
+  code=commit("A","src/a");
+  const {stamp:expected}=await call(client(),{action:"finish",unit,id,expected:active.stamp});
+  put("other","unrelated");
+  base=commit("B","other","openspec");
+  const cmd={id,action:"complete",expected};
+  const {operationId,digest}=ready(await client().preview(cmd));
+  assert.equal(observations.at(-1).input,code);
+  assert.equal(observations.at(-1).output,base);
+  expect(await client().apply({...cmd,operationId,digest}),"UNKNOWN","PUBLICATION_UNKNOWN");
+  assert.ok(archive);
+  const key={expected,operationId,digest};
+  const recovered=await client().recover(key);
+  assert.equal(observations.at(-1).input,code);
+  assert.equal(observations.at(-1).output,archive);
+  const {receipt}=ready(recovered);
+  assert.ok(receipt);
+  assert.deepEqual(ready(await client().recover(key)).receipt,receipt);
+  assert.equal(git("rev-list","--count",code+"..next"),"2");
+  put("src/a","replacement");
+  commit("changed","src/a");
+  const read=()=>localGitEvidence({git,now:new Date().toISOString(),link:{kind:"delivery",target,id:code,paths:["src/a"]}});
+  assert.equal((await read()).preserved,false);
+  git("checkout","-q","--detach",plan);
+  git("branch","-f",target,plan);
+  assert.equal((await read()).reachable,false);
+});
+
+test("14. Транспорт GitLab возвращает один IID для двух обязательных целей",async t=>{
+  const {catalog}=await import("../helpers/core-public.mjs");
+  const {request,id,pkg,unit,open}=await catalog(t);
+  request.graph.settings={delivery:{strategy:"stage",provider:"gitlab",server,target:"main",
+    targets:[{id:"stable",required:true}]}};
+  let stable=1;
+  const deliverySource=pkg.createGitLabObservations({server,project,
+    link:r=>({...r,iid:r.target==="main"?1:stable,input:r.target==="main"?A:B,source:"code"}),
+    merge:({iid,input,target,source})=>({server,project,iid,source,target,input,head:B,output:B,
+      author:"alice",complete:true,revoked:false,method:"merge",reachable:true,preserved:true,state:"merged"})});
+  const api=open({deliverySource});
+  const draft=await call(api,request);
+  const active=await call(api,{id,action:"activate",expected:draft.stamp});
+  const {stamp:expected}=await call(api,{id,action:"finish",unit,expected:active.stamp});
+  const preview=()=>api.preview({id,action:"complete",expected});
+  expect(await preview(),"BLOCKED","SHARED_DELIVERY");
+  stable=2;
+  ready(await preview());
+});

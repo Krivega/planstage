@@ -155,9 +155,9 @@ test("N14 P33 P35 ожидание MR, частичная публикация, 
   link.id=link.input=B;
   status(await run(),"BLOCKED");
   link.id=link.input=A;
+  link.preserved=false;
   status(await run(),"BLOCKED");
-  link.output=A;
-  link.preservedAt=B;
+  link.preserved=true;
   let observed=0;
   const observe=o.publication.observe;
   o.publication.observe=async()=>{if(++observed===2) control.head=C;return observe();};
@@ -310,9 +310,9 @@ test("N14 публикация в stageTarget при epicMerge none, отказ 
   status(await run(),"UNKNOWN");
   o.publication.observe=observe;
   o.outcomeFacts.targetHeads.feature=o.evidence[0].output=B;
+  o.evidence[0].reachable=false;
   status(await run(),"BLOCKED");
-  o.evidence[0].output=A;
-  o.evidence[0].preservedAt=B;
+  o.evidence[0].reachable=true;
   status(await run(),"READY");
   assert.equal(control.calls,1);
 });
@@ -465,4 +465,48 @@ test("02. После переноса в архив восстановление
   status(await run(),"BLOCKED");
   report.revoked=false;
   status(await run(),"READY");
+});
+
+test("14. Совместный носитель и отложенные цели сверяются до записи первой интеграции",async t=>{
+  const {catalog,call,ready:success}=await import("../helpers/core-public.mjs");
+  const {request,id,pkg,unit,open}=await catalog(t);
+  const server="git.example.invalid",project="store";
+  request.graph.settings={closure:{publication:"included"},
+    delivery:{strategy:"plan",provider:"gitlab",target:"main",
+      targets:["stable","release"].map(id=>({id,required:true,afterIntegration:true}))}};
+  const ids={main:1,stable:2,release:2};
+  let stableServer=server;
+  const deliverySource=request=>pkg.createGitLabObservations({server:request.target==="stable"?stableServer:server,project,
+    link:r=>!ids[r.target]?null:({...r,iid:ids[r.target],input:String(ids[r.target]).repeat(40),source:"code-"+ids[r.target]}),
+    merge:({iid,input,target,source})=>({server:target==="stable"?stableServer:server,project,iid,source,target,input,head:B,output:iid===1?B:A,
+      author:"alice",complete:true,revoked:false,method:"merge",reachable:true,preserved:true,state:"merged"})})(request);
+  const publication={server,assess:()=>({result}),observe(origin,bundle){
+    return ok({origin,target:"main",base:C,server,project,reference:"mr-1",iid:1,
+      input:"1".repeat(40),source:"code-1",integrated:true,head:B,merge:B,method:"merge",
+      complete:true,diffVerified:true,activeAbsent:true,effects:effects(bundle)});
+  }};
+  const api=open({publication,deliverySource,outcomeFacts:{result,targetHeads:{main:C}}});
+  const draft=await call(api,request);
+  const active=await call(api,{id,action:"activate",expected:draft.stamp});
+  const {stamp:expected}=await call(api,{id,action:"finish",unit,expected:active.stamp});
+  const cmd={id,action:"complete",expected};
+  const {operationId,digest}=success(await api.preview(cmd));
+  const key={expected,operationId,digest};
+  const conflict=r=>{
+    status(r,"BLOCKED");
+    assert.ok(r.reasons.some(v=>v.code==="SHARED_DELIVERY"),JSON.stringify(r.reasons));
+  };
+  conflict(await api.apply({...cmd,...key}));
+  ids.stable=1;
+  conflict(await api.recover(key));
+  // Оба IID меняются без correction, если конфликт не попал в deferred.
+  ids.stable=3;
+  stableServer="secondary.example.invalid";
+  ids.release=0;
+  assert.ok((await api.recover(key)).reasons.some(r=>r.code==="DELIVERY_MISSING"));
+  ids.release=4;
+  stableServer=server;
+  assert.ok((await api.recover(key)).reasons.some(r=>r.code==="DELIVERY_ORIGIN"));
+  stableServer="secondary.example.invalid";
+  assert.ok(success(await api.recover(key)).receipt);
 });

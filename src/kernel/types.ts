@@ -293,7 +293,7 @@ export interface PublicationClient {
   observe?(request:Request,bundle:ArchiveBundle,route:PublicationRoute):AsyncValue<CoreOperationResult<Publication |
     (Pick<Publication,"origin"|"reference"|"base"|"target"> & Partial<Publication> & {integrated:false})>>;
 }
-type DeferredDelivery={part:string;target:string;id:string;input:string};
+type DeferredDelivery={part:string;target:string;id:string;input:string;source?:string;server?:string};
 export interface ClosureProgress {
   deferred?:DeferredDelivery[];
   stage:"writing"|"waiting"|"published"; prepared:SnapshotRef; reference?:string; binding?:string; publication?:Publication;
@@ -623,7 +623,7 @@ export interface StateClient {
   withdraw(input:Request,previous:ClosureProgress|undefined,evidence:Omit<WithdrawalEvidence,"origin">&{reconciledBy:LeaseIdentity},
     verify:()=>CoreOperationResult<boolean>):Promise<CoreOperationResult<{result:CoreResult}>>;
   progressClosure(input:Request,previous:ClosureProgress|undefined,update:
-    {stage:"waiting"|"writing";prepared:StateSnapshot}|{stage:"waiting";reference:string;binding?:string}|{stage:"published";publication:Publication;delivery?:DeferredDelivery},
+    {stage:"waiting"|"writing";prepared:StateSnapshot}|{stage:"waiting";reference:string;binding?:string}|{stage:"published";publication:Publication;delivery?:DeferredDelivery & {source:string}},
     verify:()=>CoreOperationResult<boolean>,write?:()=>Record<string,string>):Promise<CoreOperationResult<ClosureProgress>>;
   writeFinish(request:Request,fence:LeaseFence|undefined,verify:()=>CoreOperationResult<boolean>,
     prepareFiles:(guard:()=>void)=>Record<string,string>,write:(guard:()=>void)=>boolean):Promise<CoreOperationResult<boolean>>;
@@ -800,6 +800,7 @@ export interface WorkFacts {
   satisfies?:(edge:WaitGraph["edges"][number],stamp:Stamp)=>boolean|undefined;
 }
 export interface WorkPlan extends StageGraph {
+  planPublication?:BoundDeliveryPart["planPublication"];
   beginReviews?: never;
   results?:Record<string,string>; stale?:string[];
   stamp:Stamp; status:string; unit?:string; attempts:Attempt[]; progress:Record<string,string>;

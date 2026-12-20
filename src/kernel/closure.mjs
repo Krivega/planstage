@@ -1,3 +1,5 @@
+import {conflictingIntegrations} from "./decision/acceptance.mjs";
+import {sharesArchiveCommit} from "./decision/git.mjs";
 import {pendingCI} from "../application/core-ci.mjs";
 import {observeDeliveries,evidenceFor} from "../application/core-delivery.mjs";
 import {CoreRefusal,refusalOf} from "./refusal.mjs";
@@ -297,7 +299,8 @@ async function publishedOutcome(options,request,identity,choice,current,publicat
   work.plan.policyHash=options.policyHash??choice.policy;
   if(options[pendingCI]) work.plan.ciConfirmation=options[pendingCI];
   work.plan.now=(options.now?.()??new Date()).toISOString();
-  if(recordIntegrated) await observeDeliveries(options,work.plan,"complete",recordIntegrated);
+  if(recordIntegrated) await observeDeliveries(options,work.plan,"complete",
+    (pending,parts,rows)=>recordIntegrated(outcomeSnapshot(work,options),pending,parts,rows));
   const outcome=()=>publicationSnapshot(options,work,request,bundle,publication,initial);
   return {view,outcome};
 }
@@ -425,7 +428,7 @@ async function finalize(options,request,row,identity) {
     const publication=unwrap(await observe());
     const separate=plan.planPublication;
     if(separate && (publication.iid!==undefined && separate.server===publication.server &&
-        separate.id===String(publication.iid) || publication.merge && [separate.input,separate.output].includes(publication.merge)))
+        separate.id===String(publication.iid) || sharesArchiveCommit(separate,publication)))
       unwrap(failure("SHARED_DELIVERY"));
     if(!same(progress.publication??null,publication))
       progress=unwrap(await state.progressClosure(request,progress,{stage:"published",publication},guard(checkAccess)));
@@ -444,11 +447,21 @@ async function finalize(options,request,row,identity) {
   }
   // Дополнительная зависимая цель впервые видна после слияния. Даже
   // при неуспешном CI её исходный MR нельзя подменить следующим.
-  async function recordIntegrated(part,target,{id,input}) {
-    if(route.carrier!==part || !plan.settings.delivery.targets?.some(t=>
-      t.id===target && t.required && t.afterIntegration) || progress.deferred?.some(p=>p.target===target)) return;
-    const delivery={part,target,id,input};
-    progress=unwrap(await state.progressClosure(request,progress,{stage:"published",publication,delivery},guard(checkAccess)));
+  async function recordIntegrated(snapshot,pending,parts,rows) {
+    const prior=[...initial.basis.deliveries];
+    if(route.provider==="mr" && plan.settings.delivery.provider!=="github") {
+      const {server,project,iid}=publication;
+      prior.push({part:route.carrier,target:route.target,id:String(iid),source:"gitlab",server,project});
+      for(const saved of progress.deferred??[]) prior.push({...saved,project,
+        source:saved.source??plan.settings.delivery.provider,server:saved.server??plan.settings.delivery.server});
+    }
+    const all=[...rows,...prior.map(proof=>({...proof,kind:"delivery"}))];
+    requireChange(!conflictingIntegrations(snapshot,parts,all),"SHARED_DELIVERY");
+    for(const {part,target,row:{id,input,source,server}} of pending) {
+      if(route.carrier!==part || progress.deferred?.some(p=>p.target===target)) continue;
+      const delivery={part,target,id,input,source,...(server && {server})};
+      progress=unwrap(await state.progressClosure(request,progress,{stage:"published",publication,delivery},guard(checkAccess)));
+    }
   }
   const {outcome}=await publishedOutcome(options,request,identity,choice,current,publication,recordIntegrated);
   const input=()=>coveragePlan(outcome(),{...options,operationId:request.operationId,mode:"final"});

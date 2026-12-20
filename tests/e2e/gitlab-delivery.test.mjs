@@ -641,3 +641,28 @@ test("Core 05. Только актуальный полный ответ док�
     }
   }
 });
+
+test("Core 14. Однозначный провал важнее неоднозначной попытки независимо от порядка",async()=>{
+  for(const reverse of [false,true]) for(const names of [["lint","build"],["build","lint"]]) {
+    const {read,request,pages,job}=observedDelivery();
+    request.jobs=names;
+    request.workflow={requireSuccessfulCI:true};
+    const build={...job,name:"build",id:13,status:"failed"};
+    pages[0].rows=[job,{...job,id:14}];
+    pages[1].rows=[build];
+    for(const page of pages) page.total=3;
+    if(reverse) [pages[0].rows,pages[1].rows]=[pages[1].rows,pages[0].rows];
+    async function check(status,code) {
+      const result=await read();
+      assert.equal(result.status,status);
+      assert.equal(result.reasons[0].code,code);
+    }
+    await check("BLOCKED","CI_FAILED");
+    build.status="success";
+    await check("UNKNOWN","CI_AMBIGUOUS");
+    build.name="another";
+    await check("BLOCKED","JOB_REQUIRED");
+    pages.pop();
+    await check("UNKNOWN","CI_INCOMPLETE");
+  }
+});
