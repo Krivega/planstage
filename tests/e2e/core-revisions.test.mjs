@@ -332,3 +332,22 @@ test("явное подтверждение начальной политики 
   assert.deepEqual(value(await first.project()),project);
   assert.equal((await client({policyHash:digest("B")}).lookup(key)).status,"BLOCKED");
 });
+
+test("07. При занятой локальной блокировке повторно проверяет входы до записи",async()=>{
+  const {claim}=await installedModule("storage/git-files");
+  const {a,active,request,event,digest,f,localRevisionSource}=await setup();
+  const stamp=await active();
+  const change=request(stamp,"revise-after-lock");
+  const entry=event(change,"revise",{intent:digest("B")});
+  const unlock=claim(join(localRevisionSource(f.cwd).file,".."),{atomicRelease:true});
+  let checks=0;
+  try {
+    const refused=await a.commit(change,[entry],undefined,()=>{
+      if(++checks===1) return {status:"READY",value:true};
+      return {status:"BLOCKED",reasons:[{code:"STALE_PREVIEW",message:"changed"}]};
+    });
+    assert.equal(checks,2);
+    assert.equal(refused.reasons[0].code,"STALE_PREVIEW");
+    assert.deepEqual(value(await a.read(stamp)),stamp);
+  } finally {unlock();}
+});

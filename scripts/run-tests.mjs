@@ -29,8 +29,8 @@ export async function runSuite({root=process.cwd(),files,concurrency=4,profilePa
   if (!files.length || new Set(files).size!==files.length || !Number.isSafeInteger(concurrency) || concurrency<1)
     throw Error("Нужны уникальные файлы и положительное число процессов");
   const candidate=candidateArchive();
-  if(candidate && !acceptance) throw Error("Для проверки готового архива укажите --acceptance B");
-  if(acceptance && (!candidate || acceptance!=="B")) throw Error("Приёмка B требует архив и SHA-256");
+  if(candidate && !acceptance) throw Error("Для проверки готового архива укажите --acceptance A или --acceptance B");
+  if(acceptance && (!candidate || !["A","B"].includes(acceptance))) throw Error("Для приёмки A или B нужны архив и SHA-256");
   const env = {...process.env};
   const parentCounters = env.PLANSTAGE_TEST_COUNTS;
   delete env.NODE_TEST_CONTEXT;

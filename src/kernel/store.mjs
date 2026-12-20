@@ -608,6 +608,20 @@ export function sourceInstallation(root,check) {
   };
 }
 
+// Только занятость до чтения версии и вызова prepare можно безопасно
+// переждать. Ошибки после начала операции не означают, что записи не было.
+export class LocalStateBusy extends Error {}
+
+function claimState(directory) {
+  try {return claim(directory,{atomicRelease:true});}
+  catch(error) {
+    const released=error.code==="ENOENT" && error.syscall==="scandir" && error.path===join(directory,"lock");
+    if(released || ["EEXIST","ENOTEMPTY","EBUSY"].includes(error.code) && error.syscall==="rename")
+      throw new LocalStateBusy(error.message,{cause:error});
+    throw error;
+  }
+}
+
 export function localRevisionSource(root,scope) {
   const origin=revisionArea(root);
   const {base,name,identity}=origin;
@@ -626,6 +640,16 @@ export function localRevisionSource(root,scope) {
   }
   // Отдельные служебные данные часов не входят в проект или в его
   // версию. Общее наблюдение переживает отказ операции и перезапуск CLI.
+  function clock(floor) {
+    const raw=read(base,name+"/clock");
+    if(raw===null) {
+      if(floor>0) throw Error("CLOCK_MISSING");
+      return null;
+    }
+    const {time,checksum}=JSON.parse(raw);
+    if(!Number.isSafeInteger(time)||time<floor||checksum!==digest([identity,time])) throw Error("CLOCK_CORRUPT");
+    return time;
+  }
   function observeTime(now,floor) {
     guard();
     const directory=safe(base,name);
@@ -633,13 +657,8 @@ export function localRevisionSource(root,scope) {
     const release=claim(directory,{atomicRelease:true,name:"clock-lock"});
     const temp=safe(directory,".clock-"+randomUUID());
     try {
-      const raw=read(directory,"clock");
-      if(raw===null && floor>0) throw Error("CLOCK_MISSING");
-      if(raw!==null) {
-        const {time,checksum}=JSON.parse(raw);
-        if(!Number.isSafeInteger(time)||time<floor||checksum!==digest([identity,time])) throw Error("CLOCK_CORRUPT");
-        if(now<=time) return now===time;
-      }
+      const time=clock(floor);
+      if(time!==null && now<=time) return now===time;
       durable(temp,JSON.stringify({time:now,checksum:digest([identity,now])}));
       guard();
       renameSync(temp,safe(directory,"clock"));
@@ -653,7 +672,7 @@ export function localRevisionSource(root,scope) {
     guard();
     const directory=safe(base,name);
     mkdirSync(directory,{recursive:true,mode:0o700});
-    const release=claim(directory,{atomicRelease:true});
+    const release=claimState(directory);
     const temp=safe(directory,".pending-"+randomUUID());
     try {
       const previous=load();
@@ -690,6 +709,7 @@ export function localRevisionSource(root,scope) {
     file:safe(base,file),
     read(){ guard();return load(); },
     time:()=>Date.now(),
+    checkTime(now,floor) {guard();return now>=(clock(floor)??0);},
     observeTime(now,floor) {
       const run=()=>observeTime(now,floor);
       return writing||stat(safe(base,anchor))?run():chooseMode(origin,run);

@@ -727,3 +727,88 @@ if(process.env.PLANSTAGE_CANDIDATE_ARCHIVE) test("Приёмка B. MR план�
   assert.deepEqual(ready(await open().read({id,action:"receipt"})).receipt,receipt);
   assert.equal(ready(await open().read({id,action:"history"})).events.filter(e=>e.type==="complete").length,1);
 });
+
+// A использует только публичный клиент, без наблюдателей поставки и SQLite.
+if(process.env.PLANSTAGE_CANDIDATE_ARCHIVE) test("Приёмка A. Локальный цикл, ревью, два дерева и граница источника",async t=>{
+  withoutGlobalOpenSpec(t);
+  const {PLANSTAGE_CANDIDATE_ARCHIVE:archive,PLANSTAGE_CANDIDATE_SHA256:expectedSHA}=process.env;
+  assert.equal(sha(readFileSync(archive)),expectedSHA);
+  assert.equal(sha(readFileSync(join(temp,manifest.filename))),expectedSHA);
+  t.diagnostic("Проверен архив "+archive+" SHA-256 "+expectedSHA);
+  const module=join(temp,"consumer-a.mjs");
+  writeFileSync(module,'export {createPlanStageCore,runCoreCli} from "planstage";');
+  const {createPlanStageCore,runCoreCli}=await import(pathToFileURL(module));
+  assert.equal(typeof runCoreCli,"function");
+  for(const review of [false,true]) {
+    const {root,request,id,unit,git,options,run}=await catalog(t);
+    const reports=[];
+    if(review) request.graph.settings={review:{plan:{required:true},implementation:{required:true,scope:"plan"}}};
+    const reviewSource=target=>{
+      reports.push(target.kind);
+      return {...target,verified:true,revoked:false,authorsComplete:true,authors:["alice"],
+        reviewer:{kind:"chat",id:"other"},remarks:[]};
+    };
+    const settings=review?{reviewSource}:{};
+    const api=createPlanStageCore({...options,...settings});
+    const draft=await call(api,request);
+    const activate={id,action:"activate",expected:draft.stamp};
+    if(review) {
+      const noReport=createPlanStageCore(options);
+      const {operationId,digest}=ready(await noReport.preview(activate));
+      const refusal=await noReport.apply({...activate,operationId,digest});
+      assert.equal(refusal.status,"UNKNOWN");
+      assert.equal(refusal.reasons[0].code,"REVIEW_SOURCE_MISSING");
+    }
+    const {stamp:expected}=await call(api,activate);
+    git("add",".planstage/core.yaml","openspec");
+    git("-c","user.name=t","-c","user.email=t@example.org","commit","-qm","active");
+    const peer=join(dirname(root),"worktree-"+review);
+    git("worktree","add","--quiet","--detach",peer);
+    const actor={id:"alice",session:"b",workspace:"two"};
+    const other=()=>createPlanStageCore({root:peer,actor,finishFacts:options.finishFacts,archiveFacts:options.archiveFacts,...settings});
+    assert.deepEqual(ready(await other().read({id,action:"status"})).stamp,expected);
+    const done=await call(other(),{id,action:"finish",unit,expected});
+    assert.deepEqual(ready(run(["core","status"],0,JSON.stringify({id}))).stamp,done.stamp);
+    const complete={action:"complete",id,expected:done.stamp};
+    if(review) {
+      const noImplementation=createPlanStageCore({root:peer,actor,finishFacts:options.finishFacts,
+        archiveFacts:options.archiveFacts,reviewSource:target=>target.kind==="plan"?reviewSource(target):undefined});
+      const refusal=await noImplementation.preview(complete);
+      assert.equal(refusal.status,"UNKNOWN");
+      assert.equal(refusal.reasons[0].code,"REVIEW_MISSING");
+    }
+    const {receipt}=await call(other(),complete);
+    assert.ok(receipt?.sha256);
+    assert.deepEqual(ready(await api.read({id,action:"receipt"})).receipt,receipt);
+    assert.deepEqual(new Set(reports),new Set(review?["plan","implementation"]:[]));
+  }
+  const constraint=scope=>({review:{implementation:{required:true,scope}}});
+  const conflict=await catalog(t,{constraints:constraint("stage")});
+  const denied=await createPlanStageCore({...conflict.options,policy:{constraints:constraint("plan")}}).preview(conflict.request);
+  assert.equal(denied.status,"BLOCKED");
+  for(const key of ["project","client"])
+    assert.ok(denied.reasons.some(r=>r.message.includes(key+".constraints.review.implementation.scope")),JSON.stringify(denied.reasons));
+
+  const {root,options,request,id}=await catalog(t);
+  let db=null,offline=false;
+  const source=testSource(t,root,{file:"memory://acceptance-a",time:()=>100,observeTime:()=>true,
+    read(){if(offline) throw Error("offline");return structuredClone(db);},
+    compareAndSwap(expected,next){
+      if((db?.checksum??null)!==expected) return false;
+      db=structuredClone(next);
+      return true;
+    },
+    compareAndSwapTimed(expected,prepare){
+      const next=prepare(100);
+      return !next||this.compareAndSwap(expected,next);
+    }});
+  const open=()=>createPlanStageCore({...options,source});
+  const {stamp}=await call(open(),request);
+  offline=true;
+  const status={action:"status",id};
+  assert.equal((await open().read(status)).status,"UNKNOWN");
+  assert.equal((await createPlanStageCore(options).read(status)).status,"UNKNOWN");
+  offline=false;
+  assert.deepEqual(ready(await open().read(status)).stamp,stamp);
+  assert.equal(readdirSync(join(root,".git")).some(name=>name.endsWith(".registered")),false);
+});

@@ -7,7 +7,8 @@ import {executableUnits} from "./document.mjs";
 import {cleanupLease,deferWork,checkRegistry,initialRegistry,registryView,leaseTransition,guardPlan,recordAttempts,policyTransition} from "./decision/registry.mjs";
 import {pathParts,safe} from "../config/roots.mjs";
 import {withBoundSource} from "./source-binding.mjs";
-import {journalOperation,localRevisionSource,sourceInstallation} from "./store.mjs";
+import {setTimeout as delay} from "node:timers/promises";
+import {journalOperation,localRevisionSource,LocalStateBusy,sourceInstallation} from "./store.mjs";
 import {operationKey,pendingConflict} from "./operations.mjs";
 import {digest,operationFingerprint,sha256} from "./hash.mjs";
 import {coreEvent,latestVerification,publicationKey} from "./events.mjs";
@@ -534,7 +535,10 @@ function clientFor(options,bound) {
         function observe(now,floor) {
           check(Number.isSafeInteger(now)&&now>=0,"CLOCK_UNKNOWN","UNKNOWN");
           check(now>=floor,"CLOCK_ROLLBACK","UNKNOWN");
-          const observed=backend.observeTime(now,floor);
+          // Чтение пустого локального реестра не создаёт хранилище.
+          // После прерванной записи часы могут опережать первый журнал.
+          const observed=!required && !write && raw===null
+            ? backend.checkTime(now,floor) : backend.observeTime(now,floor);
           check(observed!==false,"CLOCK_ROLLBACK","UNKNOWN");
           check(observed===true,"CLOCK_UNKNOWN","UNKNOWN");
           return now;
@@ -562,21 +566,35 @@ function clientFor(options,bound) {
           return {checksum:digest(next),state:next};
         }
         const expected=raw?.checksum??null;
-        let saved;
+        let saved,next;
         if(timed) {
           check(typeof backend.time==="function"&&typeof backend.observeTime==="function"&&typeof backend.compareAndSwapTimed==="function",
             "CONDITIONAL_TIME_REQUIRED","UNKNOWN");
-          if(!write) {
+          // В локальном журнале берём время под одной блокировкой с
+          // записью. Иначе параллельный просмотр может занять clock-lock
+          // между регистрацией finish и фиксацией его результата.
+          if(!write && (required || raw===null)) {
             prepare(await backend.time());
             return ready(value);
           }
-          saved=await backend.compareAndSwapTimed(expected,prepare);
         } else {
-          const next=prepare();
+          next=prepare();
           if(!next) return ready(value);
-          const guard=verify?.();
-          if(verify && guard?.status!=="READY") return guard?.reasons?guard:failure("INPUT_UNAVAILABLE","UNKNOWN");
-          saved=await backend.compareAndSwap(expected,next);
+        }
+        // Ждём только до захвата локальной блокировки. Для обычной
+        // записи повторно сверяем входы, не пересоздавая результат.
+        for(let retry=0;;retry++) {
+          if(!timed && verify) {
+            const guard=verify();
+            if(guard?.status!=="READY") return guard?.reasons?guard:failure("INPUT_UNAVAILABLE","UNKNOWN");
+          }
+          try {
+            saved=timed?await backend.compareAndSwapTimed(expected,prepare):await backend.compareAndSwap(expected,next);
+            break;
+          } catch(error) {
+            if(required || (timed && prepared) || !(error instanceof LocalStateBusy) || retry>=5) throw error;
+            await delay(40*2**retry);
+          }
         }
         if(saved===true && prepared) return ["BLOCKED","UNKNOWN"].includes(value?.status)?value:ready(value);
         check(saved===false,"STATE_UNAVAILABLE","UNKNOWN");
