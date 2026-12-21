@@ -2,7 +2,7 @@
 
 [Карта работ](../2026-12-19-planstage-core-host.md) · [Контракт и границы](../../specs/2026-12-20-vinteo-core-boundaries.md)
 
-**Статус.** Завершён в PlanStage. Публичные API и CLI реализованы в `6f94d4b` и включены в [0.16.0-beta.5](../../../../CHANGELOG.md#0160-beta5) в `ca032bf`. Приёмка на копии Vinteo не подтверждает переключение рабочего клиента. Исправления по независимому ревью проверены повторно. [Сверка 21 декабря 2026 года](../2026-12-19-planstage-core-host.md#приёмка-пилота-на-beta4) · [Vinteo на 8bf94660](https://git.vinteo.com/frontend/vinteo.frontend/-/blob/8bf94660ddbbd7c4921e9161c1ee7238b1a9a884/scripts/core-ci.mjs).
+**Статус.** Завершён в PlanStage. Публичные API и CLI реализованы в `6f94d4b` и включены в [0.16.0-beta.5](../../../../CHANGELOG.md#0160-beta5) в `ca032bf`. После приёмки на копии Vinteo отдельно подтверждено [подключение в рабочем CI](../2026-12-19-planstage-core-host.md#vinteo-beta5). Исправления по независимому ревью проверены повторно. [Сверка 21 декабря 2026 года](../2026-12-19-planstage-core-host.md#приёмка-пилота-на-beta4) · [Vinteo на 8bf94660](https://git.vinteo.com/frontend/vinteo.frontend/-/blob/8bf94660ddbbd7c4921e9161c1ee7238b1a9a884/scripts/core-ci.mjs).
 
 В опубликованной beta.4 публичных `read({action:"validate"})` и `core validate --json` нет. Контрольной реализацией служит валидатор Vinteo на `8bf94660`. Проектные требования передаются отдельным профилем. См. [результаты проверки](#локальная-проверка).
 

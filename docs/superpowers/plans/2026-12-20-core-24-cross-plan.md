@@ -2,7 +2,7 @@
 
 [Карта работ](2026-12-19-planstage-core-host.md) · [Контракт и границы](../specs/2026-12-20-vinteo-core-boundaries.md)
 
-**Статус.** Частично выполнен. [Сверка 21 декабря 2026 года](2026-12-19-planstage-core-host.md#приёмка-пилота-на-beta4) · [Vinteo на 8bf94660](https://git.vinteo.com/frontend/vinteo.frontend/-/blob/8bf94660ddbbd7c4921e9161c1ee7238b1a9a884/openspec/changes/personal-whiteboard/tasks.md).
+**Статус.** Частично выполнен. [После слияния на beta.5](2026-12-19-planstage-core-host.md#vinteo-beta5) · [Снимок пилота beta.4](2026-12-19-planstage-core-host.md#приёмка-пилота-на-beta4) · [Vinteo на 8bf94660](https://git.vinteo.com/frontend/vinteo.frontend/-/blob/8bf94660ddbbd7c4921e9161c1ee7238b1a9a884/openspec/changes/personal-whiteboard/tasks.md).
 
 Сверены T-09–T-15, поставки в !5602 и границы продолжения. История слияний не создаёт связи в Core. По T-15 подтверждение позднего входа Desktop не закрывает требование Web. В [продолжении](https://git.vinteo.com/frontend/vinteo.frontend/-/blob/8bf94660ddbbd7c4921e9161c1ee7238b1a9a884/openspec/changes/personal-whiteboard-continuation/tasks.md) свой CHECK-05. Для него нужно согласовать текст уведомления об отмене показа.
 

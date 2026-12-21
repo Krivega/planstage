@@ -1,6 +1,10 @@
 # Simple PlanStage Coordination Implementation Plan
 
-**Реализовано в 0.13.0, приёмка подтверждена частично.** Коммит `c7b7717` содержит реестр формата 3, автоматический выбор исполнителя и ID операции, [проверки установки](../../../tests/e2e/init-registry.test.mjs) и [сценарий до получения протокола](../../../tests/e2e/simple-coordination.test.mjs). Отмечены изменения кода и тестов. Для отдельных запусков до и после правок и проверки архива именно этой версии в репозитории нет полного отчёта.
+**Архив · 21 декабря 2026 года.** Реализация 0.13.0 подтверждена [CI на c7b7717](https://github.com/Krivega/planstage/actions/runs/49489646230). На Node.js 22.12, 24 и 26 прошли по 699 тестов с 17 пропусками и проверка упаковки `npm pack --dry-run --ignore-scripts`. [Сценарии без ручных ID, конкуренция двух рабочих копий и совместимость v2](https://github.com/Krivega/planstage/actions/runs/49489646230/job/152352870725) прошли. Отдельные запуски до правок и полная матрица архивов этой версии не подтверждены. [Текущий пример](../../../../tests/e2e/simple-coordination.test.mjs) явно выбирает v4. Для новых установок действует [Core v6](../../../../guide/legacy.md).
+
+> Ниже сохранена исходная редакция. Статусы, команды и поручения относятся к описанному в ней периоду.
+
+**Реализовано в 0.13.0, приёмка подтверждена частично.** Коммит `c7b7717` содержит реестр формата 3, автоматический выбор исполнителя и ID операции, [проверки установки](../../../../tests/e2e/init-registry.test.mjs) и [сценарий до получения протокола](../../../../tests/e2e/simple-coordination.test.mjs). Отмечены изменения кода и тестов. Для отдельных запусков до и после правок и проверки архива именно этой версии в репозитории нет полного отчёта.
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
@@ -10,7 +14,7 @@
 
 **Tech Stack:** Node.js ≥22.12.0, TypeScript 6, ESM, Git, `node:test`. Новые зависимости не нужны.
 
-**Spec:** [Согласованное решение](../specs/2026-12-14-simple-coordination-design.md) · `docs/superpowers/specs/2026-12-14-simple-coordination-design.md`
+**Spec:** [Согласованное решение](../../specs/2026-12-14-simple-coordination-design.md) · `docs/superpowers/specs/2026-12-14-simple-coordination-design.md`
 
 ## Global Constraints
 
