@@ -1,3 +1,4 @@
+import {projectEnv} from "../helpers/packed.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {execFileSync,spawnSync} from "node:child_process";
@@ -419,7 +420,7 @@ test("13. Отзыв между preview и apply не выдаёт резерв 
           workFacts:{suppliers:[supplier],satisfies:()=>true},reviewSource:target=>report(target,target.subject==="A")});
       `;
       const cli=spawnSync(process.execPath,["--input-type=module","-e",adapter,JSON.stringify({options,supplier})],
-        {cwd:root,env:{PATH:process.env.PATH,HOME:root,XDG_STATE_HOME:process.env.XDG_STATE_HOME,GIT_CONFIG_NOSYSTEM:"1"},
+        {cwd:root,env:{...projectEnv(root),XDG_STATE_HOME:process.env.XDG_STATE_HOME},
           encoding:"utf8",input:JSON.stringify({id,unit,expected,digest,operationId})});
       assert.equal(cli.status,1,cli.stderr+cli.stdout);
       assert.deepEqual(JSON.parse(cli.stdout).reasons,refusal.reasons);

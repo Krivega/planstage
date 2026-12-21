@@ -8,7 +8,7 @@ import {join} from "node:path";
 import {existsSync,mkdtempSync,readFileSync,readdirSync,realpathSync,renameSync,writeFileSync} from "node:fs";
 import {catalog,ready,call} from "../helpers/core-public.mjs";
 import {installedModule} from "../helpers/openspec.mjs";
-import {temp} from "../helpers/packed.mjs";
+import {temp,projectEnv} from "../helpers/packed.mjs";
 import {testSource} from "../helpers/core-source.mjs";
 
 const {localRevisionSource}=await installedModule("kernel/store");
@@ -20,7 +20,7 @@ const commit=git=>{
 };
 const coordination={registry:"local",exclusivity:"task"};
 const scratch=()=>realpathSync(mkdtempSync(join(temp,"peer-")));
-const isolated=(root,protocol="")=>({PATH:process.env.PATH,HOME:root,GIT_CONFIG_NOSYSTEM:"1",
+const isolated=(root,protocol="")=>({...projectEnv(root),
   GIT_ALLOW_PROTOCOL:protocol,GIT_OPTIONAL_LOCKS:"0",XDG_STATE_HOME:join(root,".state")});
 const actor=session=>({id:"alice",session,workspace:"copy-"+session});
 const open=(root,session,extra={})=>({root,actor:actor(session),finishFacts:{criteria:{"T-01":true}},

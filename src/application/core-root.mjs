@@ -1,6 +1,6 @@
 import {CoreRefusal} from "../kernel/refusal.mjs";
 import {lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile} from "node:fs/promises";
-import {tmpdir} from "node:os";
+import {constants,tmpdir} from "node:os";
 import {dirname, join, resolve, relative, sep} from "node:path";
 import {fileURLToPath} from "node:url";
 import {pathParts} from "../config/roots.mjs";
@@ -64,11 +64,32 @@ async function yaml(path) {
   return data;
 }
 
+export function temporaryDirectoryError() {
+  return new BindingError("TEMP_UNAVAILABLE",
+    "Не удалось создать временную копию OpenSpec. Проверьте каталог временных файлов, права записи и свободное место.",
+    "UNKNOWN");
+}
+
+async function temporaryCopy(prefix,parent) {
+  try {return await mkdtemp(join(parent??await realpath(tmpdir()),prefix));}
+  catch {throw temporaryDirectoryError();}
+}
+
+function copyWriteError(error) {
+  // На macOS Node.js может вернуть EDQUOT только числом.
+  if(error.code==="ENOSPC" || error.code==="EDQUOT" || error.errno===-constants.errno.EDQUOT)
+    throw temporaryDirectoryError();
+  throw error;
+}
+
+const makeCopyDirectory=(path,options)=>mkdir(path,options).catch(copyWriteError);
+const writeCopy=(path,bytes,options)=>writeFile(path,bytes,options).catch(copyWriteError);
+
 // Копируем только обычные файлы. Ссылки и устройства не попадают в окружение CLI.
 async function copyTree(from,to) {
   const info=await lstat(from);
   if(info.isDirectory()) {
-    await mkdir(to,{recursive:true});
+    await makeCopyDirectory(to,{recursive:true});
     for(const entry of await readdir(from)) await copyTree(join(from,entry),join(to,entry));
   } else {
     if(!info.isFile()) {
@@ -76,7 +97,7 @@ async function copyTree(from,to) {
       error.path=from;
       throw error;
     }
-    await writeFile(to,await readFile(from),{flag:"wx"});
+    await writeCopy(to,await readFile(from),{flag:"wx"});
   }
 }
 async function configAt(dir) {
@@ -168,7 +189,7 @@ async function preparePresets(config,store,trust,temp,snapshot) {
     // Исключаем ветвь скачивания даже при промахе собственного кеша OpenSpec.
     links.push({path:target,use:link.use});
   }
-  await writeFile(config.path,stringify({...config.data,presets:links}));
+  await writeCopy(config.path,stringify({...config.data,presets:links}));
   return presets;
 }
 
@@ -201,7 +222,7 @@ async function verifySchema({file,source,definition},store,temp,home) {
       pathParts(artifact.template);
     }
   } catch {throw new BindingError("MATERIAL_PATH","Недопустимый путь материала или шаблона.");}
-  const isolated=await mkdtemp(join(temp,"schema-check-"));
+  const isolated=await temporaryCopy("schema-check-",temp);
   await copyTree(dirname(file),join(isolated,"openspec/schemas/selected"));
   const verified=await runOpenSpec(isolated,["schema","validate","selected","--json"],undefined,home);
   const result=verified.status==="READY"?trackingArtifact(definition):verified;
@@ -219,9 +240,9 @@ async function inspect(options,input,temp,consume,recoveryMetadata,{proposal,sna
     !(schema && preset),"Недопустимый выбор схемы или пресета.");
   const {root,store,storeId}=await verifiedStore(options);
   const copy=join(temp,"project"),home=join(temp,"home"),dir=join(copy,"openspec");
-  await mkdir(home);
+  await makeCopyDirectory(home);
   if(storeId) {
-    await mkdir(join(copy,".openspec-store"),{recursive:true});
+    await makeCopyDirectory(join(copy,".openspec-store"),{recursive:true});
     const file=join(copy,".openspec-store/store.yaml");
     const metadata=join(store,".openspec-store/store.yaml");
     await copyTree(snapshot?await snapshot.local(metadata):metadata,file);
@@ -232,7 +253,7 @@ async function inspect(options,input,temp,consume,recoveryMetadata,{proposal,sna
   if(proposal!==undefined) {
     // Только в копии. Запускаем штатное определение корня, пресетов и схемы.
     const path=(await configAt(dir)).path??join(dir,"config.yaml");
-    await writeFile(path,proposal);
+    await writeCopy(path,proposal);
   }
   const config=await configAt(dir);
   check(config.data.store===undefined,"Нужна явная привязка хранилища.");
@@ -242,10 +263,10 @@ async function inspect(options,input,temp,consume,recoveryMetadata,{proposal,sna
   // Не запускаем new повторно: дата и выбор взяты из одобренных байтов.
   if(recoveryMetadata!==undefined) {
     check(!create && Buffer.isBuffer(recoveryMetadata),"Некорректный снимок создания.");
-    if(!await exists(change)) await mkdir(change,{recursive:true});
+    if(!await exists(change)) await makeCopyDirectory(change,{recursive:true});
     const names=await readdir(change);
     const path=join(change,".openspec.yaml");
-    if(!names.length) await writeFile(path,recoveryMetadata,{flag:"wx"});
+    if(!names.length) await writeCopy(path,recoveryMetadata,{flag:"wx"});
     else check(names.length===1 && names[0]===".openspec.yaml" && (await readFile(path)).equals(recoveryMetadata),
       "При восстановлении создания обнаружены другие файлы.");
   }
@@ -371,7 +392,7 @@ export function withVerifiedBinding(options,input,consume,recoveryMetadata) {
 async function inspectCopy(options,input,consume,recoveryMetadata,comparison) {
   let temp;
   try {
-    temp=await mkdtemp(join(await realpath(tmpdir()),"planstage-binding-"));
+    temp=await temporaryCopy("planstage-binding-");
     return await inspect(options,input,temp,consume,recoveryMetadata,comparison);
   } catch(error) {
     if(error instanceof BindingError) return error.result;
@@ -386,7 +407,7 @@ async function inspectCopy(options,input,consume,recoveryMetadata,comparison) {
 // источники добавляются только после проверки их привязки и лишь при запросе.
 // Каждый запуск CLI получает собственную рабочую копию этих байтов.
 export async function withSelectionSnapshot(store,consume,onError) {
-  const temp=await mkdtemp(join(await realpath(tmpdir()),"planstage-selection-"));
+  let temp;
   const sources=new Map();
   async function local(path) {
     for(const [source,copy] of sources) {
@@ -398,6 +419,7 @@ export async function withSelectionSnapshot(store,consume,onError) {
     return copy;
   }
   try {
+    temp=await temporaryCopy("planstage-selection-");
     const dir=await local(await directory(join(store,"openspec")));
     return await consume(dir,{local,remote:remoteCollections(temp)});
   } catch(error) {
@@ -405,7 +427,7 @@ export async function withSelectionSnapshot(store,consume,onError) {
     if(error instanceof BindingError) return error.result;
     throw error;
   } finally {
-    await rm(temp,{recursive:true,force:true});
+    if(temp) await rm(temp,{recursive:true,force:true});
   }
 }
 

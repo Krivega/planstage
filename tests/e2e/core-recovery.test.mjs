@@ -1,6 +1,6 @@
 import {execFileSync} from "node:child_process";
 import {randomBytes} from "node:crypto";
-import {bin} from "../helpers/packed.mjs";
+import {bin,projectEnv} from "../helpers/packed.mjs";
 import {catalog,snapshot,call,ready as reply} from "../helpers/core-public.mjs";
 import assert from "node:assert/strict";
 import {statSync,writeFileSync,renameSync} from "node:fs";
@@ -483,7 +483,7 @@ for(const action of ["attach","activate"]) test("Потерянный ответ
   assert.match(missing.reasons[0].message,/operationId/);
   assert.ok(!JSON.stringify(missing).includes("unknown-secret"));
   assert.deepEqual(reply(await fresh.recover(recovery)).stamp,history.stamp);
-  const env={PATH:process.env.PATH,HOME:root,GIT_CONFIG_NOSYSTEM:"1",GIT_ALLOW_PROTOCOL:"",
+  const env={...projectEnv(root),
     PLANSTAGE_SESSION:randomBytes(32).toString("hex")};
   const cli=()=>reply(JSON.parse(execFileSync(process.execPath,[bin,"core","recover","--json"],{
     cwd:root,input:JSON.stringify(recovery),env,encoding:"utf8"

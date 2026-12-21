@@ -23,21 +23,21 @@ before((t) => {
   bin = join(temp, "node_modules/planstage/bin/planstage.mjs");
 });
 
+// CLI создаёт рабочие копии OpenSpec. Не теряем выбранный диск при очистке окружения.
+export function projectEnv(home) {
+  return { PATH: process.env.PATH, HOME: home, GIT_CONFIG_NOSYSTEM: "1", GIT_ALLOW_PROTOCOL: "",
+    TMPDIR: temp, TMP: temp, TEMP: temp };
+}
+
 export function emptyProject() {
   const cwd = mkdtempSync(join(temp, "project "));
-  const env = { PATH: process.env.PATH, HOME: cwd, GIT_CONFIG_NOSYSTEM: "1", GIT_ALLOW_PROTOCOL: "" };
+  const env = projectEnv(cwd);
   const git = (...args) => execFileSync("git", args, { cwd, env, encoding: "utf8" }).trim();
   git("init", "-q", "-b", "main");
-  git(
-    "-c",
-    "user.name=Test",
-    "-c",
-    "user.email=test@example.invalid",
-    "commit",
-    "-qm",
-    "Fixture",
-    "--allow-empty",
-  );
+  // Фоновое обслуживание может изменить .git/objects между снимками проекта.
+  const commit = (...args) => git("-c", "maintenance.auto=false", "-c", "user.name=Test",
+    "-c", "user.email=test@example.invalid", "commit", ...args);
+  commit("-qm", "Fixture", "--allow-empty");
   const run = (args, code = 0, input = "") => {
     const out = spawnSync(process.execPath, [bin, ...args, "--json"], {
       cwd,
@@ -49,7 +49,7 @@ export function emptyProject() {
     assert.equal(out.status, code, args.join(" ") + " " + (out.stdout + out.stderr).slice(0, 400));
     return JSON.parse(out.stdout);
   };
-  return { cwd, git, run };
+  return { cwd, git, commit, run, env };
 }
 
 export function project(schema = "standard", provider) {

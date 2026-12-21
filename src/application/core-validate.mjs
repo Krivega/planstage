@@ -12,7 +12,7 @@ import {refusalOf} from "../kernel/refusal.mjs";
 import {resolveSettings} from "../kernel/settings.mjs";
 import {validateDeltas} from "./core-deltas.mjs";
 import {checkOpenSpec} from "./core-openspec.mjs";
-import {inspectSelection,trackVerified,verifiedStore,withSelectionSnapshot} from "./core-root.mjs";
+import {inspectSelection,trackVerified,verifiedStore,withSelectionSnapshot,temporaryDirectoryError} from "./core-root.mjs";
 
 const ok={status:"READY",reasons:[]};
 const changesPath="openspec/changes";
@@ -174,7 +174,9 @@ async function validate(options) {
   if(config.status!=="READY") return located(config,configPath);
   const defaults=settings(local,config.value);
   if(defaults.status!=="READY") return located(defaults,configPath);
-  const temp=realpathSync(tmpdir());
+  let temp;
+  try {temp=realpathSync(tmpdir());}
+  catch {throw temporaryDirectoryError();}
   if([root,binding.store].some(path=>temp===path || temp.startsWith(path+sep)))
     return located(failure("TEMP_UNAVAILABLE","UNKNOWN"),"openspec");
   return withSelectionSnapshot(binding.store,(dir,snapshot)=>validateSelection(local,config.value,dir,snapshot),

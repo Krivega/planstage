@@ -1,6 +1,6 @@
 import {pathToFileURL} from "node:url";
 import {spawnSync} from "node:child_process";
-import {bin} from "../helpers/packed.mjs";
+import {bin,projectEnv} from "../helpers/packed.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
@@ -188,7 +188,7 @@ test("02. Без источника API, CLI и UI показывают один
   const adapter='import {runCLI} from '+JSON.stringify(pathToFileURL(bin).href)+
     ';await runCLI(process.argv.slice(1),{core:'+JSON.stringify(options)+'});';
   const child=spawnSync(process.execPath,["--input-type=module","-e",adapter,"core","activate","--preview","--json"],{
-    cwd:root,env:{PATH:process.env.PATH,HOME:root,GIT_CONFIG_NOSYSTEM:"1",GIT_ALLOW_PROTOCOL:""},
+    cwd:root,env:projectEnv(root),
     input:JSON.stringify({id,expected}),encoding:"utf8"
   });
   assert.equal(child.status,0,child.stdout+child.stderr);

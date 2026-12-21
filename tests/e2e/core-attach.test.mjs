@@ -278,9 +278,9 @@ test("create planstage готовит граф перед задачами",asyn
 });
 
 test("регистрация двух клонов, потеря ответа, поколение и повтор исторического ID",async t=>{
-  const {root,git,env,dir}=setup(t);
+  const {root,git,commit,env,dir}=setup(t);
   git("add","openspec",".planstage/core.yaml");
-  git("commit","-qm","fixture");
+  commit("-qm","fixture");
   const clone=join(root,"second");
   execFileSync("git",["clone","-q","--no-local",root,clone],{cwd:root,env:{...env,GIT_ALLOW_PROTOCOL:"file"}});
   const source=localRevisionSource(realpathSync(emptyProject().cwd));
@@ -531,9 +531,9 @@ for(const race of ["selected","other","shadow"]) test("N03 N05 пресеты п
 });
 
 test("N10 новый просмотр в отставшем клоне не получает чужую обязательную политику",async t=>{
-  const {root,dir,git,env}=setup(t);
+  const {root,dir,git,commit,env}=setup(t);
   git("add","openspec",".planstage/core.yaml");
-  git("commit","-qm","fixture");
+  commit("-qm","fixture");
   const clone=join(root,"old");
   execFileSync("git",["clone","-q","--no-local",root,clone],{cwd:root,env:{...env,GIT_ALLOW_PROTOCOL:"file"}});
   const source=localRevisionSource(realpathSync(emptyProject().cwd));
@@ -569,7 +569,7 @@ test("N10 локальный клиент не заменяет обязател
 
 for(const variant of ["local-unused","local-builtin","local-schema","absolute-schema","remote-unused","remote-schema"]) {
   test("восстановление регистрации в другом клоне с пресетом "+variant,async t=>{
-    const {root,dir,git,env,put}=setup(t);
+    const {root,dir,git,commit,env,put}=setup(t);
     const chosen=!variant.endsWith("unused"), custom=variant.endsWith("schema");
     const pin=variant.startsWith("remote")?{repo:"https://example.invalid/team.git",sha:"a".repeat(40)}:undefined;
     const collection=join(root,"collection");
@@ -588,7 +588,7 @@ for(const variant of ["local-unused","local-builtin","local-schema","absolute-sc
     const link=pin??{path:absolute?collection:"../collection"};
     writeFileSync(join(root,"openspec/config.yaml"),JSON.stringify({presets:[{...link,use:["example"]}]}));
     git("add","openspec","collection",".planstage/core.yaml");
-    git("commit","-qm","fixture");
+    commit("-qm","fixture");
     const clone=join(root,"second");
     execFileSync("git",["clone","-q","--no-local",root,clone],{cwd:root,env:{...env,GIT_ALLOW_PROTOCOL:"file"}});
     const source=localRevisionSource(realpathSync(emptyProject().cwd));

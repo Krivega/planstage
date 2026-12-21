@@ -5,7 +5,7 @@ import {createHash} from "node:crypto";
 import {symlinkSync,rmSync} from "node:fs";
 import {join} from "node:path";
 import {pathToFileURL} from "node:url";
-import {bin} from "../helpers/packed.mjs";
+import {bin,projectEnv} from "../helpers/packed.mjs";
 import {catalog,ready,snapshot,call} from "../helpers/core-public.mjs";
 import {installedModule} from "../helpers/openspec.mjs";
 
@@ -372,7 +372,7 @@ test("N25. Встроенный CLI получает сеанс от прова�
   for(const token of [undefined,"f".repeat(64)]) await t.test(token?"с переменной":"без переменной",()=>{
     const result=spawnSync(process.execPath,["--input-type=module","-e",adapter],{
       cwd:root,input:JSON.stringify({id,expected:draft.stamp}),encoding:"utf8",
-      env:{PATH:process.env.PATH,HOME:root,GIT_CONFIG_NOSYSTEM:"1",GIT_ALLOW_PROTOCOL:"",PLANSTAGE_SESSION:token}
+      env:{...projectEnv(root),PLANSTAGE_SESSION:token}
     });
     assert.equal(result.status,0,result.stderr+result.stdout);
     ready(JSON.parse(result.stdout));

@@ -7,7 +7,7 @@ import {catalog,ready,snapshot,call} from "../helpers/core-public.mjs";
 
 import {spawnSync} from "node:child_process";
 import {randomBytes} from "node:crypto";
-import {bin} from "../helpers/packed.mjs";
+import {bin,projectEnv} from "../helpers/packed.mjs";
 
 test("P44 add-catalog через публичный API, новая сессия сохраняет разметку и не наследует свидетельства",async t=>{
   const {root,id,unit,request,path,options,open,api,original}=await catalog(t);
@@ -80,7 +80,7 @@ test("Каталог показывает activate, но для активаци
   for(const flags of [[],["--json"]]) {
     const output=spawnSync(process.execPath,[bin,"core","activate","--preview",...flags],{
       cwd:root,input:JSON.stringify(input),encoding:"utf8",
-      env:{PATH:process.env.PATH,HOME:root,GIT_CONFIG_NOSYSTEM:"1",GIT_ALLOW_PROTOCOL:"",PLANSTAGE_SESSION:session}
+      env:{...projectEnv(root),PLANSTAGE_SESSION:session}
     });
     assert.equal(output.status,2);
     assert.ok(!(output.stdout+output.stderr).includes(session));
@@ -433,7 +433,7 @@ test("R20 add-catalog через CLI и API, два сеанса, подтвер
     const command=client?["--input-type=module","-e",adapter]:[bin];
     const output=spawnSync(process.execPath,[...command,"core",action,...mode?[mode]:[],"--json"],{
       cwd:root,input:JSON.stringify(input),encoding:"utf8",
-      env:{PATH:process.env.PATH,HOME:root,GIT_CONFIG_NOSYSTEM:"1",GIT_ALLOW_PROTOCOL:"",PLANSTAGE_SESSION:token}
+      env:{...projectEnv(root),PLANSTAGE_SESSION:token}
     });
     assert.equal(output.status,code,action+" "+(output.stderr+output.stdout).slice(0,600));
     assert.ok(!output.stdout.includes(session) && !output.stdout.includes(other));
@@ -661,7 +661,7 @@ function coreOutput(root,{action,...input},flags,code=0,denyStatus=false) {
   `]:[bin];
   const output=spawnSync(process.execPath,[...command,"core",action,...flags],{
     cwd:root,input:JSON.stringify(input),encoding:"utf8",
-    env:{PATH:process.env.PATH,HOME:root,GIT_CONFIG_NOSYSTEM:"1",GIT_ALLOW_PROTOCOL:"",PLANSTAGE_SESSION:"a".repeat(64)}
+    env:{...projectEnv(root),PLANSTAGE_SESSION:"a".repeat(64)}
   });
   assert.equal(output.status,code,(output.stderr+output.stdout).slice(0,400));
   return output.stdout;

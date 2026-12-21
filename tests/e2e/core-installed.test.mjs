@@ -8,7 +8,34 @@ import {delimiter,join,dirname} from "node:path";
 import {execFileSync,spawnSync} from "node:child_process";
 import {chmodSync,symlinkSync,cpSync,existsSync,mkdirSync,readFileSync,readdirSync,realpathSync,renameSync,rmSync,unlinkSync,writeFileSync} from "node:fs";
 import {pathToFileURL} from "node:url";
-import {bin,emptyProject,manifest,legacyProject,temp} from "../helpers/packed.mjs";
+import {bin,emptyProject,manifest,legacyProject,temp,projectEnv} from "../helpers/packed.mjs";
+
+test("Дочерний процесс использует временный каталог установки вне рабочего дерева",()=>{
+  const {cwd,env}=emptyProject();
+  const dir=execFileSync(process.execPath,["-p","require('node:os').tmpdir()"],{cwd,env,encoding:"utf8"}).trim();
+  assert.equal(realpathSync(dir),realpathSync(temp));
+  assert.equal(dirname(realpathSync(cwd)),realpathSync(dir));
+});
+
+test("Core сообщает о недоступном временном каталоге до проверки материалов OpenSpec",async t=>{
+  const {root,request,run}=await catalog(t);
+  const input=JSON.stringify({id:request.id,graph:request.graph});
+  const before=snapshot(root);
+  const dirs=[join(temp,"missing-private-dir"),join(temp,"package.json")];
+  for(const dir of dirs) for(const args of [["attach","--preview"],["validate"]]) {
+    const child=spawnSync(process.execPath,[bin,"core",...args,"--json"],{
+      cwd:root,encoding:"utf8",input:args[0]==="attach"?input:"",
+      env:{...projectEnv(root),TMPDIR:dir,TMP:dir,TEMP:dir}
+    });
+    assert.equal(child.status,2,child.stdout+child.stderr);
+    const result=JSON.parse(child.stdout);
+    assert.equal(result.status,"UNKNOWN");
+    assert.equal(result.reasons[0].code,"TEMP_UNAVAILABLE");
+    assert.ok(!child.stdout.includes(dir));
+  }
+  assert.deepEqual(snapshot(root),before);
+  ready(run(["core","attach","--preview"],0,input));
+});
 
 test("Изоляция OpenSpec сохраняет единственный Git из того же каталога",async t=>{
   const prior=process.env.PATH;
@@ -853,8 +880,7 @@ test("Приёмка C. Установка вне исходников и при
   const {root,request,id,api}=local;
   const {stamp}=await call(api,request);
   // Новый процесс разрешает корневой экспорт пакета со стороны потребителя.
-  const env={PATH:process.env.PATH,HOME:temp,XDG_STATE_HOME:process.env.XDG_STATE_HOME,
-    GIT_CONFIG_NOSYSTEM:"1",GIT_ALLOW_PROTOCOL:""};
+  const env={...projectEnv(temp),XDG_STATE_HOME:process.env.XDG_STATE_HOME};
   const script=`
     import {runCoreCli,createGitLabObservations,createPlanStageCore,openSqliteSource,
       sqliteBinding,adoptSqliteSource} from "planstage";
