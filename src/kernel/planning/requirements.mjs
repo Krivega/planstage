@@ -1,4 +1,5 @@
 import {parse} from 'yaml';
+import {fromMarkdown} from 'mdast-util-from-markdown';
 import {sha256} from '../hash.mjs';
 import {draftPreparation} from './authoring.mjs';
 import {specification,scenarioBlocks,areasInProposal,validId,requireSpec} from './specifications.mjs';
@@ -401,8 +402,18 @@ function compareRule(row,operation,current,accepted) {
     result='### Requirement: '+toName+prior.slice(prior.indexOf('\n'));
   }
   if(row.operation==='REMOVED') {
-    for(const label of ['Reason','Migration']) requireSpec(
-      new RegExp('^\\*\\*'+label+'\\*\\*:[ \\t]*\\S','mi').test(result),'REMOVAL_DETAILS',detail);
+    // Подсказка в комментарии или примере кода не является планом перехода.
+    const labels=new Set();
+    for(const node of fromMarkdown(result).children) {
+      if(node.type!=='paragraph') continue;
+      for(const child of node.children) {
+        if(child.type!=='strong' || child.position.start.column!==1) continue;
+        const line=result.slice(child.position.start.offset,node.position.end.offset).split('\n',1)[0];
+        const match=/^\*\*(Reason|Migration)\*\*:[ \t]*\S/i.exec(line.replace(/<!--[\s\S]*?(?:-->|$)/g,''));
+        if(match) labels.add(match[1].toLowerCase());
+      }
+    }
+    requireSpec(labels.size===2,'REMOVAL_DETAILS',detail);
     result=null;
   }
   const proposed=fingerprint(result);

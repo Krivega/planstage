@@ -4,7 +4,7 @@ import {failure,digest} from "../kernel/hash.mjs";
 const step=["id","expected","unit"],plan=["id","expected"];
 const draft=["id","graph?","schema?","preset?","title?","goal?"];
 const reads={
-  list:["query?"],explore:["query?"],catalog:[],doctor:[],settings:["proposedOpenSpec?"],registry:["id"],status:["id"],history:["id"],receipt:["id","generation?"],
+  list:["query?"],explore:["query?"],catalog:[],validate:[],doctor:[],settings:["proposedOpenSpec?"],registry:["id"],status:["id"],history:["id"],receipt:["id","generation?"],
   checks:["id"],delivery:["id"],next:["id","unit?"],context:["id","unit?"],continue:["id"],compare:["id"],evaluate:["request"]
 };
 const changes={

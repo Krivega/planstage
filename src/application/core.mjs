@@ -1,3 +1,4 @@
+import {validateProject} from "./core-validate.mjs";
 import {configuredSqlite} from "../storage/core-sqlite.mjs";
 import {externalResults} from "../kernel/decision/delivery.mjs";
 import {deliveryGuard} from "./core-delivery.mjs";
@@ -11,7 +12,7 @@ import {parse} from "yaml";
 import {read} from "../storage/transactions.mjs";
 import {hasSourceInstallation} from "../kernel/store.mjs";
 import {installation} from "./installation.js";
-import {configPath,readBoundProject,policyProof,singleObserver} from "../kernel/project.mjs";
+import {configPath,invalidPolicy,readBoundProject,policyProof,singleObserver} from "../kernel/project.mjs";
 import {createBoundStateClient,coreEvent} from "../kernel/revisions.mjs";
 import {digest,sha256,failure,operationFingerprint} from "../kernel/hash.mjs";
 import {selectWork} from "../kernel/context.mjs";
@@ -49,7 +50,7 @@ export function copyCoreOptions(options) {
     "deliverySource","reviewSource","publication","evidence","archiveFacts","area","proofs","revisionFacts",
     "outcomeFacts","workFacts","finishFacts","inputs","analysis","sources","requirementClients","workspaceClients",
     "now","resolveOutcome","stageIdle","workspace","inspectAttempt","confirmAttemptAbsent","runners","desktop",
-    "activity","onPause","onVerification",
+    "activity","onPause","onVerification","validation",
     // Сохраняем также признаки устаревших входов для отказа при миграции.
     "coordination","facts","plan","beginReviews","migration","legacyAdmission","confirmOwner","resolveAssignee",
     "commitTransfer","registry"]) {
@@ -115,8 +116,8 @@ export async function bind(options,input,method,makeState=createBoundStateClient
     return failure("PROJECT_MISSING","UNKNOWN","Инициализируйте проект PlanStage.");
   }
   if(options.policy!==undefined) {
-    if(!options.policy || Object.getPrototypeOf(options.policy)!==Object.prototype ||
-      Object.keys(options.policy).some(k=>!["constraints","declarations"].includes(k))) return failure("INVALID_POLICY");
+    const invalid=invalidPolicy(options.policy);
+    if(invalid) return invalid;
     options.policy=structuredClone(options.policy);
   }
   const projectBinding=options.projectBinding??{root,store:root,project:local.project,projectHash:sha256(raw)};
@@ -501,6 +502,7 @@ export function createCoreWithClient(options,makeState) {
       if(method==="recover") input.action="recover";
       if(method==="preview") input.operationId??=randomUUID();
       if(input.action==="catalog") return reply(ready({operations:operationCatalog()}));
+      if(input.action==="validate") return reply(await validateProject(base));
       if(input.action==="evaluate") return invoke("preview",input.request);
       const connected=base.extensions?connectProviders(singleObserver(base)):base;
       const project=valueOf(await bind({...connected,actor:connected.actor??local},input,method,makeState,fn=>{close=fn}));

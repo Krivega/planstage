@@ -369,14 +369,20 @@ export function revisionAfter(stamp,action,intent) {
   return changed?stamp.revision+1:stamp.revision;
 }
 
+export function checkWorkStructure(graph,tasks) {
+  if(!graph.units.some(u=>u.kind==="stage") || !tasks.length) return failure("STAGE_REQUIRED");
+  if(requiredWork(graph).emptyGroups.length) return failure("GROUP_EMPTY");
+  const taskIds=new Set(graph.units.filter(u=>u.kind==="task").map(u=>u.id));
+  if(graph.units.some(u=>taskIds.has(u.parent))) return failure("TASK_PARENT");
+}
+
 export function revisionReadiness(candidate) {
   const {graph,stamp,effective,facts,links,deltas}=candidate;
   const plan={...graph,...stamp,workspacePlans:facts.workspacePlans,contracts:facts.contracts};
-  if(!graph.units.some(u=>u.kind==="stage") || !candidate.tasks.length) return failure("STAGE_REQUIRED");
-  if(requiredWork(graph).emptyGroups.length) return failure("GROUP_EMPTY");
+  const invalid=checkWorkStructure(graph,candidate.tasks);
+  if(invalid) return invalid;
   const warnings=[];
   for(const u of graph.units) {
-    if(u.kind==="task" && graph.units.some(child=>child.parent===u.id)) return failure("TASK_PARENT");
     const size=facts.sizes?.[u.id];
     const result=measureSize(effective,u.kind,size?.actual,size?.allowed);
     if(result.status!=="READY") return result;

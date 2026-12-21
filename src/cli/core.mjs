@@ -16,6 +16,7 @@ const trustHelp = "Критерии, правила архива, наблюде
 const operations = operationCatalog();
 const commands = kind => operations.filter(op => op.kind === kind).map(op => op.id).join("|");
 export const coreHelp = [
+  "planstage core validate --json — проверка структуры без сеанса, реестра и сети.",
   "planstage core registry-init|registry-bind --json (PLANSTAGE_REGISTRY_DIR)",
   "planstage core " + commands("read") + " [--json] < input.json",
   "planstage core " + commands("change") + " [--preview | --apply] [--json] < input.json",
@@ -117,8 +118,8 @@ export async function runCore(root, args, json, options = {}) {
     if (!input || typeof input !== "object" || Array.isArray(input)) throw new InvalidCall("На входе ожидается объект JSON.");
     if (route.kind !== "recovery" && Object.hasOwn(input,"action") && input.action !== action)
       throw new InvalidCall(`Поле action не совпадает с командой ${action}. Уберите action из JSON.`);
-    const context = {...client(root, options), [transientSession]:sessionHelp};
-    const session = context.actor || context.identify || context.extensions?.provider("identity");
+    const context = action === "validate" ? {...options,root} : {...client(root, options), [transientSession]:sessionHelp};
+    const session = action !== "validate" && (context.actor || context.identify || context.extensions?.provider("identity"));
     // У одноразовой команды нет таймера. Для ухода сеанс обязателен,
     // а точка продолжения и очередь те же, что у долгоживущего клиента.
     const api = action === "history" || action === "release" && session ?

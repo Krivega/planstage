@@ -56,7 +56,7 @@ const hard=fields({mode:one("hard"),limit:count},["mode","limit"]);
 const size=(v,p)=>fields({mode:one("off","warn","hard","custom"),limit:count},
   ["warn","hard"].includes(v?.mode)?["mode","limit"]:["mode"])(v,p);
 const subject=fields({kind:validId,id:validId},["kind","id"]);
-const scenario=fields({delta:validId,scenario:validId},["delta","scenario"]);
+const scenario=fields({delta:validId,scenario:text},["delta","scenario"]);
 const checkShape={id:validId,type:one(...checkTypes),required:flag,unit:validId,files:list(path),resources:ids,
   scenarios:list((v,p)=>text(v)||scenario(v,p)),fresh:flag,ttl:count};
 const checks=rows(checkShape,["type"]);

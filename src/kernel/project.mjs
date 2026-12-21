@@ -109,7 +109,7 @@ import {realpathSync} from "node:fs";
 import {sha256} from "./hash.mjs";
 import {validateClientConstraints,validateProjectConfig,validateSavedGraph,validateStageGraph,registerDeclarations} from "./settings.mjs";
 
-function strictYaml(raw,path) {
+export function strictYaml(raw,path) {
   const doc=parseDocument(raw,{stringKeys:true,uniqueKeys:true});
   if(doc.errors.length||doc.warnings.length) throw Error(path+" "+(doc.errors[0]??doc.warnings[0]).message);
   return doc.toJS({maxAliasCount:0});
@@ -141,6 +141,11 @@ export function parseProjectConfig(root,raw,inputs=new Map(),client){
   }
   registerDeclarations(project,rows,client,file=>safe(root,file));
   return project;
+}
+
+export function invalidPolicy(policy) {
+  if(policy!==undefined && (!policy || Object.getPrototypeOf(policy)!==Object.prototype ||
+      Object.keys(policy).some(k=>!["constraints","declarations"].includes(k)))) return failure("INVALID_POLICY");
 }
 
 export function readProjectConfig(root,expected,binding={root,store:root},client){

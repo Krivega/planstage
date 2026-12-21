@@ -411,7 +411,7 @@ export function inspectCatalog(root,cache=new Map(),project=source=>source.plan)
  * @returns {import("./types.js").CoreOperationResult<import("./types.js").TrackedTask[]>}
  */
 export function bindTasks(tasks,plan) {
-  const fail=message=>({status:"BLOCKED",reasons:[{code:"TASK_BINDING",message}]});
+  const fail=(message,sourcePath)=>({status:"BLOCKED",reasons:[{code:"TASK_BINDING",message,...(sourcePath && {sourcePath})}]});
   const format=tasks[0]?.taskFormat;
   if(!["spec-driven","planstage","custom"].includes(format) || tasks.some(task=>task.taskFormat!==format))
     return fail("Нужен единый проверенный формат списка задач.");
@@ -423,19 +423,21 @@ export function bindTasks(tasks,plan) {
     const words=task.description.split(/\s+/);
     let index=0;
     if(format==="spec-driven") {
-      if(!validNumber(task,numbers) || task.sourcePath!=="tasks.md") return fail("Проверьте номер и группу "+task.line);
+      if(!validNumber(task,numbers) || task.sourcePath!=="tasks.md") return fail("Проверьте номер и группу "+task.line,task.sourcePath);
       index=1;
     } else if(format!=="planstage") {
       const positions=words.flatMap((word,i)=>executable.has(word)?[i]:[]);
-      if(positions.length!==1) return fail("Неоднозначная позиция ID в "+task.sourcePath+"#"+task.line);
+      if(positions.length!==1) return fail("Неоднозначная позиция ID в "+task.sourcePath+"#"+task.line,task.sourcePath);
       index=positions[0];
     }
     const id=words[index];
     if(!pending.delete(id) || task.unitId!==undefined && task.unitId!==id ||
       words.length<=(format==="spec-driven"?2:1))
-      return fail("Лишний, повторный или пустой пункт "+id);
-    const expected=format==="planstage"?"stages/"+(stages.get(id)??"root")+"/tasks.md":units.get(id).sourcePath;
-    if(expected!==undefined && task.sourcePath!==expected) return fail("Ожидался файл "+expected+" для "+id);
+      return fail("Лишний, повторный или пустой пункт "+id,task.sourcePath);
+    const expected=units.get(id).sourcePath;
+    if(expected!==undefined && task.sourcePath!==expected) return fail("Ожидался файл "+expected+" для "+id,task.sourcePath);
+    if(format==="planstage" && task.sourcePath!=="stages/"+(stages.get(id)??"root")+"/tasks.md")
+      return fail("Пункт относится к другому этапу "+id,task.sourcePath);
     value.push({...task,unitId:id});
   }
   if(pending.size) return fail("Отсутствуют пункты "+[...pending].join(", "));

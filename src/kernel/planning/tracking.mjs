@@ -1,6 +1,6 @@
 import {matchesGlob} from "node:path";
 
-const blocked=(code,message)=>({status:"BLOCKED",reasons:[{code,message}]});
+const blocked=(code,message,sourcePath)=>({status:"BLOCKED",reasons:[{code,message,...(sourcePath && {sourcePath})}]});
 
 export function trackingArtifact(binding) {
   const pattern=binding.apply?.tracks;
@@ -56,15 +56,15 @@ export function track(binding,reply,files,{draft=false}={}) {
     const {sourcePath,line,description,done,group}=item??{};
     if(!paths.has(sourcePath) || !Number.isSafeInteger(line) || line<=(lines.get(sourcePath)??0) ||
        typeof description!=="string" || !description.trim() || typeof done!=="boolean")
-      return blocked("TASK_LOCATION","Не удалось сопоставить пункт "+sourcePath+"#"+line);
+      return blocked("TASK_LOCATION","Не удалось сопоставить пункт "+sourcePath+"#"+line,paths.has(sourcePath)?sourcePath:undefined);
     lines.set(sourcePath,line);
     const task={taskFormat:binding.taskFormat,sourcePath,line,description,done,sha256:paths.get(sourcePath),group};
     if(binding.taskFormat==="spec-driven" && !validNumber(task,numbers))
-      return blocked("TASK_NUMBER","Проверьте номер пункта и группу "+sourcePath+"#"+line);
+      return blocked("TASK_NUMBER","Проверьте номер пункта и группу "+sourcePath+"#"+line,sourcePath);
     value.push(task);
   }
   if(lines.size!==paths.size || !value.length && !draft)
-    return blocked("TASK_EMPTY","В каждом файле должен быть хотя бы один пункт.");
+    return blocked("TASK_EMPTY","В каждом файле должен быть хотя бы один пункт.",[...paths.keys()].find(path=>!lines.has(path)));
   return {status:"READY",value};
 }
 

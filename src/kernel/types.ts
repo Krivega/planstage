@@ -60,7 +60,7 @@ export interface CorePlan extends StageGraph, Key {
 }
 export type CoreRead =
   | {action?:"list"|"explore";query?:string}
-  | {action:"catalog"|"doctor"}
+  | {action:"catalog"|"doctor"|"validate"}
   | {action:"settings";proposedOpenSpec?:string}
   | {action:"status"|"continue"|"history"|"checks"|"compare"|"delivery"|"registry";id:string}
   | {action:"receipt";id:string;generation?:number}
@@ -149,7 +149,8 @@ export interface CoreResult<Pending=Fields> extends Fields {
   affected?:{id:string;before:OpenSpecTaskSelection;after:OpenSpecTaskSelection}[];
   version:1;
   status:CoreStatus;
-  reasons:{code:string;message:string;target?:string;subject?:{kind:string;id:string};status?:CoreStatus}[];
+  checkedChanges?:string[];
+  reasons:{code:string;message:string;change?:string;path?:string;target?:string;subject?:{kind:string;id:string};status?:CoreStatus}[];
   nextActions?:string[];
   operations?:CoreOperation[];
   operationId?:string;
@@ -330,7 +331,16 @@ export interface ResolutionContext {
   files?:Record<string,string>; declarations?:NonNullable<CoreOptions["policy"]>["declarations"];
 }
 
+export type ValidationDecision = {status:"READY"} |
+  {status:"BLOCKED"|"UNKNOWN";code:string;message:string;path:string};
+export interface ValidationProfile {
+  contexts?:ReadonlyMap<string,Pick<ResolutionContext,"proposalId"|"confirmation"|"authority"> & Omit<DeltaProofs,"accepted">>;
+  project?:(input:{project:ProjectConfig;config:Fields;configFile:string;changes:string[];archive:ReadonlyMap<string,number>})=>ValidationDecision;
+  change?:(input:{id:string;graph:StageGraph;schema:string;taskFormat:TaskFormat;
+    tasks:TrackedTask[];files:ReadonlyMap<string,string>})=>ValidationDecision;
+}
 export interface CoreOptions {
+  validation?:ValidationProfile;
   policyAuthority?:()=>PolicyAuthority|undefined;
   reviewSource?:ReviewSource;
   authorize?:never;

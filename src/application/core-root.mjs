@@ -3,6 +3,7 @@ import {lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile} from 
 import {tmpdir} from "node:os";
 import {dirname, join, resolve, relative, sep} from "node:path";
 import {fileURLToPath} from "node:url";
+import {pathParts} from "../config/roots.mjs";
 import {parse,stringify} from "yaml";
 import {digest,sha256} from "../kernel/hash.mjs";
 import {track,trackingArtifact} from "../kernel/planning/tracking.mjs";
@@ -70,7 +71,11 @@ async function copyTree(from,to) {
     await mkdir(to,{recursive:true});
     for(const entry of await readdir(from)) await copyTree(join(from,entry),join(to,entry));
   } else {
-    check(info.isFile(),"Недопустимый тип файла "+from);
+    if(!info.isFile()) {
+      const error=new BindingError("OPENSPEC_BINDING","Недопустимый тип файла "+from);
+      error.path=from;
+      throw error;
+    }
     await writeFile(to,await readFile(from),{flag:"wx"});
   }
 }
@@ -188,11 +193,28 @@ export async function verifiedStore(options,{allowMissingLocal=false}={}) {
   return {root,store,storeId};
 }
 
-async function inspect(options,input,temp,consume,recoveryMetadata,{proposal,snapshot}={}) {
+async function verifySchema({file,source,definition},store,temp,home) {
+  // Не передаём OpenSpec маску, выходящую за пределы изолированной копии.
+  try {
+    for(const artifact of definition.artifacts) {
+      pathParts(artifact.generates);
+      pathParts(artifact.template);
+    }
+  } catch {throw new BindingError("MATERIAL_PATH","Недопустимый путь материала или шаблона.");}
+  const isolated=await mkdtemp(join(temp,"schema-check-"));
+  await copyTree(dirname(file),join(isolated,"openspec/schemas/selected"));
+  const verified=await runOpenSpec(isolated,["schema","validate","selected","--json"],undefined,home);
+  const result=verified.status==="READY"?trackingArtifact(definition):verified;
+  if(result.status==="READY") return;
+  const path=source.startsWith(store+sep)?relative(store,source).split(sep).join("/"):"openspec/config.yaml";
+  return {...result,reasons:result.reasons.map(reason=>({...reason,path}))};
+}
+
+async function inspect(options,input,temp,consume,recoveryMetadata,{proposal,snapshot,validation,projectOnly}={}) {
   const trust=options.openSpec??{};
   const {id,schema,preset}=input;
   const create=["create","propose"].includes(input.action);
-  check(name(id),"Недопустимое имя изменения.");
+  check(projectOnly || name(id),"Недопустимое имя изменения.");
   check((schema===undefined || create && schemaName(schema)) && (preset===undefined || create && name(preset)) &&
     !(schema && preset),"Недопустимый выбор схемы или пресета.");
   const {root,store,storeId}=await verifiedStore(options);
@@ -215,7 +237,7 @@ async function inspect(options,input,temp,consume,recoveryMetadata,{proposal,sna
   const config=await configAt(dir);
   check(config.data.store===undefined,"Нужна явная привязка хранилища.");
   check(config.path || !storeId && (await exists(join(dir,"changes")) || await exists(join(dir,"specs"))),"Нет корня OpenSpec.");
-  const change=join(dir,"changes",id);
+  const change=projectOnly?undefined:join(dir,"changes",id);
   // Только в изолированной копии уже зарегистрированного создания.
   // Не запускаем new повторно: дата и выбор взяты из одобренных байтов.
   if(recoveryMetadata!==undefined) {
@@ -227,7 +249,7 @@ async function inspect(options,input,temp,consume,recoveryMetadata,{proposal,sna
     else check(names.length===1 && names[0]===".openspec.yaml" && (await readFile(path)).equals(recoveryMetadata),
       "При восстановлении создания обнаружены другие файлы.");
   }
-  if(!create && !await exists(change)) {
+  if(!projectOnly && !create && !await exists(change)) {
     const history=join(dir,"changes/archive");
     const names=await exists(history)?(await readdir(history,{withFileTypes:true}))
       .filter(row=>row.isDirectory() && (row.name===id || /^\d{4}-\d{2}-\d{2}-/.test(row.name) &&
@@ -238,8 +260,15 @@ async function inspect(options,input,temp,consume,recoveryMetadata,{proposal,sna
   }
   if(create) check(!await exists(change),"Неверное состояние каталога изменения.");
   const presets=await preparePresets(config,store,trust,temp,snapshot);
-  const meta=join(change,".openspec.yaml");
-  const metadata=await exists(meta)?await yaml(meta):{};
+  const flags=storeId?["--store",storeId,"--json"]:["--json"];
+  if(projectOnly && presets.size) {
+    // list проверяет все привязки, даже если ни одно изменение их ещё не использует.
+    // preparePresets уже заменил удалённые ссылки проверенными локальными копиями.
+    const linked=await runOpenSpec(copy,["list","--specs",...flags],undefined,home);
+    if(linked.status!=="READY") return linked;
+  }
+  const meta=change && join(change,".openspec.yaml");
+  const metadata=meta && await exists(meta)?await yaml(meta):{};
   const selected=create?(schema?undefined:preset??presets.keys().next().value):metadata.preset;
   const collection=presets.get(selected);
   check(selected===undefined || collection,"Неизвестный пресет.");
@@ -248,14 +277,15 @@ async function inspect(options,input,temp,consume,recoveryMetadata,{proposal,sna
   // OpenSpec сохраняет имя в status, но вне пресета ищет каталог без суффикса YAML.
   const folder=collection?chosen:chosen.replace(/\.ya?ml$/,"");
   check(schemaName(folder),"Недопустимый каталог схемы.");
-  const relative=join("schemas",folder,"schema.yaml");
-  const candidate=join(collection?.target??dir,relative);
-  const builtin=join(dirname(dirname(fileURLToPath(import.meta.resolve("@fission-ai/openspec")))),relative);
+  const schemaPath=join("schemas",folder,"schema.yaml");
+  const candidate=join(collection?.target??dir,schemaPath);
+  const packageRoot=dirname(dirname(fileURLToPath(import.meta.resolve("@fission-ai/openspec"))));
+  const builtin=join(packageRoot,schemaPath);
   let source=builtin,file=builtin;
   const schemas=join(collection?.target??dir,"schemas");
   const exact=!collection || await exists(schemas) && (await readdir(schemas)).includes(chosen);
   if(exact && await exists(candidate)) {
-    source=join(collection?.source??join(store,"openspec"),relative);
+    source=join(collection?.source??join(store,"openspec"),schemaPath);
     file=candidate;
   } else if(!collection && trust.userSchemas) {
     const user=await directory(trust.userSchemas);
@@ -269,6 +299,25 @@ async function inspect(options,input,temp,consume,recoveryMetadata,{proposal,sna
   check(await exists(file) && await realpath(file)===file,"Схема недоступна или подменена.");
   const definition=await yaml(file);
   check(Array.isArray(definition.artifacts) && definition.artifacts.length,"У схемы нет материалов.");
+  if(validation) {
+    const invalid=await verifySchema({file,source,definition},store,temp,home);
+    if(invalid) return invalid;
+    if(projectOnly) {
+      // list проверяет ссылки и формат пресета. Его собственные схемы также
+      // должны иметь доступные шаблоны и однозначную привязку задач.
+      const checked=new Set([file]);
+      for(const {schema,target,source:origin,input} of presets.values()) {
+        const path=join("schemas",schema,"schema.yaml");
+        const linked=input.schemaHash?join(target,path):join(packageRoot,path);
+        if(checked.has(linked)) continue;
+        checked.add(linked);
+        const invalid=await verifySchema({file:linked,source:input.schemaHash?join(origin,path):linked,
+          definition:await yaml(linked)},store,temp,home);
+        if(invalid) return invalid;
+      }
+    }
+  }
+  if(projectOnly) return consume(config.data);
   const schemaHash=sha256(await readFile(file));
   const fingerprint=digest({version:"2.4.1",source,chosen,selected,pin:collection?.pin,sha256:schemaHash});
   // У штатной схемы проверяем источник. У необязательной — связь графа со списками этапов.
@@ -281,7 +330,6 @@ async function inspect(options,input,temp,consume,recoveryMetadata,{proposal,sna
     presetInputs:[...presets.values()].map(item=>item.input),artifacts:definition.artifacts,apply:definition.apply};
   if(trust.expected) check(["root","store","storeId","id","fingerprint"].every(k=>binding[k]===trust.expected[k]),
     "Изменились привязка или схема. Требуется пересмотр.","OPENSPEC_CHANGED");
-  const flags=storeId?["--store",storeId,"--json"]:["--json"];
   const matches=response=>response.root?.path===copy && response.root.store_id===storeId;
   if(create) {
     const choice=schema?["--schema",schema]:preset?["--preset",preset]:[];
@@ -337,7 +385,7 @@ async function inspectCopy(options,input,consume,recoveryMetadata,comparison) {
 // Состав каталога, документы и схемы читаем из одного снимка. Внешние
 // источники добавляются только после проверки их привязки и лишь при запросе.
 // Каждый запуск CLI получает собственную рабочую копию этих байтов.
-export async function withSelectionSnapshot(store,consume) {
+export async function withSelectionSnapshot(store,consume,onError) {
   const temp=await mkdtemp(join(await realpath(tmpdir()),"planstage-selection-"));
   const sources=new Map();
   async function local(path) {
@@ -353,11 +401,17 @@ export async function withSelectionSnapshot(store,consume) {
     const dir=await local(await directory(join(store,"openspec")));
     return await consume(dir,{local,remote:remoteCollections(temp)});
   } catch(error) {
+    if(onError) return onError(error);
     if(error instanceof BindingError) return error.result;
     throw error;
   } finally {
     await rm(temp,{recursive:true,force:true});
   }
+}
+
+// Проверяем также выбор схемы по умолчанию, даже если активных изменений нет.
+export function inspectSelection(options,snapshot,id,consume) {
+  return inspectCopy(options,{id},consume,undefined,{snapshot,validation:true,projectOnly:id===undefined});
 }
 
 // Для каждого варианта читаем фактические строки через instructions apply.
@@ -407,7 +461,11 @@ export async function trackVerified({binding,copy,change,home,flags,status},{dra
     check(file===join(change,path) && path && !path.split("/").includes("..") &&
       path!=="stages.yaml" && (await lstat(file)).isFile(),"Недопустимый файл задач "+path);
     const bytes=await readFile(file);
-    const content=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(bytes);
+    let content;
+    try {content=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(bytes);}
+    catch {
+      return {status:"UNKNOWN",reasons:[{code:"TASK_READ",message:"Файл задач недоступен в UTF-8.",sourcePath:path}]};
+    }
     files.push({path,sha256:sha256(bytes)});
     let group;
     const groups=content.split("\n").map(line=>{

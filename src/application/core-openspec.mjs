@@ -17,6 +17,16 @@ async function installedCLI() {
   if (await realpath(cli)===cli && (await stat(cli)).isFile()) return cli;
 }
 
+export async function checkOpenSpec() {
+  try {
+    const cli=await installedCLI();
+    if(cli) return {status:"READY",value:cli};
+    return {status:"BLOCKED",reasons:[{code:"OPENSPEC_INCOMPATIBLE",message:"Несовместимая установка OpenSpec."}]};
+  } catch {
+    return {status:"UNKNOWN",reasons:[{code:"OPENSPEC_UNAVAILABLE",message:"Проверьте установку @fission-ai/openspec 2.4.1."}]};
+  }
+}
+
 const record=value=>value!==null && typeof value==="object" && !Array.isArray(value);
 const text=value=>typeof value==="string" && value.length>0;
 
@@ -52,9 +62,22 @@ function artifactInstructions(value,id) {
       text(dep.path) && typeof dep.description==="string");
 }
 
-function matches(argv,value,expectedId) {
+// Проверяем именно переданный снимок схемы, включая схемы из пресета.
+// CLI 2.4.1 печатает это уведомление даже при запросе JSON.
+const schemaNotice="Note: Schema commands are experimental and may change.";
+function schemaReport(root,value,valid) {
+  return value?.name==="selected" && value.path===join(root,"openspec/schemas/selected") &&
+    value.valid===valid && Array.isArray(value.issues) &&
+    value.issues.every(issue=>["warning","error"].includes(issue?.level) && text(issue.message)) &&
+    value.issues.some(issue=>issue.level==="error")===!valid;
+}
+
+function matches(argv,value,expectedId,root) {
   const subject=id=>text(id) && (expectedId===undefined || id===expectedId);
   switch (argv[0]) {
+    case "list": return value.root?.path===root && value.root.store_id===(argv[2]==="--store"?argv[3]:undefined) &&
+      Array.isArray(value.specs) && (value.status===undefined || Array.isArray(value.status) && !value.status.length);
+    case "schema": return schemaReport(root,value,true);
     case "status":
       return subject(value.changeName) && text(value.schemaName) && changeStatus(value);
     case "new":
@@ -87,22 +110,22 @@ function matches(argv,value,expectedId) {
 export async function runOpenSpec(root,argv,expectedId,home) {
   const failure=(status,code,message)=>({status,reasons:[{code,message}]});
   const [command,subcommand]=argv;
-  if (!argv.includes("--json") || !["new","status","instructions","validate","archive"].includes(command) ||
+  const schema=command==="schema" && argv.length===4 && subcommand==="validate" && argv[2]==="selected" && argv[3]==="--json";
+  const presets=command==="list" && subcommand==="--specs" && argv.at(-1)==="--json" &&
+    (argv.length===3 || argv.length===5 && argv[2]==="--store" && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(argv[3]));
+  if (!argv.includes("--json") || !schema && !presets && !["new","status","instructions","validate","archive"].includes(command) ||
       (command==="new" && subcommand!=="change"))
     return failure("BLOCKED","OPENSPEC_COMMAND","Неподдерживаемая команда OpenSpec.");
   const write=command==="new" || command==="archive";
   if (write && expectedId!==undefined && expectedId!==argv[command==="new" ? 2 : 1])
     return failure("BLOCKED","OPENSPEC_SUBJECT","Команда записи относится к другому изменению.");
-  let cli;
-  try {
-    cli=await installedCLI();
-  } catch {
-    return failure("UNKNOWN","OPENSPEC_UNAVAILABLE","Проверьте установку @fission-ai/openspec 2.4.1.");
-  }
-  if (!cli) return failure("BLOCKED","OPENSPEC_INCOMPATIBLE","Несовместимая установка OpenSpec.");
+  const installed=await checkOpenSpec();
+  if(installed.status!=="READY") return installed;
+  const cli=installed.value;
   const failed=(status,code,message)=>write ?
     failure("UNKNOWN","OPENSPEC_RECONCILE",message+" До повтора сверьте результат записи.") :
     failure(status,code,message);
+  const diagnostic=stderr=>stderr?.trim() && !(schema && stderr.trim()===schemaNotice);
   let value;
   try {
     const {stdout,stderr}=await execute(process.execPath,[cli,...argv],{
@@ -111,14 +134,25 @@ export async function runOpenSpec(root,argv,expectedId,home) {
         XDG_CACHE_HOME:home??process.env.XDG_CACHE_HOME,XDG_DATA_HOME:home??process.env.XDG_DATA_HOME,
         OPENSPEC_TELEMETRY:"0",CI:"1"},
     });
-    if (stderr.trim()) return failed("UNKNOWN","OPENSPEC_DIAGNOSTIC","OpenSpec вывел диагностику.");
+    if (diagnostic(stderr)) return failed("UNKNOWN","OPENSPEC_DIAGNOSTIC","OpenSpec вывел диагностику.");
     value=JSON.parse(stdout);
   } catch (error) {
-    if(error.code===1 && !error.stderr?.trim() && (command==="archive" ||
+    if(schema && error.code===1 && !diagnostic(error.stderr)) {
+      try {
+        const report=JSON.parse(error.stdout);
+        if(schemaReport(root,report,false)) return failure("BLOCKED","OPENSPEC_SCHEMA",
+          report.issues.filter(row=>row.level==="error").map(row=>row.message).join("\n"));
+      } catch { /* Сбой процесса без подтверждённого отчёта. */ }
+    }
+    if(error.code===1 && !error.stderr?.trim() && (presets || command==="archive" ||
         command==="validate" && argv.includes("--archived"))) {
       try {
         const report=JSON.parse(error.stdout);
         if(report.root?.path===root && !("error" in report) && !("lifecycleError" in report)) {
+          if(presets && report.root.store_id===(argv[2]==="--store"?argv[3]:undefined) &&
+              Array.isArray(report.specs) && report.status?.some(row=>row?.severity==="error" &&
+                ["preset_invalid","preset_not_found"].includes(row.code)))
+            return failure("BLOCKED","OPENSPEC_PRESET","Проверьте пресеты и их схемы.");
           if(command==="archive" && report.archive===null && report.status?.length===1 &&
               report.status[0]?.code==="archive_target_exists" && report.status[0]?.severity==="error")
             return failure("BLOCKED","ARCHIVE_TARGET_EXISTS","OpenSpec сообщил о занятом пути архива.");
@@ -148,7 +182,7 @@ export async function runOpenSpec(root,argv,expectedId,home) {
   if (record(value) && "unavailableTrackingFiles" in value &&
       (!Array.isArray(value.unavailableTrackingFiles) || value.unavailableTrackingFiles.length))
     return failed("UNKNOWN","OPENSPEC_TRACKING","Некоторые файлы задач недоступны.");
-  if (!record(value) || !matches(argv,value,expectedId))
+  if (!record(value) || !matches(argv,value,expectedId,root))
     return failed("UNKNOWN","OPENSPEC_RESPONSE","Ответ OpenSpec неполон или относится к другому объекту.");
   return {status:"READY",value};
 }

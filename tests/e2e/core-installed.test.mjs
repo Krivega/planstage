@@ -6,7 +6,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {delimiter,join,dirname} from "node:path";
 import {execFileSync,spawnSync} from "node:child_process";
-import {symlinkSync,cpSync,existsSync,mkdirSync,readFileSync,readdirSync,realpathSync,renameSync,rmSync,unlinkSync,writeFileSync} from "node:fs";
+import {chmodSync,symlinkSync,cpSync,existsSync,mkdirSync,readFileSync,readdirSync,realpathSync,renameSync,rmSync,unlinkSync,writeFileSync} from "node:fs";
 import {pathToFileURL} from "node:url";
 import {bin,emptyProject,manifest,legacyProject,temp} from "../helpers/packed.mjs";
 
@@ -42,7 +42,7 @@ test("Установленный архив содержит оба API, тип�
     "dist/kernel/extension-types.js","dist/kernel/extension-types.d.ts","dist/kernel/decision/axes.mjs",
     "dist/kernel/planning/authoring.mjs","dist/kernel/planning/sync.mjs","dist/kernel/planning/tracking.mjs",
     "dist/kernel/operations.mjs","dist/kernel/events.mjs","dist/kernel/layout.mjs","dist/application/core-access.mjs",
-    "dist/application/core-extension-results.mjs","dist/application/core-desktop.mjs","dist/application/core-actions.mjs","dist/application/core-client.mjs",
+    "dist/application/core-validate.mjs","dist/application/core-extension-results.mjs","dist/application/core-desktop.mjs","dist/application/core-actions.mjs","dist/application/core-client.mjs",
     "skills/planstage/SKILL.md","ui/core.html","ui/core.css","ui/core.js"]) assert.ok(files.has(name),name);
   assert.ok(![...files].some(p=>/^dist\/(kernel\/legacy\/|application\/core-migration)/.test(p)));
   assert.ok(![...files].some(p=>/^(\.git|\.superpowers|\.planstage|docs|tests|src)\//.test(p)));
@@ -164,6 +164,11 @@ test("Строгий TypeScript-потребитель видит типы ве�
     options.revisionFacts={deliveryCapabilities:{main:{preservation:true,jobs:{tests:true},allJobs:true}}};
     const app=createPlanStageCore(options);
     (await app.read({action:"doctor"})).setup?.reasons[0].message.toUpperCase();
+    const validated=await app.read({action:"validate"});
+    validated.checkedChanges?.map(id=>id.toUpperCase());
+    validated.reasons.map(reason=>[reason.change,reason.path]);
+    // @ts-expect-error Доверенный профиль не передаётся в запросе.
+    await app.read({action:"validate",validation:{}});
     const settings=await app.read({action:"settings",proposedOpenSpec:"schema: spec-driven"});
     settings.affected?.map(({id,after})=>[id,after.schema,after.tasks.map(t=>t.sourcePath)]);
     const input:CoreChange={action:"create",id:"catalog",goal:"Сохранить"};
@@ -1013,4 +1018,286 @@ test("16. Один реестр принимает stage → plan → stage и �
   }
   assert.equal(hashes.size,1);
   for(const [id,stamp] of stamps) assert.deepEqual(ready(await open().read({id,action:"status"})).stamp,stamp);
+});
+
+const validationSettings={execution:{dependency:"done"},checks:{policy:"explicit"},delivery:{strategy:"none"}};
+const currentSpec="openspec/specs/timer/spec.md",proposalSpec="specs/timer/spec.md";
+const refs=["D1","D2"].map(delta=>({delta,scenario:"reset"}));
+function validationCase(operation,settings=validationSettings) {
+  const purpose="## Purpose\n\nThe session timer protects the catalog from inactive sessions and resets the timer.\n\n";
+  const scenario=name=>"#### Scenario: "+name+"\n- **WHEN** a session expires\n- **THEN** the timer resets\n\n";
+  const rule=name=>"### Requirement: "+name+"\nThe timer SHALL reset.\n\n"+scenario("reset");
+  const pair=operation==="ADDED",remove=operation==="REMOVED",rename=operation==="RENAMED";
+  const base=pair?null:"# Timer Specification\n\n"+purpose+"## Requirements\n\n"+rule("Old")+scenario("expire")+rule("Keep");
+  const delta=(pair?purpose:"")+"## "+operation+" Requirements\n\n"+
+    (pair?rule("Old")+rule("Keep"):rename?'- FROM: `### Requirement: Old`\n- TO: `### Requirement: New`\n':
+    remove?"### Requirement: Old\n**Reason**: obsolete\n**Migration**: Use Keep\n":rule("Old").replace("reset.","restart.")+scenario("expire"));
+  const graph={version:6,type:"feature",settings,units:[{id:"S",kind:"stage",criterion:"Reset",paths:["src"]}],
+    requirements:(pair?["Old","Keep"]:["Old"]).map((name,i)=>({id:"D"+(i+1),area:"timer",name,operation,rule:name,
+      units:["S"],checks:["C"],...(remove&&{absenceCheck:"C"}),...(rename&&{toName:"New"})})),
+    checks:[{id:"C",unit:"S",type:"contract",required:true,scenarios:pair?structuredClone(refs):["reset","expire"]}],
+    preparation:{areas:[{area:"timer"}]}};
+  const files={".openspec.yaml":"schema: spec-driven\n","design.md":"## Context\nTimer design.\n",
+    "proposal.md":"# Change: Timer\n\n## Why\nLong sessions expire.\n\n## What Changes\nUpdate timer.\n\n## Capabilities\n\n### "+(pair?"New":"Modified")+" Capabilities\n- `timer`: Update API\n",
+    "tasks.md":"## 1. Timer\n- [ ] 1.1 S Reset timer\n","specs/timer/spec.md":delta};
+  return {graph,files,base};
+}
+
+function writeValidationCase({put,path},{base,files,graph}) {
+  if(base) put(currentSpec,base);
+  for(const [name,value] of Object.entries(files)) put(path+name,value);
+  put(path+"stages.yaml",JSON.stringify(graph));
+}
+
+async function validateInstalled(f,expected,code) {
+  const {root,run,pkg}=f;
+  const before=snapshot(root);
+  let called=false;
+  const denied=()=>{called=true;throw Error("unexpected provider");};
+  const api=pkg.createPlanStageCore({root,source:new Proxy({},{get:denied}),identify:denied,
+    observe:denied,deliverySource:{merge:denied},openSpec:{fetchCollection:denied}});
+  const result=await api.read({action:"validate"});
+  assert.equal(called,false);
+  assert.equal(result.status,expected,JSON.stringify(result));
+  assert.deepEqual(run(["core","validate"],{READY:0,BLOCKED:1,UNKNOWN:2}[expected]),result);
+  assert.deepEqual(snapshot(root),before);
+  assert.deepEqual(result.nextActions,[]);
+  if(code) assert.equal(result.reasons[0].code,code,JSON.stringify(result));
+  return result;
+}
+
+test("28. Сопоставление требований и покрытия в API, CLI и при активации",async t=>{
+  const variants=[
+    ["ADDED"],["MODIFIED"],["RENAMED"],["REMOVED"],
+    ["ADDED",undefined,v=>{
+      v.files[proposalSpec]=v.files[proposalSpec].replaceAll("Scenario: reset","Scenario: Сброс сессии");
+      for(const ref of v.graph.checks[0].scenarios) ref.scenario="Сброс сессии";
+    }],
+    ["ADDED","SCENARIO_REFERENCE",v=>v.graph.checks[0].scenarios=["reset"]],
+    ["ADDED","SCENARIO_COVERAGE",v=>v.graph.checks[0].scenarios.pop()],
+    ["ADDED","SCENARIO_REFERENCE",v=>v.graph.checks[0].scenarios[1].delta="foreign"],
+    ["ADDED",undefined,v=>{
+      v.graph.checks[0].scenarios=["reset"];
+      v.graph.checks.push({...v.graph.checks[0],id:"C2"});
+      v.graph.requirements[1].checks=["C2"];
+    }],
+    ["ADDED","SCENARIO_COVERAGE",v=>v.graph.checks[0].required=false],
+    ["MODIFIED","SCENARIO_LOST",v=>v.files[proposalSpec]=v.files[proposalSpec].split("#### Scenario: expire")[0]],
+    ["REMOVED","REMOVAL_DETAILS",v=>v.files[proposalSpec]=v.files[proposalSpec].replace(/^\*\*Reason.*$/m,"")],
+    ["REMOVED","REMOVAL_DETAILS",v=>v.files[proposalSpec]=v.files[proposalSpec].replace(/^\*\*Migration.*$/m,"")],
+    ["REMOVED","REMOVAL_DETAILS",v=>v.files[proposalSpec]=v.files[proposalSpec].replace(/^\*\*Migration.*$/m,"<!--\n$&\n-->")],
+    ["REMOVED","REMOVAL_DETAILS",v=>v.files[proposalSpec]=v.files[proposalSpec].replace(/^\*\*Reason.*$/m,"~~~\n$&\n~~~")],
+    ["REMOVED","ABSENCE_CHECK",v=>delete v.graph.requirements[0].absenceCheck],
+    ["REMOVED","SCENARIO_COVERAGE",v=>v.graph.checks[0].scenarios.pop()],
+    ["REMOVED","RETIRE_CONSENT",v=>v.base=v.base.split("### Requirement: Keep")[0]],
+    ["RENAMED","RULE_MISSING",v=>v.base=v.base.replace("Old","Other")],
+    ["RENAMED","RULE_OCCUPIED",v=>v.base=v.base.replace("Keep","New")],
+    ["RENAMED","DELTA_BINDING",v=>v.graph.requirements[0].name="Other"],
+    ["RENAMED","DELTA_BINDING",v=>v.graph.requirements[0].toName="Other"],
+    ["RENAMED","SCENARIO_COVERAGE",v=>v.graph.checks[0].scenarios.pop()]
+  ];
+  for(const [operation,code,modify] of variants) await t.test(operation+" "+(code??"READY"),async t=>{
+    const f=await catalog(t),example=validationCase(operation);
+    modify?.(example);
+    writeValidationCase(f,example);
+    const result=await validateInstalled(f,code?"BLOCKED":"READY",code);
+    assert.deepEqual(result.checkedChanges,[f.id]);
+    for(const reason of result.reasons) {
+      assert.equal(reason.change,f.id);
+      assert.ok(reason.path.startsWith("openspec/"),reason.path);
+    }
+    const other=await catalog(t);
+    writeValidationCase(other,example);
+    const {stamp}=await call(other.api,{action:"attach",id:other.id});
+    const activation=await other.api.preview({action:"activate",id:other.id,expected:stamp});
+    assert.equal(activation.status,result.status,JSON.stringify(activation.reasons));
+    assert.equal(activation.reasons[0]?.code,code,JSON.stringify(activation.reasons));
+  });
+});
+
+test("28. Пустой каталог, профиль, подмена пути и недоступный источник",async t=>{
+  const f=await catalog(t,{coordination:{registry:"shared"}});
+  const {id,root,put,path,open}=f;
+  rmSync(join(root,path),{recursive:true});
+  assert.deepEqual((await validateInstalled(f,"READY")).checkedChanges,[]);
+  const command=`
+    import {runCoreCli} from "planstage";
+    const extensions={authority(){},provider(){throw Error("unexpected identity request")}};
+    process.exitCode=await runCoreCli(["validate","--json"],{root:process.cwd(),extensions});
+  `;
+  const isolated=spawnSync(process.execPath,["--input-type=module","-e",command],{
+    cwd:root,input:"",encoding:"utf8",env:{...process.env,PLANSTAGE_SESSION:"invalid"}
+  });
+  assert.equal(isolated.status,0,isolated.stdout+isolated.stderr);
+  assert.deepEqual(ready(JSON.parse(isolated.stdout)).checkedChanges,[]);
+  put("openspec/changes/archive/2026-12-01-old/proposal.md","Archived");
+  const validation={project:({archive})=>archive.get("2026-12-01-old/proposal.md")===8?
+    {status:"BLOCKED",path:"openspec/changes/archive",code:"PROJECT_ARCHIVE",message:"Archive"}:null};
+  assert.equal((await open({validation}).read({action:"validate"})).reasons[0].code,"PROJECT_ARCHIVE");
+  assert.equal((await open().read({action:"validate",validation:{}})).reasons[0].code,"INVALID_REQUEST");
+  const raw=readFileSync(join(root,".planstage/core.yaml"));
+  put(".planstage/core.yaml",JSON.stringify({version:4,project:"store",constraints:{
+    execution:{byDeliveryStrategy:{stage:{stageDependency:"done"}}}}}));
+  assert.equal((await validateInstalled(f,"BLOCKED")).reasons[0].path,".planstage/core.yaml");
+  put(".planstage/core.yaml",raw);
+  put("openspec/config.yaml","schema: ../outside");
+  await validateInstalled(f,"BLOCKED","OPENSPEC_BINDING");
+  put("openspec/config.yaml","schema: spec-driven");
+  const example=validationCase("RENAMED");
+  writeValidationCase(f,example);
+  await validateInstalled(f,"READY");
+  put(currentSpec,Buffer.from([255]));
+  const unknown=await validateInstalled(f,"UNKNOWN","SPEC_UNAVAILABLE");
+  assert.equal(unknown.reasons[0].path,currentSpec);
+  assert.equal(unknown.reasons[0].change,id);
+  put(currentSpec,example.base);
+  if(process.platform!=="win32" && process.getuid()!==0) {
+    // Здесь нельзя использовать snapshot(), он сам читает недоступный файл.
+    chmodSync(join(root,currentSpec),0);
+    try {
+      const result=f.run(["core","validate"],2);
+      assert.equal(result.reasons[0].path,currentSpec);
+      assert.equal(result.reasons[0].change,id);
+    } finally {chmodSync(join(root,currentSpec),0o600);}
+  }
+  const target=join(root,path,"tasks.md");
+  renameSync(target,join(root,"outside"));
+  symlinkSync(join(root,"outside"),target);
+  const blocked=await validateInstalled(f,"BLOCKED","OPENSPEC_BINDING");
+  assert.equal(blocked.reasons[0].path,path+"tasks.md");
+  assert.equal(blocked.reasons[0].change,id);
+});
+
+test("28. Пресеты пустого проекта проверяются по локальной копии без загрузки",async t=>{
+  const {root,put,path,open}=await catalog(t);
+  rmSync(join(root,path),{recursive:true});
+  put("openspec/config.yaml","presets: [{path: ../team, use: [first, second]}]");
+  put("team/presets/first.yaml","schema: spec-driven");
+  put("team/presets/second.yaml","schema: missing");
+  const check=collections=>open({openSpec:{collections}}).read({action:"validate"});
+  const sources=[{path:join(root,"team")}];
+  const failure=await check(sources);
+  assert.equal(failure.status,"BLOCKED");
+  assert.equal(failure.reasons[0].code,"OPENSPEC_PRESET");
+  put("team/presets/second.yaml","schema: spec-driven");
+  ready(await check(sources));
+  put("team/presets/first.yaml","schema: team");
+  put("team/schemas/team/templates/list.md","Work");
+  const schema={name:"team",version:1,description:"Work",artifacts:[
+    {id:"list",description:"Work",generates:"work/*.md",template:"list.md",requires:[]}
+  ],apply:{requires:["list"],tracks:"other.md"}};
+  put("team/schemas/team/schema.yaml",JSON.stringify(schema));
+  const invalid=await check(sources);
+  assert.equal(invalid.status,"BLOCKED");
+  assert.equal(invalid.reasons[0].code,"TASK_PATTERN");
+  assert.equal(invalid.reasons[0].path,"team/schemas/team/schema.yaml");
+  schema.apply.tracks="work/*.md";
+  put("team/schemas/team/schema.yaml",JSON.stringify(schema));
+  ready(await check(sources));
+  const repo="https://example.com/team",sha="a".repeat(40);
+  put("openspec/config.yaml",JSON.stringify({presets:[{repo,sha,use:["first"]}]}));
+  const fetchCollection=t.mock.fn();
+  const result=await open({openSpec:{collections:[{repo,sha,path:join(root,"missing")}],fetchCollection}}).read({action:"validate"});
+  assert.equal(result.status,"UNKNOWN");
+  assert.equal(fetchCollection.mock.callCount(),0);
+});
+
+test("28. Собственная схема и привязка файлов исполняемых единиц",async t=>{
+  const f=await catalog(t);
+  const {path,put,root}=f;
+  const schema={name:"team",version:1,description:"Work",artifacts:[
+    {id:"list",description:"Work",generates:"work/*.md",template:"list.md",requires:[]}
+  ],apply:{requires:["list"],tracks:"work/*.md"}};
+  rmSync(join(root,path),{recursive:true});
+  put("openspec/config.yaml","schema: team");
+  put("openspec/schemas/team/templates/list.md","## Work");
+  put("openspec/schemas/team/schema.yaml",JSON.stringify({...schema,apply:{...schema.apply,requires:["missing"]}}));
+  assert.equal((await validateInstalled(f,"BLOCKED","OPENSPEC_SCHEMA")).reasons[0].path,"openspec/schemas/team/schema.yaml");
+  put("openspec/schemas/team/schema.yaml",JSON.stringify(schema));
+  put(path+".openspec.yaml","schema: team\nskip_specs: true");
+  put(path+"proposal.md","# Change: Internal\n");
+  put(path+"work/a.md","- [ ] Finish A now");
+  put(path+"work/b.md","- [x] Finish B now");
+  const graph={version:6,type:"feature",settings:validationSettings,noDeltaReason:"Internal",
+    units:[{id:"A",kind:"stage",criterion:"A",sourcePath:"work/a.md"},
+      {id:"B",kind:"task",criterion:"B",required:false,parent:"A",sourcePath:"work/b.md"}]};
+  const save=()=>put(path+"stages.yaml",JSON.stringify(graph));
+  save();
+  await validateInstalled(f,"READY");
+  graph.units[0].sourcePath="work/b.md";
+  save();
+  assert.equal((await validateInstalled(f,"BLOCKED","TASK_BINDING")).reasons[0].path,path+"work/a.md");
+  graph.units[0].sourcePath="work/a.md";
+  save();
+  put(path+"work/b.md","- [ ] A B now");
+  assert.equal((await validateInstalled(f,"BLOCKED","TASK_BINDING")).reasons[0].path,path+"work/b.md");
+  put(path+"work/b.md",Buffer.from([255]));
+  assert.equal((await validateInstalled(f,"UNKNOWN","TASK_READ")).reasons[0].path,path+"work/b.md");
+});
+
+test("28. Отсутствующий OpenSpec даёт UNKNOWN без глобального инструмента",async t=>{
+  withoutGlobalOpenSpec(t);
+  const f=await catalog(t);
+  writeValidationCase(f,validationCase("ADDED"));
+  const file=join(temp,"node_modules/@fission-ai/openspec/bin/openspec.js");
+  renameSync(file,file+".missing");
+  try {
+    await validateInstalled(f,"UNKNOWN","OPENSPEC_UNAVAILABLE");
+    rmSync(join(f.root,f.path),{recursive:true});
+    writeFileSync(file,"process.exit(1);");
+    await validateInstalled(f,"UNKNOWN","OPENSPEC_PROCESS");
+  } finally {rmSync(file,{force:true});renameSync(file+".missing",file);}
+});
+
+test("28. Проверяются все изменения, подтверждения передаются только клиентом",async t=>{
+  const f=await catalog(t);
+  const first=validationCase("ADDED"),second=validationCase("MODIFIED");
+  first.graph.settings={...validationSettings,delivery:{strategy:"stage",provider:"gitlab",server:"git.example.com",
+    target:"main",jobs:["lint"]}};
+  writeValidationCase(f,first);
+  writeValidationCase({...f,path:"openspec/changes/second/"},second);
+  // Независимые области. Второй граф не должен менять основание первого.
+  const secondPath="openspec/changes/second/";
+  const rename=s=>s.replaceAll("timer","counter");
+  const relocate=(a,b)=>{mkdirSync(dirname(join(f.root,b)),{recursive:true});renameSync(join(f.root,a),join(f.root,b));};
+  relocate(currentSpec,rename(currentSpec));
+  relocate(secondPath+proposalSpec,secondPath+rename(proposalSpec));
+  second.graph.requirements[0].area=second.graph.preparation.areas[0].area="counter";
+  f.put(secondPath+"proposal.md",rename(second.files["proposal.md"]));
+  f.put(secondPath+"stages.yaml",JSON.stringify(second.graph));
+  const result=await validateInstalled(f,"BLOCKED","CORE_POLICY_MIGRATION_REQUIRED");
+  assert.deepEqual(result.checkedChanges,[f.id,"second"]);
+  assert.deepEqual(result.reasons.map(r=>r.change),[f.id]);
+  const context={proposalId:"proposal"};
+  const probe=f.pkg.corePlanning.resolveSettings({version:4,project:"store"},first.graph,{},undefined,f.id,context);
+  context.confirmation=probe.ci.digest;
+  const api=f.open({validation:{contexts:new Map([[f.id,context]])}});
+  ready(await api.read({action:"validate"}));
+  first.graph.settings.delivery.jobs=["other"];
+  writeValidationCase(f,first);
+  f.put(secondPath+"tasks.md","## 1. Tasks\n- [ ] 1.1 OTHER Wrong ID\n");
+  const refused=await validateInstalled(f,"BLOCKED");
+  assert.deepEqual(refused.reasons.map(r=>r.code),["CORE_POLICY_MIGRATION_REQUIRED","TASK_BINDING"]);
+  assert.equal((await api.read({action:"validate"})).reasons[0].code,"CORE_POLICY_MIGRATION_REQUIRED");
+});
+
+test("28. Проверка не ослабляет привязку схемы и политику клиента",async t=>{
+  const {id,open,put,path,pkg}=await catalog(t);
+  const example=validationCase("ADDED");
+  writeValidationCase({put,path},example);
+  const check=options=>open(options).read({action:"validate"});
+  const openSpec=new class {
+    get expected(){return {id,fingerprint:"changed"};}
+    get fetchCollection(){throw Error("network");}
+  }();
+  assert.equal((await check({openSpec})).reasons[0].code,"OPENSPEC_CHANGED");
+  assert.equal((await check({policy:{delivery:{stageTarget:"other"}}})).reasons[0].code,"INVALID_POLICY");
+  const policyHash=pkg.corePlanning.resolveSettings({version:4,project:"store"},example.graph,{},undefined,id).policyHash;
+  const valid={policyHash,checkerVerified:true,dependenciesVerified:true};
+  const validation=authority=>({contexts:new Map([[id,{authority}]])});
+  ready(await check({validation:validation(valid)}));
+  for(const [authority,code] of [[undefined,"POLICY_SOURCE_UNKNOWN"],[{...valid,policyHash:"0".repeat(64)},"POLICY_CHANGED"]]) {
+    assert.equal((await check({validation:validation(authority)})).reasons[0].code,code);
+    assert.equal((await check({policyAuthority:()=>authority,validation:validation(valid)})).reasons[0].code,code);
+  }
 });
