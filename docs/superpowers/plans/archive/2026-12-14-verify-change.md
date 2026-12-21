@@ -1,11 +1,13 @@
 # Проверка реализации плана
 
+**Статус.** Выполнены обе задачи. Независимое ревью было недоступно (HTTP 403).
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal** — добавить агенту и терминалу проверку соответствия реализации плану.
 **Architecture** — навык сопоставляет поведение с планом, библиотека формирует отчёт, CLI выводит его.
 **Tech Stack** — Node.js от 22.12, TypeScript, Git, node:test.
-**Spec** — [решение](../specs/2026-12-14-verify-change-design.md).
+**Spec** — [решение](../../specs/2026-12-14-verify-change-design.md).
 
 ## Global Constraints
 

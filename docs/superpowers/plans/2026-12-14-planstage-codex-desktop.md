@@ -1,5 +1,7 @@
 # Интеграция PlanStage с Codex Desktop · Implementation Plan
 
+**Пилот принят частично.** [Проверены](../../codex-desktop.ru.md#предыдущие-испытания-и-проверки-с-имитатором) доставка сообщений и продолжение после перезапуска UI. В задачах 8.1, 8.2 и 8.6 остаются визуальная проверка выбранного окна, ограничение прав и приёмка всех маршрутов в Desktop. [Режим с текущими правами](archive/2026-12-14-desktop-current-permissions.md) проверен отдельно.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Из локального PlanStage открыть главный чат и чаты этапов либо выполнить весь небольшой план в одном чате, сохраняя актуальный допуск и связь ответа с поручением.

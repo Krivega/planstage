@@ -1,12 +1,12 @@
 # 23. Разделение тестов продукта и приёмки · Vinteo R11
 
-[Карта работ](2026-12-19-planstage-core-host.md) · [Контракт и границы](../specs/2026-12-20-vinteo-core-boundaries.md)
+[Карта работ](../2026-12-19-planstage-core-host.md) · [Контракт и границы](../../specs/2026-12-20-vinteo-core-boundaries.md)
 
-**Статус.** Завершён. [Сверка 21 декабря 2026 года](2026-12-19-planstage-core-host.md#приёмка-пилота-на-beta4) · [Vinteo на 8bf94660](https://git.vinteo.com/frontend/vinteo.frontend/-/blob/8bf94660ddbbd7c4921e9161c1ee7238b1a9a884/scripts/core-pilot.test.mjs).
+**Статус.** Завершён. [Сверка 21 декабря 2026 года](../2026-12-19-planstage-core-host.md#приёмка-пилота-на-beta4) · [Vinteo на 8bf94660](https://git.vinteo.com/frontend/vinteo.frontend/-/blob/8bf94660ddbbd7c4921e9161c1ee7238b1a9a884/scripts/core-pilot.test.mjs).
 
 Вход приёмки подключает три модуля один раз. В итоговой выборке семь сценариев. В `pilot-state` это восстановление local и shared, в `pilot-routes` — GitLab без CI, чужие реквизиты, обязательное задание и подмена SHA, в `pilot-cycle` — два этапа через эпик с архивом и восстановлением квитанции.
 
-В [приёмке пакета](../../../tests/e2e/core-installed.test.mjs) сценарии A2/A3/A5 тоже проверяют поставку и потерю ответа. Сохранены проверки клиента проекта, сопоставления проекта 92, выбора задания и архива Vinteo. Приёмку запускает `node --test scripts/core-pilot.test.mjs`, а `test:root:ci` находит вход по маске `scripts/*.test.mjs`.
+В [приёмке пакета](../../../../tests/e2e/core-installed.test.mjs) сценарии A2/A3/A5 тоже проверяют поставку и потерю ответа. Сохранены проверки клиента проекта, сопоставления проекта 92, выбора задания и архива Vinteo. Приёмку запускает `node --test scripts/core-pilot.test.mjs`, а `test:root:ci` находит вход по маске `scripts/*.test.mjs`.
 
 **Исходные зависимости.** Vinteo, beta.3. После 19 для общей фикстуры.
 

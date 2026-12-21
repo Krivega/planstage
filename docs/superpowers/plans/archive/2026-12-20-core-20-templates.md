@@ -1,8 +1,8 @@
 # 20. Инструкции и шаблоны MR по маршрутам · Vinteo R05
 
-[Карта работ](2026-12-19-planstage-core-host.md) · [Контракт и границы](../specs/2026-12-20-vinteo-core-boundaries.md)
+[Карта работ](../2026-12-19-planstage-core-host.md) · [Контракт и границы](../../specs/2026-12-20-vinteo-core-boundaries.md)
 
-**Статус.** Завершён. [Сверка 21 декабря 2026 года](2026-12-19-planstage-core-host.md#приёмка-пилота-на-beta4) · [Vinteo на 8bf94660](https://git.vinteo.com/frontend/vinteo.frontend/-/blob/8bf94660ddbbd7c4921e9161c1ee7238b1a9a884/scripts/agentGuidance.test.mjs).
+**Статус.** Завершён. [Сверка 21 декабря 2026 года](../2026-12-19-planstage-core-host.md#приёмка-пилота-на-beta4) · [Vinteo на 8bf94660](https://git.vinteo.com/frontend/vinteo.frontend/-/blob/8bf94660ddbbd7c4921e9161c1ee7238b1a9a884/scripts/agentGuidance.test.mjs).
 
 В Feature-Plan и Feature-Implementation разделены текущая цель и конечная ветка. Проверены отдельная и совместная публикация, поставка в эпик и единый MR. Независимое ревью плана выполняет другой агент или чат. Голос в GitLab регулирует команда. Проверка шаблонов не снимает требований защищённой ветки.
 

@@ -1,8 +1,8 @@
 # 19. Тесты без привязки к числу планов · Vinteo R03
 
-[Карта работ](2026-12-19-planstage-core-host.md) · [Контракт и границы](../specs/2026-12-20-vinteo-core-boundaries.md)
+[Карта работ](../2026-12-19-planstage-core-host.md) · [Контракт и границы](../../specs/2026-12-20-vinteo-core-boundaries.md)
 
-**Статус.** Завершён. [Сверка 21 декабря 2026 года](2026-12-19-planstage-core-host.md#приёмка-пилота-на-beta4) · [Vinteo на 8bf94660](https://git.vinteo.com/frontend/vinteo.frontend/-/blob/8bf94660ddbbd7c4921e9161c1ee7238b1a9a884/scripts/core.test.mjs).
+**Статус.** Завершён. [Сверка 21 декабря 2026 года](../2026-12-19-planstage-core-host.md#приёмка-пилота-на-beta4) · [Vinteo на 8bf94660](https://git.vinteo.com/frontend/vinteo.frontend/-/blob/8bf94660ddbbd7c4921e9161c1ee7238b1a9a884/scripts/core.test.mjs).
 
 В старой проверке после удаления одного изменения получено `11 !== 12`. В исходном плане предполагалось оставить одно изменение. Сбой воспроизвели на одиннадцати, а положительный случай с одним изменением проверили на временном `example-a`. Отдельно проверены несколько графов, только архив, пустая копия и ошибочные данные.
 
