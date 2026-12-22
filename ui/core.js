@@ -85,11 +85,13 @@ function badge(status) {
   return el("span","badge "+style,label(status));
 }
 const reasonTranslations={
+  UNIT_BUSY:"The task or its group is already reserved. Select Refresh to check the reservation.",
   DEPENDENCY_PENDING:"The predecessor is unfinished.",DEPENDENCY_CONDITION:"The required result is unconfirmed.",
   DEPENDENCY_UNKNOWN:"A required dependency is unavailable.",CLAIM_REQUIRED:"A current assignment is required.",
   PERMISSION_DENIED:"Access denied.",STALE_CHANGE:"The OpenSpec change was edited. Review the current version."
 };
 const explanations={
+  UNIT_BUSY:"Задача или её группа уже занята. Нажмите «Обновить», чтобы проверить резерв.",
   PERMISSION_DENIED:"Недостаточно прав для действия.",ACTION_DENIED:"Действие запрещено для этого участника.",
   CLAIM_REQUIRED:"Нужен резерв этого сеанса.",LEASE_REQUIRED:"Нет действующего резерва для этого сеанса.",
   PUBLICATION_PENDING:"Ожидается подтверждение публикации.",NO_WORK:"Нет доступных задач.",
@@ -220,23 +222,33 @@ function changedTasks() {
 }
 const markdown=task=>"- ["+(task.done?"x":" ")+"] "+task.description;
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+const sameGeneration=(a,b)=>["project","store","id","generation"].every(key=>a[key]===b?.[key]);
 const stale=()=>({status:"UNKNOWN",reasons:[{code:"STALE_REVISION",
   message:t("Редакция изменилась. Обновите данные.","Revision changed. Refresh first.")}]});
-async function load(id=selectedId) {
+async function load(id=selectedId,route) {
   notice.replaceChildren();
   const [list,config,settings]=await Promise.all([read("list"),read("catalog"),read("settings")]);
   index=list;catalog=config;preferences=settings;
   entries=[...list.plans??[],...list.changes??[],...list.history??[]];
-  const selected=entries.find(p=>p.id===id)??entries.find(p=>p.status==="active")??entries[0];
+  // Ссылка из отказа относится к исходному плану. Автовыбор здесь может подменить его соседним.
+  const selected=entries.find(p=>p.id===id)??(route?undefined:entries.find(p=>p.status==="active")??entries[0]);
   if(selected?.id!==selectedId) {unit=undefined;filter="";}
-  selectedId=selected?.id;
+  selectedId=route?id:selected?.id;
   en=(sessionStorage.getItem("lang")??settings.config?.language)==="en";
   detail=selected&&await read("status",params());
+  if(route) {
+    const {expected}=route.request;
+    if(detail?.status!=="READY"||detail.id!==id||!sameGeneration(expected,detail.stamp)||
+      detail.stamp.revision!==expected.revision) detail=stale();
+    else if(route.unit!==undefined) unit=route.unit;
+  }
   plan=detail?.plan;
   extra={boundTasks:detail&&bindSourceTasks(detail)};
   if(detail?.status==="READY"&&detail.managed) {
     const active=plan?.status==="active"&&!detail.pending.length&&extra.boundTasks!==null;
+    const published=detail.pending.some(p=>p.action==="complete"&&p.stage==="published")&&detail.nextActions.includes("verify");
     const actions=["history","compare",...active?["context","registry","checks","delivery",...unit?["next"]:[]]:[],
+      ...published?["checks"]:[],
       ...plan?.status==="draft"&&!detail.pending.length?["continue"]:[]];
     const rows=await Promise.all(actions.map(action=>read(action,{...params(),...action==="context"&&unit?{unit}:{}})));
     for(const [i,result] of rows.entries()) {
@@ -248,7 +260,16 @@ async function load(id=selectedId) {
     if(target&&!target.canClaim&&target.action!=="release"&&statusOf(target.id)==="in_progress")
       extra.finish=await api("preview",{action:"finish",id:selectedId,unit:target.id,expected:detail.stamp});
     const latest=await read("status",params());
-    if(!same(detail,latest)) {extra={};detail=latest.status==="READY"?stale():latest;plan=undefined;}
+    if(!same(detail,latest)) {extra={};detail=(route||latest.status==="READY")?stale():latest;plan=undefined;}
+  }
+  if(route) {
+    if(detail.status!=="READY") failureView(detail);
+    else {
+      dialog.close();
+      page=route.page;
+      // До конца публикации нельзя заново прочитать delivery. Причина относится к одной попытке.
+      if(page==="delivery"&&detail.pending.length) extra.failure=route;
+    }
   }
   comparison=extra.compare;
   if(page==="diagnostics") await diagnostics();
@@ -267,7 +288,9 @@ function render() {
   document.title=name+" · PlanStage Core";
   $("nav").replaceChildren(...Object.keys(sections).map(navEntry));
   $("footer").replaceChildren(eyebrow("OpenSpec"),muted(preferences?.config?.project??"PlanStage"));
-  $("header").replaceChildren(...entries.length?[select(t("Изменение","Change"),entries.map(p=>[p.id,p.id]),selectedId,
+  const choices=entries.map(p=>[p.id,p.id]);
+  if(selectedId&&!entries.some(p=>p.id===selectedId)) choices.unshift([selectedId,selectedId]);
+  $("header").replaceChildren(...choices.length?[select(t("Изменение","Change"),choices,selectedId,
     id=>run(()=>load(id)))]:[],el("div","grow"),button(t("Обновить","Refresh"),()=>run(()=>load())),
     button(en?"RU":"EN",()=>{en=!en;sessionStorage.setItem("lang",en?"en":"ru");render();}),
     button(t("+ Новый план","+ New plan"),()=>edit("create"),"primary"));
@@ -299,18 +322,75 @@ function render() {
     if(page==="overview") section.append(rules());
     return;
   }
+  if(page==="acceptance") return section.append(acceptance());
   const cover=extra.checks;
   const actions={
     checks:()=>[cover&&verdict(cover.decision??cover),cover?.selection&&pre(cover.selection),cover?.coverage&&pre(cover.coverage),
       action("verify"),action("progress",current())],
-    delivery:()=>[verdict(extra.delivery),pre(extra.delivery?.parts??detail.parts),pre(extra.delivery?.proof),recovery()],
+    delivery:()=>[verdict(extra.delivery),pre(extra.delivery?.parts??detail.parts),pre(extra.delivery?.proof)],
     history:()=>[verdict(extra.history),...events().slice().reverse().map(e=>card(row(code(e.type),e.unit&&code(e.unit),e.actor),raw(e)))],
-    acceptance:()=>[pre(detail.effective?.settings.complete),pre(detail.effective?.obligations.complete),
-      cover&&verdict(cover.decision??cover),verdict(extra.delivery),action("complete")],
-    requirements:()=>[pre(plan?.requirements??[]),pre(detail.deltas),pre(detail.waits),pre(cover?.coverage)],
+    requirements:()=>[!plan?.requirements?.length&&muted(t("Нет требований","No requirements")),
+      ...(plan?.requirements??[]).map(requirementDetails),
+      raw({requirements:plan?.requirements,deltas:detail.deltas,waits:detail.waits,coverage:cover?.coverage})],
     review:()=>[verdict(detail.scope?.admission),pre(detail.scope),compare(),action("revise")],
   };
   section.append(panel(title(name),...actions[page]()));
+}
+function openEvidence(page,origin,unit) {
+  if(!origin) return navigate(page);
+  run(()=>load(origin.request.expected.id,{...origin,page,unit}));
+}
+function evidenceLink(key,origin) {
+  const name=key==="delivery"?t("Открыть поставку","Open delivery"):t("Открыть проверки","Open checks");
+  return button(name,()=>openEvidence(key,origin));
+}
+function noChecks(decision) {
+  const report=decision?.value;
+  return decision?.status==="READY"&&report?.total===0&&!report.required.length&&!report.verification;
+}
+function acceptance() {
+  if(!plan||extra.boundTasks===null) return muted(t("Нет данных для закрытия","Closure data unavailable"));
+  const stages=plan.units.filter(u=>u.kind==="stage");
+  const {delivery,checks}=extra;
+  const parts=delivery?.parts??detail.parts??[];
+  const coverage=checks?.coverage;
+  const settings=detail.effective?.settings.complete;
+  const required=detail.effective?.obligations.complete;
+  return stack(
+    stages.length>0&&panel(title(t("Этапы","Stages")),
+      ...stages.map(u=>row(code(u.id),badge(statusOf(u.id)),u.title))),
+    delivery&&panel(title(label("delivery")),
+      delivery.status==="READY"&&delivery.parts?.length===0?muted(t("Не задана","None")):
+        stack(verdict(delivery),!delivery.parts&&parts.length>0&&muted(t("План поставки","Planned delivery")),
+          ...parts.map(part=>part.id==="@integration"?
+          row(t("Поставка эпика","Epic delivery"),code(part.from+" → "+part.targets.join(", "))):
+          row(code(part.id),code(part.targets.join(", ")))),evidenceLink("delivery"))),
+    checks&&panel(title(t("Обязательные проверки","Required checks")),
+      noChecks(checks.decision)?
+        muted(t("Нет проверок","No checks")):
+        stack(verdict(checks.decision??checks),
+          coverage?.verification&&row(t("Заключение о реализации","Implementation review"),badge(coverage.verification.status)),
+          coverage?.required.length>0&&row(...coverage.required.map(code)),
+          coverage?.total>0&&muted(t("Подтверждено","Confirmed")+" "+coverage.covered+" / "+coverage.total),evidenceLink("checks"))),
+    panel(title(t("Протокол закрытия","Closure receipt")),
+      detail.receipt?code(detail.receipt.sha256):muted(t("Нет протокола","No receipt")),
+      required?.length>0&&row(t("Условия закрытия","Closure requirements"),...required.map(code)),
+      settings&&Object.keys(settings).length>0&&fold(t("Настройки закрытия","Closure settings"),pre(settings)),
+      plan.status==="active"&&!detail.pending.length&&action("complete")));
+}
+function closureLinks(result,request) {
+  const origin={request,result};
+  const reasons=result.reasons??[];
+  // Провайдер может отказать до проверки отдельных частей поставки.
+  const delivery=reasons.some(r=>/^(DELIVERY|GITLAB|CI|JOB|PIPELINE)_/.test(r.code)||
+    ["MR_NOT_MERGED","SHARED_DELIVERY","MANUAL_REQUIRED"].includes(r.code));
+  // ID части поставки может совпадать с ID задачи. Только архив указывает открытую строку OpenSpec.
+  const tasks=reasons.filter(r=>r.code==="ARCHIVE_OPEN_TASK"&&sourceTasks().some(task=>task.unitId===r.message));
+  const coverage=result.coverage;
+  const checks=coverage?.gaps?.length||coverage?.refuted?.length||
+    (coverage?.verification&&coverage.verification.status!=="READY")||reasons.some(r=>r.code==="CHECK_REQUIRED");
+  return row(...tasks.map(({message:id})=>button(t("Открыть задачу ","Open task ")+id,()=>openEvidence("mine",origin,id))),
+    delivery&&evidenceLink("delivery",origin),checks&&evidenceLink("checks",origin));
 }
 function events() {return extra.history?.events??[];}
 function action(name,target,disabled=false,primary=false) {
@@ -370,15 +450,21 @@ function summary() {
     plan&&el("div","axes panel",stack(eyebrow(label("continue")),badge(prep?.complete?"READY":prep?"pending":"UNKNOWN")),
       axis("review",detail.scope?.admission?.status),axis("work",tasks.length&&done===tasks.length?"done":started?"in_progress":"pending"),
       axis("delivery",extra.delivery?.parts?.length?extra.delivery.status:extra.delivery?.status==="READY"?t("Не задана","None"):undefined),
-      axis("checks",checks?.value?.total===0?t("Нет проверок","No checks"):checks?.status),
+      axis("checks",noChecks(checks)?t("Нет проверок","No checks"):checks?.status),
       axis("acceptance",receipt?"completed":"pending")),
     plan&&fold(t("Материалы и управление","Materials and controls"),pre(prep),raw(detail),
       row(action("cancel"),action("supersede"))));
 }
 function nextAction() {
   const q=extra.context;
-  if(q.status!=="READY") return card(verdict(q),q.retry&&code(new Date(q.retry).toISOString()),unit&&
-    button(t("Вернуться к очереди","Back to queue"),()=>run(async()=>{unit=undefined;await load();})));
+  if(q.status!=="READY") {
+    const dependency=unit&&q.reasons?.filter(r=>r.unit===unit).map(dependencyInfo).find(Boolean);
+    const description=sourceTasks().find(task=>task.unitId===unit)?.description;
+    return card(unit&&el("h3","",description??unit),verdict(q),
+      dependency&&row(dependency.hint,dependency.predecessor&&openPredecessor(unit,dependency.predecessor)),
+      q.retry&&code(new Date(q.retry).toISOString()),unit&&row(
+        button(t("Вернуться к очереди","Back to queue"),()=>run(async()=>{unit=undefined;await load();}))));
+  }
   const {choice,context}=q,id=choice.id;
   const resume=context?.resume;
   const ready=resume?.status==="READY"&&context.action==="begin";
@@ -415,6 +501,81 @@ function compare(match) {
   return stack(...rows,!match&&fold(t("История пересмотра","Revision history"),
     pre(comparison.invalidated),pre(comparison.history),raw(comparison)));
 }
+function lineage(unit) {
+  const ids=new Set();
+  for(let u=unit;u&&!ids.has(u.id);u=u.parent&&plan.units.find(parent=>parent.id===u.parent)) ids.add(u.id);
+  return ids;
+}
+function relatedRequirements(unit,ids=lineage(unit)) {
+  return (plan.requirements??[]).filter(r=>!r.units?.length||r.units.some(id=>ids.has(id)));
+}
+const checkIds=r=>r.absenceCheck?[...(r.checks??[]),r.absenceCheck]:r.checks??[];
+function requirementDetails(r) {
+  const delta=detail.deltas?.find(d=>d.id===r.id);
+  const scenarios=(r.operation==="REMOVED"?delta?.baseScenarios:delta?.scenarios)??[];
+  const checks=new Set(checkIds(r));
+  return fold(t("Требование ","Requirement ")+r.id+" · "+r.name,card(
+    row(eyebrow(t("Область","Area")),code(r.area),eyebrow(t("Правило","Rule")),code(r.rule),r.toName&&"→ "+r.toName),
+    row(eyebrow(t("Задачи","Tasks")),r.units?.length?r.units.join(", "):t("Весь план","Whole plan")),
+    scenarios.length>0&&row(eyebrow(t("Сценарии","Scenarios")),scenarios.map(s=>s.name).join(", ")),
+    row(eyebrow(t(...sections.checks)),checks.size?[...checks].map(code):"—")));
+}
+function localPredecessor(reason,delivery) {
+  const {stamp,waits}=detail;
+  const local=ref=>ref.revision===stamp.revision&&["project","store","id","generation"].every(k=>ref.key[k]===stamp[k]);
+  const edges=waits?.edges.filter(e=>local(e.from))??[];
+  const direct=e=>e.source==="local"&&local(e.to);
+  const owners=lineage(plan.units.find(u=>u.id===reason.unit));
+  // Отказ не содержит ключа поставщика. Если ветвь уходит в другой план,
+  // даже косвенно или через общую поставку, нельзя однозначно привязать ID.
+  if(edges.some(e=>!direct(e))) {
+    if(edges.some(e=>["plan","contract","requirement"].includes(e.from.kind))) return;
+    const branch=new Set(owners);
+    for(const id of branch) {
+      const parent=plan.units.find(u=>u.id===id)?.parent;
+      if(parent) branch.add(parent);
+      for(const edge of edges) if(edge.from.id===id) {
+        if(!direct(edge)) return;
+        // Вниз идём только по составу запрошенного результата. У предков
+        // наследуем условия, но соседние задачи сами по себе не нужны.
+        const results=new Set([edge.to.id]);
+        for(const part of edge.parts??[]) for(const member of [...part.units,...part.results]) results.add(member);
+        for(const result of results) {
+          branch.add(result);
+          for(const u of plan.units) if(u.parent===result) results.add(u.id);
+        }
+      }
+    }
+  }
+  const target=reason.target??reason.message;
+  const candidates=edges.filter(e=>direct(e)&&owners.has(e.from.id)&&(delivery?
+    e.condition==="delivered"&&e.parts?.some(part=>part.id===target):e.to.id===target));
+  if(new Set(candidates.map(e=>e.to.id)).size!==1) return;
+  const {to}=candidates[0];
+  return plan.units.find(u=>u.id===to.id&&u.kind===to.kind);
+}
+function dependencyInfo(reason) {
+  const delivery=["DELIVERY_MISSING","DELIVERY_BASIS"].includes(reason.code);
+  if(!delivery&&!["DEPENDENCY_PENDING","DEPENDENCY_CONDITION","DEPENDENCY_UNKNOWN"].includes(reason.code)) return;
+  const predecessor=localPredecessor(reason,delivery);
+  if(!predecessor) return {hint:delivery?
+    t("Проверьте поставку в плане поставщика.","Check delivery in the supplying plan."):
+    t("Проверьте связь и результат в плане поставщика.","Check the dependency and result in the supplying plan.")};
+  const {id}=predecessor;
+  const hint=delivery?t("Проверьте поставку "+id+".","Check delivery of "+id+"."):
+    reason.code==="DEPENDENCY_PENDING"?t("Сначала завершите "+id+".","Finish "+id+" first."):
+    t("Проверьте результат предшественника "+id+".","Check the result of predecessor "+id+".");
+  return {hint,predecessor};
+}
+function openPredecessor(from,predecessor) {
+  const {id,kind,criterion,title}=predecessor;
+  return button(t("Открыть предшественника ","Open predecessor ")+id,()=>{
+    modal(t("Предшественник ","Predecessor ")+id,row(badge(kind),badge(statusOf(id))),
+      sourceTasks().find(task=>task.unitId===id)?.description??title,muted(criterion),
+      ...relatedRequirements(predecessor).map(requirementDetails),
+      button(t("Вернуться к ","Back to ")+from,()=>dialog.close()));
+  },"predecessor");
+}
 function dependencyGraph(units,unitCard) {
   const targets=new Map();
   const queue=extra.next??extra.context;
@@ -424,13 +585,16 @@ function dependencyGraph(units,unitCard) {
     const id=d.id??d;
     const condition=d.condition??detail.effective?.settings.execution.dependency??"done";
     const text=from+" → "+id+" ("+condition+")";
+    const predecessor=plan.units.find(u=>u.id===id);
     const outside=!units.some(u=>u.id===id);
-    const blocked=excluded.filter(r=>r.unit===from&&(r.target===id||r.message===id));
+    const blocked=excluded.filter(r=>r.unit===from&&dependencyInfo(r)?.predecessor?.id===id);
     const explanation=blocked.map(r=>r.code).join(", ");
     const boundary=outside?t("Вне выборки","Outside filter"):"";
-    edges.push(el("li","",text," ",explanation," ",boundary));
-    const jump=button(t("Перейти к предшественнику ","Go to predecessor ")+id,()=>targets.get(id).focus(),"predecessor");
-    return row(code(text),outside?muted(boundary):jump,explanation&&code(explanation));
+    const need=condition==="delivered"?t("Требуется поставка","Delivery required"):t("Требуется завершение","Completion required");
+    edges.push(el("li","",text," ",need," ",explanation," ",boundary));
+    const jump=outside?predecessor&&openPredecessor(from,predecessor):
+      button(t("Перейти к предшественнику ","Go to predecessor ")+id,()=>targets.get(id).focus(),"predecessor");
+    return row(code(text),need,jump,boundary&&muted(boundary));
   }
   const cards=units.map(u=>{
     const current=unitCard(u);
@@ -438,7 +602,7 @@ function dependencyGraph(units,unitCard) {
     targets.set(u.id,current);
     const reasons=queue?.choice?.id===u.id?queue.choice.reasons:excluded.filter(r=>r.unit===u.id);
     return el("div","edge",current,...(u.dependsOn??[]).map(d=>link(u.id,d)),
-      ...reasons.map(r=>row(code(r.code),r.message)));
+      ...reasons.map(r=>row(code(r.code),dependencyInfo(r)?.hint??r.message)));
   });
   return stack(...cards,edges.length>0&&fold(t("Связи текстом","Dependencies as text"),el("ul","",...edges)));
 }
@@ -457,7 +621,7 @@ function workspace() {
       extra.registry?.status==="READY"?muted("—"):badge("UNKNOWN"));
   const unitCard=u=>card(between(row(selectUnit(u.id),badge(u.kind)),badge(statusOf(u.id))),
     task(u)?.description??u.title,u.criterion&&muted(u.criterion),assignments(u),
-    task(u)&&muted(task(u).sourcePath+" · "+task(u).line),raw(u));
+    task(u)&&muted(task(u).sourcePath+" · "+task(u).line),...relatedRequirements(u).map(requirementDetails),raw(u));
   function display() {
     const match=value=>text(value).toLowerCase().includes(filter.toLowerCase());
     const units=plan?.units?.filter(u=>match([u,task(u)]))??[];
@@ -478,10 +642,18 @@ function workspace() {
     if(["table","matrix"].includes(view)) {
       const matrix=view==="matrix";
       const other=matrix?[t("Требования","Requirements"),t("Проверки","Checks")]:[t("Состояние","State"),t("Исполнитель","Actor")];
+      const rows=units.map(u=>{
+        const cells=[el("td","",selectUnit(u.id)),el("td","",task(u)?.description??u.title)];
+        if(!matrix) return el("tr","",...cells,el("td","",badge(statusOf(u.id))),el("td","",assignments(u)));
+        const members=lineage(u);
+        const requirements=relatedRequirements(u,members);
+        const required=new Set(requirements.flatMap(checkIds));
+        const checks=(detail.effective?.obligations.checks??plan.checks??[])
+          .filter(c=>!c.unit||members.has(c.unit)||required.has(c.id));
+        return el("tr","",...cells,el("td","",requirements.map(requirementDetails)),el("td","",checks.map(c=>c.id).join(", ")));
+      });
       return target.replaceChildren(el("div","scroll",el("table","",el("thead","",el("tr","",...["ID",t("Задача","Task"),...other].map(k=>el("th","",k)))),
-        el("tbody","",...units.map(u=>el("tr","",el("td","",selectUnit(u.id)),el("td","",task(u)?.description??u.title),
-          el("td","",matrix?plan.requirements?.filter(r=>r.units?.includes(u.id)).map(r=>r.id).join(", "):badge(statusOf(u.id))),
-          el("td","",matrix?plan.checks?.filter(c=>c.unit===u.id).map(c=>c.id).join(", "):assignments(u))))))));
+        el("tbody","",...rows))));
     }
     target.replaceChildren(...units.map(unitCard));
   }
@@ -529,8 +701,11 @@ function renderDiagnostics() {
 }
 function recovery() {
   if(!detail?.pending?.length) return muted(t("Нет незавершённых операций","No pending operations"));
+  const {request,result}=extra.failure??{};
   return panel(...detail.pending.map(p=>stack(title(p.action==="complete"?t("Ожидание публикации","Waiting for publication"):
     t("Незавершённая операция","Pending operation")),code(p.operationId),p.reference&&code(p.reference),pre(p),
+    request&&p.operationId===request.operationId&&p.digest===request.digest&&
+      sameGeneration(request.expected,p.expected)&&verdict(result),
     detail.retryHint&&muted(detail.retryHint),detail.nextActions.includes("apply")?button(label("apply"),retry):
       row(button(label("recover"),()=>recover(p),"primary"),
         ...detail.nextActions.filter(k=>k!=="recover").map(k=>action(k)),p.action==="complete"&&
@@ -610,6 +785,7 @@ function edit(name,target) {
     mode.control.onchange();
     controls.push(suggestions);
   }
+  let revision;
   const submit=()=>{
     const request=Object.assign({},input,...fields.map(f=>f()));
     if(op.kind==="read") return run(async()=>{
@@ -617,15 +793,83 @@ function edit(name,target) {
       modal(label(name),verdict(result),pre(result));
     });
     if(op.kind==="recovery") return recover(request);
-    preview(request);
+    preview(request,"preview",revision);
   };
   if(!controls.length||name==="activate"&&page!=="catalog") return submit();
-  modal(label(name),input.id&&code(input.id),formFor(submit,...controls));
+  const form=formFor(submit,...controls);
+  if(name==="revise"&&input.expected) revision=revisionConflict(input,form);
+  modal(label(name),input.id&&code(input.id),form);
 }
-function preview(input,method="preview") {
+function schemaChange({before,after}) {
+  return stack(title(t("Смена схемы OpenSpec","OpenSpec schema change")),
+    el("div","split",stack(eyebrow(t("До","Before")),pre(before)),stack(eyebrow(t("После","After")),pre(after))));
+}
+function revisionConflict(input,form) {
+  const submit=form.querySelector("[type=submit]");
+  const review=stack();
+  let compared;
+  // load может выбрать другой план, если прежний скрыт. Для формы читаем только исходное изменение.
+  const status=()=>read("status",{id:input.id});
+  const unavailable=t("Не удалось подтвердить текущую редакцию этого плана. Ввод сохранён.",
+    "Cannot verify the current revision of this plan. Your input is preserved.");
+  const changed=t("Условия просмотра изменились. Ввод сохранён. Сверьте редакцию перед новым просмотром.",
+    "Preview conditions changed. Your input is preserved. Compare revisions before previewing again.");
+  function lock(message) {
+    compared=undefined;
+    submit.disabled=true;
+    review.replaceChildren(muted(message),refresh);
+    form.prepend(review);
+    dialog.scrollTop=0;
+  }
+  const refresh=button(t("Сверить с текущей редакцией","Compare with current revision"),()=>run(async()=>{
+    const current=await status();
+    const changedSchema=current.status==="BLOCKED"&&current.reasons?.length===1&&current.reasons[0].code==="OPENSPEC_CHANGED"&&
+      current.nextActions?.includes("revise")&&current.schemaChange?.before&&current.schemaChange.after;
+    if((current.status!=="READY"&&!changedSchema)||current.id!==input.id||!sameGeneration(input.expected,current.stamp)||
+      !current.effective?.graph||current.pending?.length!==0||!["draft","active"].includes(current.plan?.status))
+      return lock(unavailable);
+    compared=current;
+    input.expected=current.stamp;
+    review.replaceChildren(title(t("Текущая редакция","Current revision")+" "+current.stamp.revision),
+      changedSchema&&schemaChange(current.schemaChange),
+      muted(t("Сравните граф со своим вводом ниже. Исправьте его при необходимости и повторите просмотр.",
+        "Compare this graph with your input below. Edit your input if needed and preview again.")),
+      pre(current.effective.graph),fold(t("Условия и задачи","Conditions and tasks"),pre(current.conditions),pre(current.tasks)));
+    dialog.querySelector("[role=alert]").replaceChildren();
+    submit.disabled=false;
+    dialog.scrollTop=0;
+  }));
+  return {
+    failed(result) {
+      if(result.reasons?.some(r=>["STALE_REVISION","STALE_PROPOSAL"].includes(r.code))) lock(changed);
+      else if(result.reasons?.some(r=>["ACCESS_UNAVAILABLE","IDENTITY_CHANGED","PERMISSION_DENIED","ACTION_DENIED"].includes(r.code)))
+        lock(unavailable);
+      else return this.valid();
+    },
+    async valid() {
+      if(!compared) return !submit.disabled;
+      // Допуск к revise и чтение status проверяются независимо.
+      const current=await status().catch(()=>null);
+      if(same(compared,current)) return true;
+      lock(current?.status==="READY"?changed:unavailable);
+      return false;
+    }
+  };
+}
+function preview(input,method="preview",revision) {
   run(async()=>{
-    const view=await api(method,input);
-    if(view.status!=="READY"||!view.digest) return failureView(view);
+    let view;
+    try {view=await api(method,input);}
+    catch(error) {
+      await revision?.valid();
+      throw error;
+    }
+    if(view.status!=="READY"||!view.digest) {
+      failureView(view,input);
+      if(method==="preview"&&["begin","claim"].includes(input.action)) await load();
+      return revision?.failed(view);
+    }
+    if(revision&&!await revision.valid()) return;
     if(method==="preview"&&input.action==="attach") {
       const current=await read("status",params());
       if(!same(detail,current)) return failureView(stale());
@@ -634,14 +878,21 @@ function preview(input,method="preview") {
     const request={...input,operationId,digest,...confirmation&&{confirmation}};
     if(input.tool==="clients") delete request.operationId;
     if(method==="tools") request.mode="apply";
-    confirm(request,method==="preview"?"apply":method,view);
+    confirm(request,method==="preview"?"apply":method,view,revision);
   });
 }
 function observations(result) {
   return result.observations?.filter(o=>o.kind==="check").map(o=>row(code(o.check),o.report?.observed))??[];
 }
-function failureView(result) {
-  const content=stack(verdict(result),...observations(result),result.operationId&&code(result.operationId),result.queue&&verdict(result.queue),
+function failureView(result,request={}) {
+  const {action,unit:target}=request;
+  let queue=result.queue;
+  if(target&&queue?.status===result.status&&result.reasons?.some(r=>r.code==="UNIT_BUSY")) {
+    const reasons=queue.reasons?.filter(r=>r.code!=="UNIT_BUSY"||r.unit!==target);
+    if(reasons) queue=reasons.length||queue.warnings?.length?{...queue,reasons}:undefined;
+  }
+  const content=stack(verdict(result),action==="complete"&&request.expected&&closureLinks(result,request),
+    ...observations(result),result.operationId&&code(result.operationId),queue&&verdict(queue),
     result.queue?.choice&&row(t("В очереди","Queue"),code(result.queue.choice.id),badge(result.queue.choice.action)),raw(result));
   if(!dialog.open) modal(t("Проверьте условия","Check requirements"));
   dialog.querySelector("[role=alert]").replaceChildren(content);
@@ -651,7 +902,7 @@ function check(name) {
   box.type="checkbox";
   return el("label","check",box,name);
 }
-function confirm(request,method,view) {
+function confirm(request,method,view,revision) {
   const heading=label(request.intent??request.action??method);
   if(!dialog.open) modal(heading);
   const form=dialog.querySelector("form");
@@ -663,6 +914,22 @@ function confirm(request,method,view) {
   if(view.designDigest) agreements.acceptDesign=[t("Подтверждаю замысел","Confirm design"),view.designDigest];
   if(view.textDigest) agreements.acceptText=[t("Подтверждаю точный текст","Confirm exact text"),view.textDigest];
   const submit=button(t("Подтвердить","Confirm"),()=>run(async()=>{
+    if(revision&&!await revision.valid()) return back();
+    if(method==="apply"&&request.action==="begin") {
+      const {action,id,unit,expected,operationId}=request;
+      let current;
+      try {current=await api("preview",{action,id,unit,expected,operationId});}
+      catch(error) {
+        back();
+        failureView({status:"UNKNOWN",reasons:[{code:"ADMISSION_UNKNOWN",message:error.message}]});
+        return load();
+      }
+      if(current.status!=="READY"||current.digest!==request.digest) {
+        back();
+        failureView(current.status==="READY"?{status:"UNKNOWN",reasons:[{code:"STALE_PREVIEW"}]}:current);
+        return load();
+      }
+    }
     const payload={...request};
     for(const [key,[,value]] of Object.entries(agreements)) payload[key]=value;
     const local=method==="apply"&&["create","attach","propose","prepare-graph","revise","activate"].includes(payload.action);
@@ -672,11 +939,13 @@ function confirm(request,method,view) {
     catch(error) {
       back();
       failureView({status:"UNKNOWN",reasons:[{code:"OUTCOME_UNKNOWN",message:error.message}],operationId:request.operationId,request});
+      await revision?.valid();
       return;
     }
     if(result.status!=="READY") {
       back();
-      failureView(local?{...result,request:payload}:result);
+      failureView(local?{...result,request:payload}:result,payload);
+      await revision?.failed(result);
       if(local) {
         await load(payload.id);
         if(selectedId===payload.id&&detail?.status==="READY"&&!detail.pending?.some(p=>retryKey(p)===retryKey(payload)))
@@ -685,7 +954,7 @@ function confirm(request,method,view) {
       if(result.cleanup||result.queue) {
         unit=undefined;
         await load();
-      }
+      } else if(payload.action==="begin") await load();
       return;
     }
     if(local) sessionStorage.removeItem(retryKey(payload));
@@ -697,8 +966,7 @@ function confirm(request,method,view) {
     await load(id);
     // В списке уже может остаться только другой план или новое
     // поколение того же изменения. Не переносим туда ответ записи.
-    if(detail?.status!=="READY"||detail.id!==id||stamp&&
-      ["project","store","id","generation"].some(key=>stamp[key]!==detail.stamp?.[key]))
+    if(detail?.status!=="READY"||detail.id!==id||stamp&&!sameGeneration(stamp,detail.stamp))
       return message(t("Операция выполнена.","Operation completed."));
     message(stack(row(badge(result.status),code(result.operationId??request.operationId??"")),
       ...observations(result),
@@ -716,9 +984,7 @@ function confirm(request,method,view) {
   const body=stack(request.operationId&&code(request.operationId),...view.diff?.map(d=>stack(title(d.path),
     el("div","split",stack(eyebrow(t("До","Before")),pre(d.before??"—")),stack(eyebrow(t("После","After")),pre(d.after??"—")))))??[],
     view.text&&pre(view.text),view.decision&&verdict(view.decision),view.decision&&pre(view.decision),
-    view.schemaChange&&stack(title(t("Смена схемы OpenSpec","OpenSpec schema change")),
-      el("div","split",stack(eyebrow(t("До","Before")),pre(view.schemaChange.before)),
-        stack(eyebrow(t("После","After")),pre(view.schemaChange.after)))),
+    view.schemaChange&&schemaChange(view.schemaChange),
     view.context&&pre(view.context),view.selected&&pre(view.selected),view.bundle&&pre(view.bundle),view.files&&pre(view.files),
     pre(request),raw(view),...prompts,
     el("div","row end actions",form&&button(t("Исправить","Edit"),back),submit));

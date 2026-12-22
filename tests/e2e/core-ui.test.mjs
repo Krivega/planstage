@@ -230,3 +230,47 @@ test("16. UI и API проверяют условие черновика и вн
   assert.equal(ready(await ui.preview(prepare)).policyHash,ready(await api.preview(prepare)).policyHash);
   await call(api,prepare);
 });
+
+test("Пересмотр активного плана сохраняет резерв, но требует нового допуска к работе",async t=>{
+  const {id,api,options,put,path,root}=await catalog(t,{coordination:{registry:"local",exclusivity:"task"}});
+  const ui=await server(t,options);
+  put(path+"tasks.md","<!-- Автор -->  \r\n## 1. Каталог\r\n- [ ] 1.1 A Получить\r\n- [ ] 1.2 B Сверить\r\n");
+  const [a,b]=["A","B"].map(id=>({id,kind:"stage",criterion:"Works",paths:["src/"+id]}));
+  const graph={units:[a,b],noDeltaReason:"Internal change",
+    settings:{delivery:{strategy:"stage",provider:"git",target:"main"}}};
+  const draft=await call(api,{id,action:"attach",graph});
+  const {stamp:expected}=await call(api,{id,action:"activate",expected:draft.stamp});
+  const {lease}=await call(ui,{id,unit:b.id,action:"claim",expected});
+  const read=async action=>ready(await api.read({id,action}));
+  const files=()=>["tasks.md","stages.yaml"].map(file=>readFileSync(join(root,path,file)));
+  const before=files(),history=await read("history");
+  const revise=units=>({id,action:"revise",expected,graph:{units}});
+  for(const [units,code] of [
+    [[{...a,dependsOn:["B"]},{...b,dependsOn:["A"]}],"DEPENDENCY_CYCLE"],
+    [[a,{...b,dependsOn:["Z"]}],"INVALID_SETTINGS"]
+  ]) {
+    const input=revise(units);
+    const refused=await ui.preview(input);
+    assert.equal(refused.status,"BLOCKED");
+    assert.equal(refused.reasons[0].code,code);
+    assert.deepEqual(refused.reasons,(await api.preview(input)).reasons);
+    assert.deepEqual(files(),before);
+    assert.deepEqual(await read("history"),history);
+    assert.deepEqual((await read("registry")).registry.entries,[lease]);
+  }
+  const {stamp}=await call(ui,revise([a,{...b,dependsOn:[{id:"A",condition:"delivered"}]}]));
+  assert.equal(stamp.revision,expected.revision+1);
+  assert.deepEqual(files()[0],before[0]);
+  const step={id,unit:b.id};
+  for(const action of ["begin","renew"]) {
+    const stale=await ui.preview({...step,action,expected});
+    assert.equal(stale.status,"BLOCKED");
+    assert.equal(stale.reasons[0].code,"STALE_REVISION");
+  }
+  ready(await ui.preview({...step,action:"renew",expected:stamp}));
+  const denied=await ui.preview({...step,action:"begin",expected:stamp});
+  assert.equal(denied.status,"BLOCKED");
+  assert.equal(denied.reasons[0].code,"DEPENDENCY_PENDING");
+  assert.equal(denied.reasons[0].target,a.id);
+  assert.equal((await read("history")).events.at(-1).type,"revise");
+});

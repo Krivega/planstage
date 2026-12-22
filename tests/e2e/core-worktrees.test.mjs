@@ -156,6 +156,37 @@ test("07. Два процесса запрашивают один резерв, 
   await refusesShared(t,pkg,options[1-winner]);
 });
 
+test("Передача резерва между деревьями отменяет просмотр begin и его повтор",async t=>{
+  const {client,options,expected,id,unit,path}=await pair(t,true);
+  const first=client(0),second=client(1);
+  const claim={expected,id,unit,action:"claim"};
+  const begin={...claim,action:"begin"};
+  await call(first,claim);
+  const {operationId,digest,confirmation}=ready(await first.preview(begin));
+  assert.ok(confirmation);
+  const stale={...begin,operationId,digest};
+  await call(first,{...claim,action:"release"});
+  const {lease}=await call(second,claim);
+  const read=async action=>ready(await second.read({id,action}));
+  const files=()=>options.map(({root})=>readFileSync(join(root,path,"tasks.md")));
+  const before=files(),history=await read("history");
+  for(const request of [stale,{...stale,confirmation}]) {
+    const result=await client(0).apply(request);
+    assert.equal(result.status,"BLOCKED",JSON.stringify(result.reasons));
+    assert.deepEqual(result.reasons.map(reason=>[reason.code,reason.unit]),[["UNIT_BUSY",unit]]);
+    assert.deepEqual((await read("registry")).registry.entries,[lease]);
+    assert.deepEqual(await read("history"),history);
+    assert.deepEqual(files(),before);
+  }
+  const started=await call(second,begin);
+  const retry=await client(0).apply({...stale,confirmation});
+  assert.equal(retry.status,"BLOCKED");
+  assert.deepEqual(retry.reasons.map(reason=>reason.code),["STALE_REVISION"]);
+  assert.equal((await read("history")).events.filter(e=>e.type==="begin").length,1);
+  assert.deepEqual((await read("status")).stamp,started.stamp);
+  assert.deepEqual(files(),before);
+});
+
 for(const action of ["finish","complete"]) test("07. Два процесса без резервов, один "+action,async t=>{
   const {client,options,expected,id,unit,path,pkg}=await pair(t,false,action==="complete");
   const file=({root})=>join(root,path,"tasks.md");
