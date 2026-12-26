@@ -19,11 +19,14 @@ export function headings(text) {
 }
 
 export const normalize=text=>text.trim().replaceAll('\r\n','\n');
-export function requirementsIn(text) {
+export function requirementsIn(text,{literal=false}={}) {
   if(!text) return [];
-  return headings(text).filter(h=>h.depth===3&&h.title.startsWith('Requirement: ')).map(h=>({
-    ...h,name:h.title.slice(13).trim(),block:normalize(text.slice(h.from,h.end))
-  }));
+  return headings(text).filter(h=>h.depth===3).flatMap(h=>{
+    const name=literal
+      ? /^Requirement:\s+(.+)$/i.exec(literalTitle(text,h))?.[1]
+      : h.title.startsWith('Requirement: ')?h.title.slice(13).trim():undefined;
+    return name===undefined?[]:[{...h,name,block:normalize(text.slice(h.from,h.end))}];
+  });
 }
 
 export function directories(root,path) {
@@ -109,10 +112,7 @@ export function specification(text,area,delta) {
       requireSpec(pairs.length && pairs.length*2===(body.match(/^\s*-\s+(FROM|TO):/gm)??[]).length,'RENAME_INVALID',{area});
       for(const [,from,to] of pairs) add(from,operation,null,to);
     } else {
-      const rows=headings(body).filter(h=>h.depth===3).flatMap(h=>{
-        const match=/^Requirement:\s+(.+)$/i.exec(literalTitle(body,h));
-        return match?[{name:match[1],block:normalize(body.slice(h.from,h.end))}]:[];
-      });
+      const rows=requirementsIn(body,{literal:true});
       requireSpec(!delta || rows.length,'DELTA_EMPTY',{area});
       for(const {name,block} of rows) add(name,operation,block);
     }

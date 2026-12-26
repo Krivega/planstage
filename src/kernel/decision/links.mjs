@@ -62,6 +62,12 @@ export function waitSubject(plan, item) {
 
 export const waitKey = ({project,store,id,generation}) => JSON.stringify([project,store,id,generation])
 
+// В снимке могут быть внутренние зависимости одноимённых соседних планов.
+export function localWait(plan, {from, to}) {
+  const key = waitKey(plan.stamp ?? plan)
+  return waitKey(from.key) === key && waitKey(to.key) === key
+}
+
 export function bindWaitLink(link, plans) {
   const unknown = message => ({status:'UNKNOWN',reasons:[{code:'WORKSPACE_BINDING',message}]})
   const invalid = message => ({status:'BLOCKED',reasons:[{code:'WORKSPACE_LINK',message}]})

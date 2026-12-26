@@ -1,3 +1,4 @@
+import {materialSubjects,reordered,changedConditions,unknownImpact} from "./revision-impact.mjs";
 import { revisionAfter } from '../lifecycle.mjs'
 import { checkReport } from './independent.mjs'
 import {migration,obsolete,savedMigration} from "../migration.mjs";
@@ -425,9 +426,10 @@ export function revisionAdmission(scope,facts={},reviewSource) {
  * @param {import('../types.js').RevisionPlan} candidate
  * @param {import('../types.js').Stamp} expected
  * @param {import('../types.js').CoreOptions['reviewSource']} [reviewSource]
+ * @param {{before:Record<string,Uint8Array>,after:Record<string,Uint8Array>}} [files]
  * @returns {import('../types.js').CoreOperationResult<import('../types.js').ReviewScope>}
  */
-export function reviewRevision(current,candidate,expected,reviewSource) {
+export function reviewRevision(current,candidate,expected,reviewSource,files) {
   if (!current.stamp || !expected || digest(current.stamp)!==digest(expected) || current.intent!==expected.intent ||
       candidate.id!==expected.id || current.id!==expected.id) return failure('STALE_REVISION')
   for (const plan of current.status==='draft'?[candidate]:[current,candidate]) {
@@ -440,21 +442,20 @@ export function reviewRevision(current,candidate,expected,reviewSource) {
   const activation = candidate.action==='activate', draft = current.status==='draft'
   const legacy=savedMigration(current)??savedMigration(candidate)??migration({revisionFacts:candidate.facts})
   if(legacy) return legacy
+  const materials=materialSubjects(current,candidate,files,changed)
+  for(const id of materials??[]) if(!changed.includes(id)) changed.push(id)
   const mode='full'
   const reasons = []
   if (digest(current.links??[])!==digest(candidate.links??[])) reasons.push('WORKSPACE_LINKS')
   if (activation) reasons.push('ACTIVATION')
   if (draft) reasons.push('DRAFT')
   if (mode==='full') reasons.push('FULL')
-  if (changed.includes('policy') || changed.includes('order')) reasons.push('COMMON_TERMS')
+  if (changed.includes('policy') || changed.includes('order') && reordered(current,candidate)) reasons.push('COMMON_TERMS')
   // Учитываем и старую границу влияния. Например, удаление affects
   // или изменение основания решения без адресатов требует полного охвата.
-  const edges = [...before.edges,...after.edges]
-  const affected = new Set(changed)
-  for (const id of affected) for (const [from,to] of edges) if (id===from) affected.add(to)
-  const unknown = [current,candidate].some(plan=>plan.graph.preparation?.decisions?.some(row=>
-    affected.has('decision:'+row.id) && (!row.affects?.length || row.affects.some(ref=>ref.kind==='plan'))))
-  if (unknown || candidate.facts?.impactComplete===false || changed.some(s=>s.startsWith('file:')) ||
+  const conditions = changedConditions(changed,[...before.edges,...after.edges])
+  const unknown = [current,candidate].some(plan=>unknownImpact(plan,conditions))
+  if (unknown || candidate.facts?.impactComplete===false || !materials ||
       current.intent!==candidate.intent && !changed.length) reasons.push('IMPACT_UNKNOWN')
   const subjects=new Set([...changed,...before.values.keys(),...after.values.keys(),'plan'])
   const groups=[]

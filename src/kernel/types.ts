@@ -20,6 +20,15 @@ export interface CoreActor extends Fields {
   revoked?: boolean;
 }
 export type CoreSession = CoreActor & {session:string;workspace:string};
+export type LocalRebindRequest = {mode:"preview"} | {mode:"apply";digest:string;confirm:true};
+export type LocalRebindResult = {
+  version:1; nextActions:[]; reasons:{code:string;message:string}[];
+} & ({status:"BLOCKED"|"UNKNOWN"} | {
+  status:"READY"; warning:string; project:string; store:string; policyHash:string;
+  projectVersion:number; time:number; digest:string; journalHash:string;
+  previousIdentity:string; identity:string; backup:string;
+  plans:{id:string;generation:number;revision:number;status:string}[];
+});
 export interface CoreObservationRequest {
   project: string; plan: string; generation: number; revision: string; policyDigest: string;
   now?: string; unit?: string;

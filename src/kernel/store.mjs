@@ -559,9 +559,13 @@ function chooseMode(roots,areas,run) {
   try {
     for(const base of bases) releases.push(claim(base,{name:"planstage-core-mode-lock",atomicRelease:true}));
     if(digest(roots.map(revisionArea))!==digest(areas)) throw Error("ROOT_CHANGED");
-    return run();
+    return run(()=>{for(const release of releases) release.guard();});
   } finally {
-    for(const release of releases.reverse()) release();
+    let lost;
+    for(const release of releases.reverse()) {
+      try {release();} catch(error) {lost=error;}
+    }
+    if(lost) throw lost;
   }
 }
 
@@ -650,6 +654,42 @@ function claimState(directory) {
       throw new LocalStateBusy(error.message,{cause:error});
     throw error;
   }
+}
+
+// Перепривязка не открывает обычный источник в обход его метки. Блокировки
+// берём в том же порядке, что при первой записи и наблюдении времени.
+export function withRebindArea(root,scope,apply,run) {
+  const origin=revisionArea(root);
+  const {base,name}=origin;
+  if(base===root) return failure("GIT_REQUIRED");
+  const directory=safe(base,name);
+  function guard() {
+    if(digest(revisionArea(root))!==digest(origin) || priorLocal(root,origin) ||
+      hasSourceInstallation(root,scope,origin)) throw Error("SOURCE_MISMATCH");
+    for(const path of [base,safe(base,name)]) {
+      const info=stat(path);
+      if(!info?.isDirectory() || process.getuid && info.uid!==process.getuid()) throw Error("SOURCE_UNCONFIRMED");
+    }
+  }
+  guard();
+  if(!apply) return run(origin,guard);
+  return chooseMode([root],[origin],checkMode=>{
+    guard();
+    const release=claimState(directory);
+    try {
+      const unlock=claim(directory,{atomicRelease:true,name:"clock-lock"});
+      try {
+        function verify() {
+          guard();
+          checkMode();
+          release.guard();
+          unlock.guard();
+        }
+        verify();
+        return run(origin,verify);
+      } finally {unlock();}
+    } finally {release();}
+  });
 }
 
 export function localRevisionSource(root,scope) {

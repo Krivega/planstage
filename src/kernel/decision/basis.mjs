@@ -1,3 +1,4 @@
+import { localWait } from "./links.mjs"
 import { branchRef, sharesArchiveCommit } from "./git.mjs"
 import { syncStatus } from '../planning/preparation.mjs'
 import { digest } from '../hash.mjs'
@@ -382,7 +383,7 @@ export function revisionBasis(plan) {
     for (const task of tasks) if (node.paths.includes(task.sourcePath)) link(work(task.unitId),id)
   }
   for (const {from,to} of waits?.edges ?? []) {
-    if (from.key.id !== plan.id || to.key.id !== plan.id) continue
+    if (!localWait(plan, {from,to})) continue
     link(revisionSubject(to),revisionSubject(from))
   }
   return {values,edges}

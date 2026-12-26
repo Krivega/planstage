@@ -42,7 +42,7 @@ function validRepo(repo) {
   return scheme==="ssh" && (at===-1 || !/^-|:/.test(authority.slice(0,at)));
 }
 
-function validPointer(pointer,store) {
+export function validPointer(pointer,store) {
   const declaration=typeof pointer==="string"?{id:pointer}:pointer;
   return declaration?.id===store.id && Object.keys(declaration).every(k=>["id","checkout"].includes(k)) &&
     (declaration.checkout===undefined || ["shared","dedicated"].includes(declaration.checkout)) &&

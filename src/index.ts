@@ -3,6 +3,7 @@ export { createCoreClient } from "./application/core-client.mjs";
 export {resolveExtensionResult} from "./application/core-extension-results.mjs";
 export type {ExtensionByKind,ExtensionInput,ExtensionValues,ExtensionProvider,ExtensionOptions,ExtensionEvent} from "./kernel/extension-types.js";
 export type * from "./kernel/types.js";
+export { rebindLocalRegistry } from "./application/core-local-rebind.mjs";
 export { createPlanStageCore } from "./application/core.mjs";
 export * as coreClients from "./kernel/clients.mjs";
 export * as coreDecision from "./kernel/decision/public.mjs";

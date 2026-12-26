@@ -107,6 +107,13 @@ test("Строгий TypeScript-потребитель видит типы ве�
     import {runCoreCli, type RevisionSource, coreRecoveryKey, type CoreApplication, createPlanStageCore, createCoreClient, type CoreClient, createExtensions, type ExtensionByKind, type ExtensionInput, type CoreOptions, type CoreChange} from "planstage";
     import {type SqliteProjectContext,type SqliteAdoption,sqliteBinding,openSqliteSource,adoptSqliteSource} from "planstage";
     import type {WorkPlan,WorkFacts,SupplierPlan,CIContract} from "planstage";
+    import {rebindLocalRegistry,type LocalRebindResult} from "planstage";
+    const view:LocalRebindResult=rebindLocalRegistry({root:"."},{mode:"preview"});
+    if(view.status==="READY") {
+      const first:string|undefined=view.plans[0]?.id;
+      // @ts-expect-error Применение требует подтверждения владельца.
+      rebindLocalRegistry({root:"."},{mode:"apply",digest:view.digest});
+    }
     const staged={dependency:"delivered",stageDependency:"delivered"} as const;
     const constraint={execution:{byDeliveryStrategy:{stage:staged}}};
     createPlanStageCore({root:".",policy:{constraints:constraint}});

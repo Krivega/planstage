@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { parseArgs } from "node:util";
 import { copyCoreOptions, createPlanStageCore, setupRegistry, stateRefusal, transientSession } from "../application/core.mjs";
+import { rebindLocalRegistry } from "../application/core-local-rebind.mjs";
 import { createCoreClient } from "../application/core-client.mjs";
 import { invalidInput, operationCatalog } from "../application/core-catalog.mjs";
 import { installation, refusal } from "../application/installation.js";
@@ -15,7 +16,9 @@ const trustHelp = "Критерии, правила архива, наблюде
   "Если подтверждений нет, операция недоступна. Не передавайте их в JSON.";
 const operations = operationCatalog();
 const commands = kind => operations.filter(op => op.kind === kind).map(op => op.id).join("|");
+const rebindHelp = "planstage core local-rebind (--preview | --apply) --json (для применения передайте digest и confirm: true через JSON)";
 export const coreHelp = [
+  rebindHelp,
   "planstage core validate --json — проверка структуры без сеанса, реестра и сети.",
   "planstage core registry-init|registry-bind --json (PLANSTAGE_REGISTRY_DIR)",
   "planstage core " + commands("read") + " [--json] < input.json",
@@ -46,6 +49,15 @@ export function client(root, options = {}, defaults = {}) {
 
 // Только эти ошибки содержат безопасное описание входа. JSON.parse может раскрыть его фрагмент.
 class InvalidCall extends Error {}
+
+function readInput() {
+  const raw = process.stdin.isTTY ? "" : readFileSync(0, "utf8").trim();
+  let input;
+  try { input = raw ? JSON.parse(raw) : {}; }
+  catch { throw new InvalidCall("Не удалось разобрать JSON. Проверьте синтаксис входных данных."); }
+  if (!input || typeof input !== "object" || Array.isArray(input)) throw new InvalidCall("На входе ожидается объект JSON.");
+  return input;
+}
 
 function formatBrief(result, status, preview, explanation) {
   const view = status ?? result;
@@ -79,8 +91,8 @@ export async function runCore(root, args, json, options = {}) {
     console.log(brief && !json ? formatBrief(denied) : JSON.stringify({...denied,nextActions:[]}, null, json ? 0 : 2));
     return 1;
   }
-  if (!brief && (args.length === 1 && isHelp(action) || args.length === 2 && route && isHelp(mode))) {
-    const help = route ? [
+  if (!brief && (args.length === 1 && isHelp(action) || args.length === 2 && (route || action==="local-rebind") && isHelp(mode))) {
+    const help = action==="local-rebind" ? [rebindHelp,sessionHelp].join("\n") : route ? [
       `planstage core ${route.id}${route.kind === "change" ? " [--preview | --apply]" : ""} [${canBrief ? "--brief | " : ""}--json] < input.json`,
       "Поля JSON без action (? означает необязательное поле)",
       ...route.parameters.map(p => p.name === "operationId" && p.when === "apply"
@@ -95,6 +107,15 @@ export async function runCore(root, args, json, options = {}) {
   try {
     options = copyCoreOptions(options);
     root ??= options.root;
+    if (action==="local-rebind") {
+      if (!json || brief || args.length!==2 || !["--preview","--apply"].includes(mode))
+        throw new InvalidCall(rebindHelp);
+      const input=readInput();
+      if (Object.hasOwn(input,"mode")) throw new InvalidCall("Укажите режим только в командной строке.");
+      const result=rebindLocalRegistry(client(root,options),{...input,mode:mode.slice(2)});
+      console.log(JSON.stringify(result));
+      return result.status==="READY"?0:result.status==="BLOCKED"?1:2;
+    }
     if (action==="registry-init"||action==="registry-bind") {
       if (!json||brief||args.length!==1||options.source!==undefined)
         throw new InvalidCall("Используйте planstage core "+action+" --json без другого источника.");
@@ -111,11 +132,7 @@ export async function runCore(root, args, json, options = {}) {
     if (mode !== undefined && (route.kind !== "change" || !["--preview", "--apply"].includes(mode)))
       throw new InvalidCall(route.kind === "change" ? `Для ${action} выберите режим --preview или --apply.` :
         `Команда ${action} не принимает параметр режима. Запустите её без дополнительных аргументов.`);
-    const raw = process.stdin.isTTY ? "" : readFileSync(0, "utf8").trim();
-    let input;
-    try { input = raw ? JSON.parse(raw) : {}; }
-    catch { throw new InvalidCall("Не удалось разобрать JSON. Проверьте синтаксис входных данных."); }
-    if (!input || typeof input !== "object" || Array.isArray(input)) throw new InvalidCall("На входе ожидается объект JSON.");
+    const input = readInput();
     if (route.kind !== "recovery" && Object.hasOwn(input,"action") && input.action !== action)
       throw new InvalidCall(`Поле action не совпадает с командой ${action}. Уберите action из JSON.`);
     const context = action === "validate" ? {...options,root} : {...client(root, options), [transientSession]:sessionHelp};

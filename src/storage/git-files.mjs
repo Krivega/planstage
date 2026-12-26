@@ -195,13 +195,22 @@ export function claim(directory, {atomicRelease = false, name = "lock"} = {}) {
     if (stat(owner)) unlinkSync(owner);
     if (stat(temp)) rmdirSync(temp);
   }
-  if (atomicRelease) return () => {
-    if (!stat(safe(lock,token))?.isFile() || readdirSync(lock).length !== 1) throw Error("UNKNOWN");
-    // Удаляем файл только из собственного каталога, уже вне пути lock.
-    renameSync(lock,temp);
-    unlinkSync(owner);
-    rmdirSync(temp);
-  };
+  if (atomicRelease) {
+    // Только захват знает исходный токен. Последующее чтение каталога
+    // не должно сделать чужую блокировку нашей.
+    function guard() {
+      const names = readdirSync(safe(directory,name));
+      if (names.length !== 1 || names[0] !== token || !stat(safe(lock,token))?.isFile()) throw Error("UNKNOWN");
+    }
+    function release() {
+      guard();
+      // Удаляем файл только из собственного каталога, уже вне пути lock.
+      renameSync(lock,temp);
+      unlinkSync(owner);
+      rmdirSync(temp);
+    }
+    return Object.assign(release,{guard});
+  }
   return () => {
     unlinkSync(safe(lock,token));
     try { rmdirSync(lock); } catch (e) { if (e.code !== "ENOTEMPTY") throw e; }

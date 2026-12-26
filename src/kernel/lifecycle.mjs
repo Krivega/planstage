@@ -1,3 +1,4 @@
+import {resultImpact} from "./decision/revision-impact.mjs";
 import {digest,intentOf,failure,semanticPlan} from "./hash.mjs";
 import {validatePlan,validId,planPaths} from "./document.mjs";
 import {outcome,requiredWork,scopeIds} from "./decision/common.mjs";
@@ -463,15 +464,7 @@ export function revisionHistory(current,candidate,scope) {
       if(checked.status!=="READY") return checked;
     }
   }
-  const touched=new Set(scope.subjects);
-  const units=new Set(history.flatMap(row=>[row.from,row.to])),checks=new Set(),delivery=new Set();
-  for(const plan of [current,candidate]) {
-    for(const u of plan.graph.units) if(touched.has(u.kind+":"+u.id)) units.add(u.id);
-    for(const c of plan.effective.obligations.checks) if(!c.unit || units.has(c.unit) || touched.has("check:"+c.id)) checks.add(c.id);
-    for(const part of plan.parts??[]) if(part.results.some(id=>units.has(id))) delivery.add(part.id);
-  }
-  return {status:"READY",value:{history,exclusions,invalidated:{units:[...units],checks:[...checks],delivery:[...delivery],
-    reviews:scope.subjects}}};
+  return {status:"READY",value:{history,exclusions,invalidated:resultImpact(current,candidate,scope,history)}};
 }
 
 import {holdsLease} from "./decision/authority.mjs";

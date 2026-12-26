@@ -84,7 +84,7 @@ async function currentRevision(options,input,binding) {
   const intent=changeIntent(proof,graph,files,tasks);
   requireChange(intent===stamp.intent,"SNAPSHOT_MISMATCH");
   const current={...choice,ciConfirmation:ciConfirmation?.revision===stamp.revision?ciConfirmation:choice.ciConfirmation,id,stamp,status,intent,graph,materials:materialBasis(files,tasks)};
-  return {current,project,policy,events,prior:event.snapshot};
+  return {current,project,policy,events,files,prior:event.snapshot};
 }
 
 function archivePolicy(options) {
@@ -120,7 +120,7 @@ function guard(options,binding,snapshot,phase) {
 
 async function propose(options,input,operationId,context) {
   const {binding,change,schemaHash,copy}=context;
-  const {current,project,policy,events,prior}=await currentRevision(options,input,binding);
+  const {current,project,policy,events,files,prior}=await currentRevision(options,input,binding);
   const {id,action,expected,mapping={},exclusions={}}=input;
   const legacy=savedMigration(current);
   if(legacy && !(action==="revise" && input.replaceLegacySettings===true && input.graph?.settings))
@@ -179,7 +179,7 @@ async function propose(options,input,operationId,context) {
   // сверка входов, покрытия и текущей редакции сохраняется.
   const baseline=legacy?{...current,scope:undefined,graph:replacementBase(current.graph),
     effective:{obligations:{checks:current.effective.obligations.checks}}}:current;
-  const scope=unwrap(reviewRevision(baseline,candidate,expected,options.reviewSource));
+  const scope=unwrap(reviewRevision(baseline,candidate,expected,options.reviewSource,{before:files,after}));
   if(legacy) {
     scope.replacedSettings=current.graph.settings;
     if(!scope.changed.includes("policy")) scope.changed.push("policy");

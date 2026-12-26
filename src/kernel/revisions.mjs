@@ -1,3 +1,4 @@
+import {checkHistory} from "./rebind-history.mjs";
 import {revisionAfter} from "./lifecycle.mjs";
 import {caseSensitiveRoot} from "./project.mjs";
 import {waitKey} from "./decision/links.mjs";
@@ -472,6 +473,56 @@ function transition(state,request,events,start,proof,now,context) {
   return status==="READY"?stamp:failure("EFFECT_REJECTED");
 }
 
+function checkedOperation(state,input) {
+  const row=journalOperation(state,input,check);
+  validateEvents(row.request,row.events);
+  if(["external","pending"].includes(row.phase)) verifyFiles(state,row.request.effect);
+  if(row.closure?.prepared) snapshot(state,row.closure.prepared);
+  if(row.events[0].closure && row.phase==="done" && row.result.status==="BLOCKED") {
+    verifyFiles(state,row.request.effect);
+    check(row.result.reasons?.[0]?.code==="CLOSURE_WITHDRAWN" && row.proof?.absent===true &&
+      text(row.proof.reason) && row.proof.reason===row.result.reasons[0].message &&
+      row.closure?.stage!=="published","JOURNAL_CORRUPT","UNKNOWN");
+  }
+  if(row.events[0].closure && row.events[0].type==="archive" && row.result?.status==="READY")
+    check(row.closure?.stage==="published" && row.proof?.sha256===digest(row.closure.publication),
+      "JOURNAL_CORRUPT","UNKNOWN");
+  if(row.events[0].closure && row.events[0].type==="complete" && row.result?.status==="READY")
+    check(row.proof?.protocol && digest(row.proof.protocol)===row.result.receipt?.sha256,"JOURNAL_CORRUPT","UNKNOWN");
+  return row;
+}
+
+// Проверка для смены локальной привязки не открывает источник и не
+// продлевает часы. Во внешний результат попадают только данные описи.
+export function inspectRebindHistory(envelope,{project,store,storeId,coordination,policyHash},now) {
+  try {
+    const state=envelope?.state;
+    check(object(state) && digest(state)===envelope.checksum,"JOURNAL_CORRUPT","UNKNOWN");
+    check(state.format===1 && text(project) && text(store) && state.project===project && state.store===store &&
+      (!coordination || coordination.registry==="local"),"INVALID_BINDING");
+    check(hash(policyHash) && policyHash===state.policyHash,"POLICY_CHANGED");
+    checkRegistry(state,coordination,check);
+    const view=registryView(state,now,check);
+    check(!view.pending,"REGISTRY_FROZEN");
+    check(!view.entries.length,"ACTIVE_RESERVATION");
+    check(!view.verifications.length && !view.attempts.some(row=>row.operations?.length),"WORK_IN_PROGRESS");
+    check(!pendingConflict(state,{}),"RECOVERY_REQUIRED","UNKNOWN");
+    check(!Object.values(state.plan).some(row=>row.phase==="checking" ||
+      row.request.verification?.result?.pendingChecks?.length || row.result?.cleanupPending),"WORK_IN_PROGRESS");
+    const plans=checkHistory(state,{checkedPlan,checkedOperation,validateEvents,verifyFiles,snapshot,allowed,applyEvents});
+    // В журнале ID main служит также значением по умолчанию. Снимок
+    // OpenSpec различает локальный каталог и явно указанный store main.
+    for(const {events} of Object.values(state.changes)) {
+      const latest=events.findLast(event=>["prepare","activate","revise"].includes(event.type));
+      const proof=latest?.snapshot && snapshot(state,latest.snapshot).choice.proof;
+      if(proof) check(proof.storeId===storeId,"OPENSPEC_BINDING");
+    }
+    return ready({version:state.version,observed:state.registry.observed,plans});
+  } catch(error) {
+    return error instanceof StateError?error.result:failure("JOURNAL_CORRUPT","UNKNOWN");
+  }
+}
+
 // Единственная точка записи проекта. После проигранной гонки решение
 // вычисляется заново на новом снимке, включая проверку версии и статуса.
 // Обрыв связи не повторяет запись, исход запрашивается отдельно по ID.
@@ -617,22 +668,7 @@ function clientFor(options,bound) {
   function lookupOperation(state,input) {
     check(opId(input.operationId) && hash(input.digest));
     checkedPlan(state,input.expected);
-    const row=journalOperation(state,input,check);
-    validateEvents(row.request,row.events);
-    if(["external","pending"].includes(row.phase)) verifyFiles(state,row.request.effect);
-    if(row.closure?.prepared) snapshot(state,row.closure.prepared);
-    if(row.events[0].closure && row.phase==="done" && row.result.status==="BLOCKED") {
-      verifyFiles(state,row.request.effect);
-      check(row.result.reasons?.[0]?.code==="CLOSURE_WITHDRAWN" && row.proof?.absent===true &&
-        text(row.proof.reason) && row.proof.reason===row.result.reasons[0].message &&
-        row.closure?.stage!=="published","JOURNAL_CORRUPT","UNKNOWN");
-    }
-    if(row.events[0].closure && row.events[0].type==="archive" && row.result?.status==="READY")
-      check(row.closure?.stage==="published" && row.proof?.sha256===digest(row.closure.publication),
-        "JOURNAL_CORRUPT","UNKNOWN");
-    if(row.events[0].closure && row.events[0].type==="complete" && row.result?.status==="READY")
-      check(row.proof?.protocol && digest(row.proof.protocol)===row.result.receipt?.sha256,"JOURNAL_CORRUPT","UNKNOWN");
-    return row;
+    return checkedOperation(state,input);
   }
   return {
     shared:source!=null,
