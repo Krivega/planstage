@@ -18,7 +18,7 @@ function revision(version) {
 const first=revision(1),second=revision(2);
 const status=(result,expected)=>assert.equal(result.status,expected,JSON.stringify(result.reasons));
 
-async function setup(t) {
+async function setup(t,config) {
   const home=realpathSync(mkdtempSync(join(temp,"sqlite ")));
   const prior=process.env.XDG_STATE_HOME;
   process.env.XDG_STATE_HOME=join(home,"state");
@@ -26,7 +26,7 @@ async function setup(t) {
     if(prior===undefined) delete process.env.XDG_STATE_HOME;
     else process.env.XDG_STATE_HOME=prior;
   });
-  const f=await catalog(t);
+  const f=await catalog(t,config);
   const {pkg,root}=f;
   const directory=join(home,"registry"),file=join(directory,"registry.sqlite");
   const binding=pkg.sqliteBinding(root);
@@ -156,24 +156,58 @@ test("08. Копия с тем же ID, чужая база и утрата по
   status(await connect("bind"),"BLOCKED");
 });
 
+function registryDirectory(t,directory) {
+  const old=process.env.PLANSTAGE_REGISTRY_DIR;
+  process.env.PLANSTAGE_REGISTRY_DIR=directory;
+  t.after(()=>{
+    if(old===undefined) delete process.env.PLANSTAGE_REGISTRY_DIR;
+    else process.env.PLANSTAGE_REGISTRY_DIR=old;
+  });
+}
+
+async function preparedWrite(t) {
+  const f=await setup(t,{coordination:{registry:"shared",exclusivity:"task"}});
+  const {using,directory,api,request,id,binding,ledger}=f;
+  registryDirectory(t,directory);
+  await using("init",source=>source.read());
+  const draft=await call(api,request);
+  ready(await api.read({action:"registry",id}));
+  const activate={id,action:"activate",expected:draft.stamp};
+  const {operationId,digest:previewDigest,confirmation}=ready(await api.preview(activate));
+  const before=binding.read();
+  async function refused() {
+    const rows=ledger();
+    const write=await api.apply({...activate,operationId,digest:previewDigest,...(confirmation&&{confirmation})});
+    assert.notEqual(write.status,"READY");
+    assert.equal(write.reasons[0].code,"SOURCE_MISMATCH");
+    const after=ledger();
+    assert.deepEqual(after,rows);
+    assert.deepEqual(binding.read(),before);
+    t.diagnostic(JSON.stringify({write:write.status,code:write.reasons[0].code,before:digest(rows),after:digest(after)}));
+  }
+  return {...f,refused};
+}
+
 test("08. Замена файла точной копией на прежнем пути обнаруживается до записи",async t=>{
-  const {using,connect,file,ledger}=await setup(t);
-  await using("init",async source=>assert.equal(await source.compareAndSwap(null,first),true));
+  const {connect,file,ledger,refused}=await preparedWrite(t);
   const rows=ledger();
   renameSync(file,file+".old");
   copyFileSync(file+".old",file);
   status(await connect(),"BLOCKED");
   assert.deepEqual(ledger(),rows);
+  await refused();
 });
 
 test("08. Откат только времени не скрывается совпадающей версией",async t=>{
-  const {using,sql,connect}=await setup(t);
-  await using("init",async source=>{
-    assert.equal(await source.compareAndSwap(null,first),true);
-    assert.equal(source.observeTime(Date.now()+1000,0),true);
-  });
+  const {sql,connect,ledger,refused}=await preparedWrite(t);
+  const [before]=ledger();
+  assert.ok(before.observed>0);
   sql(db=>db.exec("UPDATE ledger SET observed=observed-1 WHERE id=1"));
+  const rolledBack=[{...before,observed:before.observed-1}];
+  assert.deepEqual(ledger(),rolledBack);
   status(await connect(),"BLOCKED");
+  assert.deepEqual(ledger(),rolledBack);
+  await refused();
 });
 
 test("08. Откат корректной строки журнала на месте не сбрасывает контрольную точку",async t=>{
@@ -422,12 +456,7 @@ test("12. Освобождение блокировки SQLite между stat �
 
 test("12. До подтверждения прерванного COMMIT автоматический open проверяет действующую политику",async t=>{
   const {binding,using,directory,open,ledger}=await setup(t);
-  const old=process.env.PLANSTAGE_REGISTRY_DIR;
-  process.env.PLANSTAGE_REGISTRY_DIR=directory;
-  t.after(()=>{
-    if(old===undefined) delete process.env.PLANSTAGE_REGISTRY_DIR;
-    else process.env.PLANSTAGE_REGISTRY_DIR=old;
-  });
+  registryDirectory(t,directory);
   await using("init",async source=>{
     await assert.rejects(async()=>source.compareAndSwap(null,snapshot),/interrupted/);
   },{...binding,confirm(){throw Error("interrupted");}});

@@ -7,6 +7,8 @@ import {pathToFileURL} from "node:url";
 import {join} from "node:path";
 import {existsSync,mkdtempSync,readFileSync,readdirSync,realpathSync,renameSync,writeFileSync} from "node:fs";
 import {catalog,ready,call} from "../helpers/core-public.mjs";
+import {clones} from "../helpers/core-clones.mjs";
+import {sha256} from "../../src/kernel/hash.mjs";
 import {installedModule} from "../helpers/openspec.mjs";
 import {temp,projectEnv} from "../helpers/packed.mjs";
 import {testSource} from "../helpers/core-source.mjs";
@@ -29,12 +31,16 @@ const stateFiles=root=>readdirSync(join(root,".git")).filter(s=>s.startsWith("pl
 
 for(const leases of [false,true]) test("07. Первое чтение не создаёт историю, registry local="+leases,async t=>{
   const config=leases?{coordination}:{};
-  const {root,api,git,request}=await catalog(t,config);
+  const {root,api,git,request,pkg}=await catalog(t,config);
   commit(git);
   const peer=scratch();
   git("worktree","add","--quiet","--detach",peer);
   assert.deepEqual(stateFiles(root),[]);
-  ready(await api.read({action:"list"}));
+  for(const client of [api,pkg.createPlanStageCore(open(peer,"b"))]) {
+    const list=ready(await client.read({action:"list"}));
+    assert.deepEqual(list.plans,[]);
+    assert.deepEqual(list.history,[]);
+  }
   ready(await api.preview(request));
   assert.deepEqual(stateFiles(root),[]);
   const project={version:4,project:"store",...config};
@@ -140,6 +146,35 @@ async function refusesShared(t,pkg,options) {
   const result=await pkg.createPlanStageCore({...options,source}).read({action:"settings"});
   assert.equal(result.reasons[0]?.code,"LOCAL_HISTORY",JSON.stringify(result.reasons));
 }
+
+test("07. Закрытая история в соседнем дереве сохраняется при отказе registry-bind",async t=>{
+  const {cli}=await clones(t,{...coordination,registry:"shared"});
+  ready(cli(0,"registry-init"));
+  const {client,root,peer,expected,id,unit}=await pair(t,true);
+  const owner=client(0);
+  await call(owner,{action:"claim",id,unit,expected});
+  const begun=await call(owner,{action:"begin",id,unit,expected});
+  const done=await call(owner,{action:"finish",id,unit,expected:begun.stamp});
+  const closed=await call(owner,{action:"complete",id,expected:done.stamp});
+  const history=ready(await owner.read({action:"history",id}));
+  assert.equal(history.events.at(-1).type,"complete");
+  assert.deepEqual(ready(await client(1).read({action:"history",id})),history);
+  const common=join(root,".git");
+  const journal=()=>readdirSync(common,{recursive:true}).filter(name=>name.startsWith("planstage-"))
+    .sort().map(name=>{
+      const path=join(common,name);
+      return [name,fs.statSync(path).isFile()?sha256(readFileSync(path)):null];
+    });
+  const before=journal(),file=localRevisionSource(root).file;
+  assert.ok(before.some(([name,hash])=>join(common,name)===file&&hash));
+  const result=cli(0,"registry-bind",{},{},peer);
+  assert.equal(result.status,"BLOCKED");
+  assert.equal(result.reasons[0].code,"LOCAL_HISTORY");
+  const after=journal();
+  assert.deepEqual(after,before);
+  t.diagnostic(JSON.stringify({code:result.reasons[0].code,before,after}));
+  assert.deepEqual(ready(await client(1).read({action:"receipt",id})).receipt,closed.receipt);
+});
 
 test("07. Два процесса запрашивают один резерв, чужой сеанс не продлевает его",async t=>{
   const {client,options,expected,id,unit,pkg}=await pair(t,true);

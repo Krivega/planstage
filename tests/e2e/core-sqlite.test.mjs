@@ -4,7 +4,7 @@ import {execFileSync,spawn,spawnSync} from "node:child_process";
 import {writeFileSync,existsSync,readFileSync,readdirSync,renameSync} from "node:fs";
 import {join} from "node:path";
 import {clones,clientRule} from "../helpers/core-clones.mjs";
-import {call,ready} from "../helpers/core-public.mjs";
+import {call,catalog,ready} from "../helpers/core-public.mjs";
 
 const shared={registry:"shared",exclusivity:"task"};
 const localFiles=root=>readdirSync(join(root,".git")).filter(name=>/^planstage-core-[a-f0-9]{64}(\.registered)?$/.test(name));
@@ -60,6 +60,33 @@ async function race(env,participants) {
   } finally {for(const {child} of children) child.kill();}
 }
 
+test("08. У двух клонов один источник shared/task, его политика отличается от local/task",async t=>{
+  const local=await catalog(t,{coordination:{...shared,registry:"local"}});
+  const personal=ready(await local.api.read({action:"settings"})).policy;
+  const {api,cli,pkg,root,peer,db}=await clones(t,shared);
+  denied(await api(0).read({action:"list"}),"UNKNOWN");
+  assert.deepEqual(localFiles(root),[]);
+  ready(cli(0,"registry-init"));
+  const installed=pkg.sqliteBinding(root).read();
+  assert.equal(installed.address,db);
+  assert.ok(installed.id);
+  assert.deepEqual(installed.roots,[root]);
+  ready(cli(1,"registry-bind"));
+  assert.deepEqual(pkg.sqliteBinding(peer).read(),{...installed,roots:[root,peer].sort()});
+  const common=ready(await api(0).read({action:"settings"})).policy;
+  assert.match(personal.policyHash,/^[a-f0-9]{64}$/);
+  assert.match(common.policyHash,/^[a-f0-9]{64}$/);
+  assert.notEqual(common.policyHash,personal.policyHash);
+  assert.deepEqual(ready(cli(1,"settings")).policy,common);
+  t.diagnostic(JSON.stringify({source:installed.id,generation:installed.generation,
+    policyHash:{local:personal.policyHash,shared:common.policyHash}}));
+  for(const i of [0,1]) {
+    const list=ready(await api(i).read({action:"list"}));
+    assert.deepEqual(list.plans,[]);
+    assert.deepEqual(list.history,[]);
+  }
+});
+
 test("08. Два клона получают один резерв, пропажа SQLite не открывает локальную запись",async t=>{
   const {cli,api,db,directory,env,clients,id,unit,request,put,git,peer}=await clones(t,shared);
   denied(cli(0,"list"),"UNKNOWN");
@@ -73,7 +100,10 @@ test("08. Два клона получают один резерв, пропаж
   git("add","openspec");
   git("-c","user.name=t","-c","user.email=t@example.org","commit","-qm","graph");
   execFileSync("git",["pull","-q","--ff-only"],{cwd:peer,env});
-  assert.deepEqual(ready(await api(1).read({action:"status",id})).stamp,expected);
+  const ownerStatus=ready(await api(0).read({action:"status",id}));
+  const peerStatus=ready(await api(1).read({action:"status",id}));
+  assert.deepEqual(ownerStatus.stamp,expected);
+  assert.deepEqual(peerStatus.stamp,ownerStatus.stamp);
   const results=await race(env,clients.map(options=>({options,request:{action:"claim",id,unit,expected}})));
   const winner=results.findIndex(r=>r.status==="READY");
   denied(results[1-winner],"BLOCKED");
