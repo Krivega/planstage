@@ -1143,3 +1143,36 @@ test("13. Обязательный результат снимает приме�
     }
   }
 });
+
+test("C3. После пересмотра поставщика delivered требует новое основание на каждой цели",()=>{
+  const consumer=fixture();
+  const supplier=deliveryPlan({...stable,provider:"gitlab"});
+  supplier.stamp.id="api";
+  function bind() {
+    supplier.waits=ready(buildWaits({...supplier.effective.graph,...supplier.stamp}));
+    linkPlans(consumer,supplier);
+  }
+  const check=expected=>{
+    status(workAdmission({...consumer,progress:{}},consumer.units[0]),expected);
+    status(outcome(consumer),expected);
+  };
+  bind();
+  const previous=rows(supplier,"S-01");
+  supplier.facts.evidence=previous;
+  check("READY");
+  supplier.stamp={...supplier.stamp,revision:supplier.stamp.revision+1};
+  bind();
+  const current=rows(supplier,"S-01");
+  assert.deepEqual(current.map(r=>r.target),[feature,"stable"]);
+  for(const [i,row] of current.entries()) {
+    assert.notEqual(row.basis,previous[i].basis);
+    for(const invalid of [previous[i],{...row,revoked:true}]) {
+      supplier.facts.evidence=current.with(i,invalid);
+      check("BLOCKED");
+    }
+    supplier.facts.evidence=current.filter(r=>r!==row);
+    check("UNKNOWN");
+  }
+  supplier.facts.evidence=current;
+  check("READY");
+});

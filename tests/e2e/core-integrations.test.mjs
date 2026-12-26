@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {execFileSync,spawnSync} from "node:child_process";
 import {createHash} from "node:crypto";
-import {existsSync,readFileSync,renameSync} from "node:fs";
+import {existsSync,mkdirSync,readFileSync,renameSync,writeFileSync} from "node:fs";
 import {join} from "node:path";
 import {registerHooks} from "node:module";
 import {call,ready} from "../helpers/core-public.mjs";
@@ -456,7 +456,6 @@ test("14. Прямой Git сохраняет A после B и отдельно
   const {installedModule}=await import("../helpers/openspec.mjs");
   const {localGitEvidence}=await installedModule("kernel/decision/git");
   const {publicationEffects}=await installedModule("kernel/clients");
-  const {mkdirSync}=await import("node:fs");
   const {root,put,id,unit,request,open,git,path}=await catalog(t);
   const target="next";
   git("checkout","-qb",target);
@@ -536,4 +535,85 @@ test("14. Транспорт GitLab возвращает один IID для д�
   expect(await preview(),"BLOCKED","SHARED_DELIVERY");
   stable=2;
   ready(await preview());
+});
+
+test("C3. SQLite и отдельный MR в next требуют подтверждения архива и новой спецификации",async t=>{
+  const f=await setup(t,true);
+  const {id,unit,request,options,git,commit,put,path,peer,env}=f;
+  const spec="openspec/specs/catalog/spec.md";
+  const rule="### Requirement: Timer\nThe system SHALL wait 30 seconds.\n\n#### Scenario: Open\n- **WHEN** open\n- **THEN** wait\n";
+  put(spec,"# Catalog Specification\n\n## Purpose\nThe timer protects the catalog from inactive sessions.\n\n## Requirements\n\n"+rule);
+  put(path+".openspec.yaml","schema: spec-driven\n");
+  put(path+"proposal.md","# Change: Catalog\n\n## Why\nLong sessions expire.\n\n## What Changes\nRaise timeout.\n"+
+    "\n## Capabilities\n\n### Modified Capabilities\n- `catalog`: Update API\n");
+  put(path+"specs/catalog/spec.md","## MODIFIED Requirements\n\n"+rule.replace("30","60"));
+  request.graph={units:request.graph.units,settings:{closure:{publication:"mr",target:"next"}},
+    preparation:{areas:[{area:"catalog"}]},checks:[{id:"C",unit,required:true,type:"contract"}],
+    requirements:[{id:"D",area:"catalog",name:"Timer",operation:"MODIFIED",rule:"timer",units:[unit],checks:["C"]}]};
+  const host={environment:"local",platform:"host"};
+  const result=sha("60");
+  let proposed,observations,base,head,effects;
+  const publication=guardedPublication({server,
+    assess(_request,_bundle,published,files) {
+      if(!published) proposed=files[spec];
+      return {result};
+    },
+    observe(origin) {
+      return {status:"READY",value:{origin,server,project,iid:9,reference:"mr-9",source:"archive",target:"next",
+        base,input:head,merge:head,head,method:"fast-forward",integrated:true,complete:true,diffVerified:true,activeAbsent:true,effects}};
+    }
+  },guard(t));
+  const runners={C:{version:"1",targets:[host],run() {
+    const observed=git("show","HEAD:"+path+"specs/catalog/spec.md");
+    const passed=observed.includes("60 seconds");
+    return {passed,complete:true,observed,artifact:spec,
+      limitations:"local",performer:"alice",selected:1,executed:1,failed:passed?0:1,skipped:0,procedure:"Read timeout",
+      cases:[{...host,delta:"D",scenario:"Open",passed,observed,basis:spec,method:"Read timeout"}]};
+  }}};
+  const open=()=>f.api(0,{publication,runners,evidence:observations,finishFacts:{...options.finishFacts,observations},
+    outcomeFacts:{result,targetHeads:{next:head??base}}});
+  const expected=await finish(f,open(),true,async expected=>{
+    ({observations}=await call(open(),{id,action:"verify",expected}));
+    return open();
+  });
+  git("add","openspec");
+  commit("-qm","Finish catalog");
+  base=git("rev-parse","HEAD");
+  const input={id,action:"complete",expected};
+  const client=open();
+  const {operationId,digest,bundle}=ready(await client.preview(input));
+  assert.match(Buffer.from(proposed).toString(),/SHALL wait 60 seconds/);
+  const key={operationId,digest,expected};
+  const target=(...args)=>execFileSync("git",args,{cwd:peer,env,encoding:"utf8"}).trimEnd();
+  target("pull","-q","--ff-only");
+  target("checkout","-qb","next");
+  assert.equal(target("rev-parse","HEAD"),base);
+  mkdirSync(join(peer,"openspec/changes/archive"),{recursive:true});
+  target("mv",path.slice(0,-1),bundle.archive);
+  writeFileSync(join(peer,spec),proposed);
+  target("add",spec);
+  target("-c","user.name=t","-c","user.email=t@example.org","commit","-qm","Archive and update catalog");
+  head=target("rev-parse","next");
+  const tree=ref=>new Map(target("ls-tree","-r","--name-only",ref,"openspec").split("\n").map(file=>
+    [file,sha(execFileSync("git",["show",ref+":"+file],{cwd:peer,env}))]));
+  const before=tree(base),after=tree(head);
+  const complete=[...new Set([...before.keys(),...after.keys()])].sort()
+    .filter(file=>before.get(file)!==after.get(file))
+    .map(path=>({path,before:before.get(path)??null,after:after.get(path)??null}));
+  assert.ok(before.has(spec)&&after.has(spec));
+  assert.notEqual(before.get(spec),after.get(spec));
+  assert.ok(after.has(bundle.archive+"/tasks.md"));
+  assert.ok(!after.has(path+"tasks.md"));
+  const receipt=()=>f.api(1).read({id,action:"receipt"});
+  effects=complete.filter(e=>e.path!==spec);
+  expect(await client.apply({...input,...key}),"UNKNOWN","PUBLICATION_UNKNOWN");
+  assert.notEqual((await receipt()).status,"READY");
+  effects=complete.filter(e=>e.path!==bundle.archive+"/tasks.md");
+  expect(await open().recover(key),"UNKNOWN","PUBLICATION_UNKNOWN");
+  assert.notEqual((await receipt()).status,"READY");
+  effects=complete;
+  const closed=ready(await open().recover(key));
+  const reply=ready(await receipt());
+  assert.ok(reply.receipt.sha256);
+  assert.deepEqual(reply.receipt,closed.receipt);
 });

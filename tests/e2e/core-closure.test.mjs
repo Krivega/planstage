@@ -146,6 +146,12 @@ test("N14 P33 P35 ожидание MR, частичная публикация, 
   control.patch={effects:control.publication.effects.slice(1)};
   control.head=B;
   status(await run(),"UNKNOWN");
+  assert.equal(ready(await state.closureReceipt(expected)),null);
+  control.patch={target:"other"};
+  const changed=await run();
+  status(changed,"BLOCKED");
+  assert.equal(changed.reasons[0].code,"PUBLICATION_MISMATCH");
+  assert.equal(ready(await state.closureReceipt(expected)),null);
   control.patch={};
   status(await run(),"BLOCKED");
   const [link]=o.evidence;
