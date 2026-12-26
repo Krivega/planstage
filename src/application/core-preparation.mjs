@@ -33,7 +33,7 @@ async function savedDraft(options,context,files) {
   const snapshot=await state.snapshot(event.snapshot);
   if(snapshot.status!=="READY") return snapshot;
   const {choice,after}=snapshot.value;
-  if(digest(choice.proof)!==digest(bindingProof(binding,schemaHash)) || after[".openspec.yaml"]!==files[".openspec.yaml"]?.toString("base64") ||
+  if(digest(choice.proof)!==digest(bindingProof(binding,schemaHash,choice.proof)) || after[".openspec.yaml"]!==files[".openspec.yaml"]?.toString("base64") ||
     after["stages.yaml"]!==files["stages.yaml"]?.toString("base64")) return failure("DRAFT_CHANGED");
   return {status:"READY",value:choice.effective.graph};
 }

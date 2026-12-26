@@ -39,7 +39,7 @@ const pins = JSON.parse(readFileSync('tests/fixtures/upgrade-archives.json', 'ut
 const bytes = readFileSync(process.env.PLANSTAGE_0150_ARCHIVE)
 assert.equal(createHash('sha256').update(bytes).digest('hex'), pins['0.15.0'].sha256)
 JS
-  npm install --prefix "$lab" --ignore-scripts --no-audit --no-fund @fission-ai/openspec@2.4.1
+  npm install --prefix "$lab" --ignore-scripts --no-audit --no-fund @fission-ai/openspec@2.4.2
   export PLANSTAGE_OPENSPEC_CLI="$lab/node_modules/@fission-ai/openspec/bin/openspec.js"
   node "$PLANSTAGE_OPENSPEC_CLI" --version
   node --test --test-name-pattern 'Поставка\. Один архив|R36. Два участника|Стенд служб через CLI' \

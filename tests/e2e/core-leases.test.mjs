@@ -1,11 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {spawn} from "node:child_process";
+import {execFileSync,spawn} from "node:child_process";
 import {mkdirSync,writeFileSync,symlinkSync,readFileSync} from "node:fs";
 import {join} from "node:path";
 import {pathToFileURL} from "node:url";
 import {bin} from "../helpers/packed.mjs";
 import {installedModule,temporaryProject} from "../helpers/openspec.mjs";
+import {clones} from "../helpers/core-clones.mjs";
+import {call,ready as reply} from "../helpers/core-public.mjs";
 
 const {createStateClient,coreEvent}=await installedModule("kernel/revisions");
 const {createRegistryClient}=await installedModule("kernel/clients");
@@ -98,6 +100,50 @@ test("R04 R08 R20 R21 R22 R23 один слот, точная граница, п
   fail(await issue(a.registry,x,"A","a","late","release",lease));
   assert.deepEqual(ready(await b.registry.read()).entries,[next]);
   assert.deepEqual(ready(await a.state.read(x)),x);
+});
+
+test("C2 другой сеанс alice не продлевает выдачу, прежний finish не меняет новый резерв",async t=>{
+  const {api,cli,request,id,unit,clients,options,git,env,peer,root,path}=await clones(t,{...shared,exclusivity:"task"});
+  env.TMPDIR=env.HOME;
+  reply(cli(0,"registry-init"));
+  reply(cli(1,"registry-bind"));
+  const owner=api(0,{finishFacts:options.finishFacts}),other=api(1);
+  const draft=await call(owner,request);
+  const {stamp}=await call(owner,{action:"activate",id,expected:draft.stamp});
+  git("add","openspec");
+  git("-c","user.name=t","-c","user.email=t@example.org","commit","-qm","graph");
+  execFileSync("git",["pull","-q","--ff-only"],{cwd:peer,env});
+  const step={id,unit,expected:stamp};
+  const {lease}=await call(owner,{...step,action:"claim"});
+  assert.equal(lease.renewAt-lease.issuedAt,600000);
+  assert.equal(lease.expiresAt-lease.issuedAt,1800000);
+  const renew={...step,action:"renew"};
+  const granted=reply(await owner.preview(renew));
+  // Отдельно меняем только сеанс, сохраняя и корень, и рабочую область.
+  const session=api(0,{actor:{...clients[0].actor,session:clients[1].actor.session}});
+  for(const client of [other,session]) {
+    fail(await client.preview(renew),"BLOCKED","LEASE_REQUIRED");
+    fail(await client.apply({...renew,operationId:granted.operationId,digest:granted.digest}),"BLOCKED","LEASE_REQUIRED");
+  }
+  const entries=async()=>reply(await other.read({action:"registry",id})).registry.entries;
+  assert.deepEqual(await entries(),[lease]);
+  const {stamp:expected}=await call(owner,{...step,action:"begin"});
+  const finish={id,unit,expected,action:"finish"};
+  const {operationId,digest,confirmation}=reply(await owner.preview(finish));
+  assert.equal(confirmation.lease.leaseId,lease.leaseId);
+  const file=join(root,path,"tasks.md"),before=readFileSync(file);
+  t.mock.method(Date,"now",()=>lease.expiresAt);
+  const {lease:next}=await call(other,{id,unit,expected,action:"claim"});
+  assert.ok(next.leaseGeneration>lease.leaseGeneration);
+  assert.equal(next.actor,lease.actor);
+  assert.equal(next.session,clients[1].actor.session);
+  fail(await owner.apply({...finish,operationId,digest,confirmation}),"BLOCKED","LEASE_REQUIRED");
+  assert.deepEqual(readFileSync(file),before);
+  const history=reply(await owner.read({action:"history",id}));
+  assert.deepEqual(history.stamp,expected);
+  assert.deepEqual(history.pending,[]);
+  assert.equal(history.events.some(event=>event.type==="finish"),false);
+  assert.deepEqual(await entries(),[next]);
 });
 
 test("R08 R21 два процесса в рабочих деревьях одновременно запрашивают последнее место",async t=>{

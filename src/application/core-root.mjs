@@ -26,7 +26,7 @@ function check(ok,message,code="OPENSPEC_BINDING") {
 const name=s=>typeof s==="string" && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(s);
 const schemaName=s=>typeof s==="string" && s.trim() && s!=="." && !/^-|[\\/:\x00-\x1f\x7f]/.test(s) && s!=="..";
 
-// Исходная ссылка должна быть допустима для OpenSpec 2.4.1 ещё до замены локальной копией.
+// Исходная ссылка должна быть допустима для OpenSpec 2.4.2 ещё до замены локальной копией.
 function validRepo(repo) {
   if(typeof repo!=="string" || /^-|[\s\\\x00-\x1f\x7f]/.test(repo)) return false;
   const url=/^([a-z]+):\/\/([^/?#]*)/i.exec(repo);
@@ -340,7 +340,7 @@ async function inspect(options,input,temp,consume,recoveryMetadata,{proposal,sna
   }
   if(projectOnly) return consume(config.data);
   const schemaHash=sha256(await readFile(file));
-  const fingerprint=digest({version:"2.4.1",source,chosen,selected,pin:collection?.pin,sha256:schemaHash});
+  const fingerprint=digest({version:"2.4.2",source,chosen,selected,pin:collection?.pin,sha256:schemaHash});
   // У штатной схемы проверяем источник. У необязательной — связь графа со списками этапов.
   const stageLists=folder==="planstage" && definition.apply?.tracks==="stages/*/tasks.md" &&
     definition.artifacts.some(a=>a.id==="stages" && a.generates==="stages.yaml") &&

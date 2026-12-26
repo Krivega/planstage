@@ -17,7 +17,7 @@ test("Установленный PlanStage вызывает закреплённ
   const manifest=join(pkg,"package.json");
   const original=JSON.parse(readFileSync(manifest));
   const cli=join(pkg,original.bin.openspec);
-  assert.equal(original.version,"2.4.1");
+  assert.equal(original.version,"2.4.2");
   const home=join(temp,"isolated home");
   mkdirSync(home);
   writeFileSync(join(home,"openspec"),"#!/bin/sh\nexit 91\n",{mode:0o755});
@@ -82,7 +82,7 @@ test("Установленный PlanStage вызывает закреплённ
   assert.equal(lost.status,"UNKNOWN");
   assert.equal(lost.reasons[0].code,"OPENSPEC_RECONCILE");
   writeFileSync(cli,print(reply.value));
-  for (const patch of [{version:"2.4.0"},{name:"other"},{bin:{openspec:"../bin/openspec.js"}}]) {
+  for (const patch of [{version:"2.4.1"},{version:"2.4.0"},{name:"other"},{bin:{openspec:"../bin/openspec.js"}}]) {
     writeFileSync(manifest,JSON.stringify({...original,...patch}));
     assert.equal((await runOpenSpec(cwd,args,id)).status,"BLOCKED");
   }

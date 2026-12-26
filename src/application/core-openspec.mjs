@@ -11,7 +11,7 @@ async function installedCLI() {
   const entry=await realpath(fileURLToPath(import.meta.resolve(packageName)));
   const dir=dirname(dirname(entry));
   const manifest=JSON.parse(await readFile(join(dir,"package.json"),"utf8"));
-  if (manifest.name!==packageName || manifest.version!=="2.4.1" ||
+  if (manifest.name!==packageName || manifest.version!=="2.4.2" ||
       !["./bin/openspec.js","bin/openspec.js"].includes(manifest.bin?.openspec) || entry!==join(dir,"dist/index.js")) return;
   const cli=join(dir,manifest.bin.openspec);
   if (await realpath(cli)===cli && (await stat(cli)).isFile()) return cli;
@@ -23,7 +23,7 @@ export async function checkOpenSpec() {
     if(cli) return {status:"READY",value:cli};
     return {status:"BLOCKED",reasons:[{code:"OPENSPEC_INCOMPATIBLE",message:"Несовместимая установка OpenSpec."}]};
   } catch {
-    return {status:"UNKNOWN",reasons:[{code:"OPENSPEC_UNAVAILABLE",message:"Проверьте установку @fission-ai/openspec 2.4.1."}]};
+    return {status:"UNKNOWN",reasons:[{code:"OPENSPEC_UNAVAILABLE",message:"Проверьте установку @fission-ai/openspec 2.4.2."}]};
   }
 }
 
@@ -63,7 +63,7 @@ function artifactInstructions(value,id) {
 }
 
 // Проверяем именно переданный снимок схемы, включая схемы из пресета.
-// CLI 2.4.1 печатает это уведомление даже при запросе JSON.
+// CLI 2.4.2 печатает это уведомление даже при запросе JSON.
 const schemaNotice="Note: Schema commands are experimental and may change.";
 function schemaReport(root,value,valid) {
   return value?.name==="selected" && value.path===join(root,"openspec/schemas/selected") &&

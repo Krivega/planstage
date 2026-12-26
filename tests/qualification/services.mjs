@@ -245,7 +245,7 @@ const suites=[
   ['requirements','publication-v6','editor',['external'],['complete','disconnect','revoke'],external],
   ['copies','legacy-native','editor',['native'],['probe.sync','compete'],requirements],
   ['copies','legacy-markdown','editor',['markdown'],['probe.sync','compete'],requirements],
-  ['copies','openspec-2.4.1','editor',['openspec'],['complete','compete'],requirements],
+  ['copies','openspec-2.4.2','editor',['openspec'],['complete','compete'],requirements],
   ['storage','receipt-v6','reviewer',['closure'],['put','replace','complete'],storage],
   ['registry','legacy-registry','coordinator',['roundtrip','new-work'],['probe.transfer','probe.rollback'],transfer],
   ['workspaceClients','workspace-v6','coordinator',['mono','separate'],['probe.update'],workspace]

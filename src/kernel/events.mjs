@@ -2,7 +2,7 @@ import {creates} from "./lifecycle.mjs";
 import {acceptanceScope,sameScope} from "./decision/common.mjs";
 import {acceptanceOutcome,acceptanceRules} from "./decision/acceptance.mjs";
 import {approvalTarget,reviewOutcome,reviewRules,ruleSources} from "./decision/review.mjs";
-import {digest,intentOf} from "./hash.mjs";
+import {digest,intentOf,failure} from "./hash.mjs";
 
 const transitions={
   review:["beforeReview","afterApproval"],verify:["beforeVerification"],
@@ -117,4 +117,27 @@ export function latestVerification(events,expected,publication) {
 
 export function publicationKey({operationId,digest:hash},publication) {
   return {operationId,digest:hash,sha256:digest(publication)};
+}
+
+// Событие фиксирует порядок стартов. Итог читается по ключу операции,
+// включая ручные проверки, у которых нет требования fresh.
+export function verificationStart(request,actor,publication) {
+  const {fresh,units,localResult}=request.verification;
+  return coreEvent(request,"verify",actor,{publication,checking:true,...(fresh&&{freshChecks:[]}),
+    ...(localResult&&{resultRun:{digest:request.digest,units,binding:digest(localResult)}})});
+}
+
+export const localRun=Symbol("localRun");
+
+export function sameRevision(a,b) {
+  return a.stateVersion<=b.stateVersion && digest({...a,stateVersion:b.stateVersion})===digest(b);
+}
+
+export function latestResultRun(events,stamp,unit,operationId) {
+  const event=events.findLast(e=>e.type==="verify" && e.checking && e.resultRun &&
+    sameRevision(e.expected,stamp) && Object.values(e.resultRun.units).some(ids=>ids.includes(unit)));
+  if(!event || event.operationId!==operationId) return failure("RESULT_RUN_REQUIRED","UNKNOWN");
+  const {expected,resultRun}=event;
+  return {status:"READY",value:{expected,operationId,digest:resultRun.digest,event,
+    checks:Object.keys(resultRun.units).filter(id=>resultRun.units[id].includes(unit))}};
 }

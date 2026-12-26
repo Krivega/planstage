@@ -116,7 +116,7 @@ test("Стенд служб через CLI проверяет гонки, вер
   }
   assert.equal(result.status,open.length?2:0);
   if(!open.length) await checkProtocol(cases,["registry-v6","publication-v6","legacy-native",
-    "legacy-markdown","openspec-2.4.1","receipt-v6","legacy-registry","workspace-v6"]);
+    "legacy-markdown","openspec-2.4.2","receipt-v6","legacy-registry","workspace-v6"]);
 });
 
 test("Стенд служб не открывает хранилище с пропуском в списке целей",async()=>{
@@ -464,7 +464,7 @@ test("v6 комплект доказательств",async()=>{
     ["registry-v6","slot",{effects:2}],
     ["publication-v6","external",{actorRole:"owner"}],
     ["receipt-v6","closure",{policy:"registry-1-clients"}],
-    ["openspec-2.4.1","openspec",{effects:4}],
+    ["openspec-2.4.2","openspec",{effects:4}],
     ["github","delegate",{actorRole:"owner"}],
     ["gitlab","epic",{policy:"plan"}],
     ["github","plan",{effects:1}],

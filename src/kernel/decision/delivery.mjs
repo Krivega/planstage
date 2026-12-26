@@ -616,7 +616,17 @@ export function dependencyDeliveries(plan,edges,reviewSource,{context=dependency
     }
     const members=dependencyMembers(supplier,edge)
     if(!members.size) return unknown(to.id)
-    for(const id of members) result(supplier,id)
+    for(const id of members) {
+      // Для повторно принятого результата MR обязателен и по связи done.
+      // Его уникальность проверяется вместе с прочими поставками потребителя.
+      if(condition==='done' && supplier===plan && plan.localAcceptance?.some(r=>r.unit===id)) {
+        const actual=deliveryParts(graph,id)
+        if(actual.status!=='READY') return unknown(id)
+        if(!deliveries.has(supplier)) deliveries.set(supplier,new Map())
+        collectParts(deliveries.get(supplier),actual.value)
+      }
+      result(supplier,id)
+    }
   }
   for(const edge of edges) {
     try {visit(plan,edge)} catch {unknown(edge.to.id)}

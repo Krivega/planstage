@@ -5,7 +5,7 @@ const step=["id","expected","unit"],plan=["id","expected"];
 const draft=["id","graph?","schema?","preset?","title?","goal?"];
 const reads={
   list:["query?"],explore:["query?"],catalog:[],validate:[],doctor:[],settings:["proposedOpenSpec?"],registry:["id"],status:["id"],history:["id"],receipt:["id","generation?"],
-  checks:["id"],delivery:["id"],next:["id","unit?"],context:["id","unit?"],continue:["id"],compare:["id"],evaluate:["request"]
+  "result-review":["id","unit"],checks:["id"],delivery:["id"],next:["id","unit?"],context:["id","unit?"],continue:["id"],compare:["id"],evaluate:["request"]
 };
 const changes={
   "confirm-ci":[...plan,"expectedVersion"],policy:["expectedVersion"],create:draft,propose:draft,attach:["id","graph?"],"prepare-graph":[...plan,"graph","replaceLegacySettings?"],

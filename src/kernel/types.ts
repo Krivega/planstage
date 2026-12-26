@@ -72,6 +72,7 @@ export type CoreRead =
   | {action:"catalog"|"doctor"|"validate"}
   | {action:"settings";proposedOpenSpec?:string}
   | {action:"status"|"continue"|"history"|"checks"|"compare"|"delivery"|"registry";id:string}
+  | {action:"result-review";id:string;unit:string}
   | {action:"receipt";id:string;generation?:number}
   | {action:"next"|"context";id:string;unit?:string}
   | {action:"evaluate";request:CoreChange};
@@ -159,6 +160,11 @@ export interface CoreResult<Pending=Fields> extends Fields {
   version:1;
   status:CoreStatus;
   checkedChanges?:string[];
+  accepted?:boolean; missing?:string[]; reason?:string; target?:ReviewTarget;
+  finish?:{digest:string;result:string;revision:number};
+  delivery?:{basis:string;project:string;provider:string;mr:string;input:string;output:string;target:string;targetHead:string};
+  head?:string;tree?:string;manifests?:string[];origin?:string;decisionDigest?:string;expiresAt?:string;
+  paths?:string[]; runId?:string; reportId?:string; artifact?:string;
   reasons:{code:string;message:string;change?:string;path?:string;target?:string;subject?:{kind:string;id:string};status?:CoreStatus}[];
   nextActions?:string[];
   operations?:CoreOperation[];
@@ -348,7 +354,21 @@ export interface ValidationProfile {
   change?:(input:{id:string;graph:StageGraph;schema:string;taskFormat:TaskFormat;
     tasks:TrackedTask[];files:ReadonlyMap<string,string>})=>ValidationDecision;
 }
+export interface LocalResultScope {
+  project:string; unit:string; input:string; output:string; targetHead:string; head:string;
+  paths:string[]; manifests:string[];
+}
+export interface LocalResultReport extends IndependentReport {
+  reportId:string; expiresAt:string; artifact:string;
+}
+/** Источники доверенного приложения за пределами проверяемой ветки. */
+export interface LocalResultSource {
+  runId?:string;
+  authors(scope:LocalResultScope):{authors:string[];authorsComplete:boolean};
+  review(target:ReviewTarget):LocalResultReport|undefined;
+}
 export interface CoreOptions {
+  localResult?:LocalResultSource;
   validation?:ValidationProfile;
   policyAuthority?:()=>PolicyAuthority|undefined;
   reviewSource?:ReviewSource;
@@ -564,9 +584,11 @@ export interface RegistryClient extends RegistryOperations {
 export interface Request {
   acceptance?:CoreResult;
   confirmedExpected?:Stamp;
-  work?:{action:"begin"|"finish"|"progress";actor:string};
+  work?:{action:"begin"|"finish"|"progress";actor:string;localAcceptance?:{unit:string;subject:string;decision:string;report:string}[]};
   verification?:{
     caller:string; actor:string; fresh:boolean; units:Record<string,string[]>;
+    mode?:CoreCheckSelectionMode;
+    localResult?:{head:string;tree:string;origin:string;inputs:string};
     prepared?:boolean; reconcile?:string;
     result?:Pick<CoreResult,"pendingChecks"|"inputsChanged"|"observations"|"coverage"|"status"|"reasons">;
   };

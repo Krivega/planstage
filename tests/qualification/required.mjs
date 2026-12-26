@@ -6,7 +6,7 @@ const serviceCases={
   "publication-v6":["editor","requirements-1-clients",1],
   "legacy-native":["editor","copies-1-clients",0],
   "legacy-markdown":["editor","copies-1-clients",0],
-  "openspec-2.4.1":["editor","copies-1-clients",5],
+  "openspec-2.4.2":["editor","copies-1-clients",5],
   "registry-v6":["worker","registry-2-clients",1],
   "legacy-registry":["coordinator","registry-1-clients",0],
   "receipt-v6":["reviewer","storage-1-clients",3],
@@ -41,7 +41,7 @@ const services="03.external-source",registry="05.shared-registry",consumer="14.c
 requireCases(services,"publication-v6","external");
 requireCases(services,"legacy-native","native");
 requireCases(services,"legacy-markdown","markdown");
-requireCases(services,"openspec-2.4.1","openspec");
+requireCases(services,"openspec-2.4.2","openspec");
 requireCases(registry,"registry-v6","path slot lost-reply");
 requireCases(registry,"legacy-registry","roundtrip new-work");
 requireCases("09.storage","receipt-v6","closure");

@@ -132,3 +132,21 @@ test("16. Пример условной поставки из справочни
   request.graph.settings.execution={dependency:"delivered"};
   await call(api,request);
 });
+
+test("Повторная приёмка по примеру из руководства с установленным пакетом",async t=>{
+  const {localResultCase}=await import("../helpers/core-local-result.mjs");
+  const {pkg,id,stamp,root,actor,runner,criteria,deliverySource}=await localResultCase(t);
+  const options={root,actor,deliverySource,finishFacts:{criteria},archiveFacts:{required:true},
+    runners:{"CHECK-Base":runner(actor)}};
+  const authors=()=>({authors:["bob","alice"],authorsComplete:true});
+  const review=target=>({...target,...authors(),verified:true,revoked:false,remarks:[],
+    reviewer:{kind:"chat",id:"auditor"},reportId:"independent",artifact:"reviews/independent",expiresAt:"2099-01-01T00:00:00Z"});
+  const check=example("","checkLocalResult",pkg);
+  const {request,decision,next,runId,observations}=await check(options,id,stamp,"Base","Consumer",authors,review);
+  assert.ok(runId && observations.length);
+  assert.equal(runId,decision.runId);
+  assert.equal(ready(request).accepted,false);
+  assert.equal(ready(decision).accepted,true,JSON.stringify(decision.missing));
+  assert.deepEqual(decision.target,request.target);
+  assert.equal(ready(next).choice.id,"Consumer");
+});

@@ -28,7 +28,7 @@ test("Н04. Явный пересмотр смены схемы сверяет �
   assert.equal(after.schema,"team");
   assert.notEqual(before.source,after.source);
   for(const entry of [before,after]) {
-    assert.equal(entry.version,"2.4.1");
+    assert.equal(entry.version,"2.4.2");
     assert.equal(entry.schemaVersion,1);
     assert.equal(entry.tracks,"tasks.md");
     assert.equal(entry.tasks[0].unitId,unit);
@@ -42,4 +42,25 @@ test("Н04. Явный пересмотр смены схемы сверяет �
   assert.equal(updated.stamp.revision,expected.revision+1);
   assert.equal(ready(await api.read({action:"status",id})).binding.schema,"team");
   await call(api,{action:"begin",id,unit,expected:updated.stamp});
+});
+
+test("Обновление CLI сохраняет только точно подтверждённую привязку OpenSpec 2.4.1",async()=>{
+  const {bindingProof}=await import("../../dist/application/core-change-files.mjs");
+  const {digest}=await import("../../dist/kernel/hash.mjs");
+  const source=join(temp,"node_modules/@fission-ai/openspec/schemas/spec-driven/schema.yaml");
+  const schema="spec-driven",schemaHash="a".repeat(64);
+  const fingerprint=version=>digest({version,source,chosen:schema,sha256:schemaHash});
+  const binding={store:temp,id:"counter",source,schema,schemaHash,schemaVersion:1,
+    taskFormat:schema,apply:{tracks:"tasks.md"},fingerprint:fingerprint("2.4.2")};
+  const current=bindingProof(binding);
+  assert.equal(current.version,"2.4.2");
+  const prior={...current,version:"2.4.1",fingerprint:fingerprint("2.4.1")};
+  assert.deepEqual(bindingProof(binding,schemaHash,prior),prior);
+  for(const delta of [{source:source+".copy"},{schemaHash:"b".repeat(64)},{schemaVersion:2},
+    {fingerprint:current.fingerprint},{tracks:"other.md"},{version:"2.4.0"},{storeId:"other"}])
+    assert.deepEqual(bindingProof(binding,schemaHash,{...prior,...delta}),current);
+  const local={...binding,source:join(temp,"openspec/schemas/team/schema.yaml"),schema:"team"};
+  const saved={...bindingProof(local),version:"2.4.1"};
+  assert.deepEqual(bindingProof(local,schemaHash,saved),saved);
+  assert.notDeepEqual(bindingProof(local,"b".repeat(64),saved),saved);
 });

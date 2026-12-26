@@ -1,6 +1,10 @@
+import {resultInputs,resultDecision} from "./core-result-review.mjs";
+import {finishedResults} from "../kernel/decision/basis.mjs";
+import {taskMark} from "../kernel/decision/result-history.mjs";
 import {preparingArchive} from "../kernel/decision/acceptance.mjs";
 import {pendingCI} from "./core-ci.mjs";
-import {observeDeliveries} from "./core-delivery.mjs";
+import {compareDecisionTimes} from "../kernel/decision/common.mjs";
+import {observeDeliveries,deliveryGuard} from "./core-delivery.mjs";
 import {CoreRefusal,refusalOf} from "../kernel/refusal.mjs";
 import {reviewBlocks} from "../kernel/decision/independent.mjs";
 export {operationCatalog} from "./core-catalog.mjs";
@@ -74,12 +78,12 @@ function acceptedChecks(plan,units) {
 
 // Положительный итог вычисляется заново на каждом чтении и под защитой
 // записи. Явный отказ клиента также сохраняет силу.
-function currentFinishFacts(options,plan) {
+function currentFinishFacts(options,plan,extra=[]) {
   const {finishFacts={},outcomeFacts={}}=options;
   const {criteria={},observations=[]}=finishFacts;
   if(!plan.effective.obligations.checks.length && !plan.prepared?.experiments?.length) return finishFacts;
   const snapshot=coveragePlan({...plan,facts:outcomeFacts},options);
-  const assessment=workCoverage(snapshot,observations,plan.recordedChecks);
+  const assessment=workCoverage(snapshot,[...observations,...extra],plan.recordedChecks);
   const report=assessment.status==="READY"?assessment.value:assessment.report;
   const confirmed={...criteria};
   for(const row of report?.refuted??[]) if(row.violates) confirmed[row.violates]=false;
@@ -93,7 +97,35 @@ export function checkActive(options,plan,choice) {
   if(!same(identity,plan.identity)) unwrap(failure("IDENTITY_CHANGED"));
   const legacy=migration(options)??savedMigration(choice);
   if(legacy) unwrap(legacy);
-  const unsynced=plan.unsynced();
+  const changed=plan.unsynced();
+  const accepted=[],observations=new Map(),deadlines=[];
+  plan.finishFacts=currentFinishFacts(options,plan);
+  plan.refreshResults?.();
+  const candidates=[],reports=new Map();
+  for(const entry of plan.localInputs??[]) {
+    if(!changed.includes(entry.unit)) continue;
+    const review=entry.assess();
+    if(!review.accepted) continue;
+    candidates.push({entry,review});
+    reports.set(review.reportId,(reports.get(review.reportId)??0)+1);
+  }
+  for(const {entry,review} of candidates) {
+    // Повторный голос не подтверждает ни одного из спорных результатов.
+    // При выборе без unit независимая работа остаётся доступной.
+    if(reports.get(review.reportId)!==1) continue;
+    if(candidates.length>1) {
+      const current=entry.assess();
+      if(!current.accepted || current.decisionDigest!==review.decisionDigest || !same(current.target,review.target)) continue;
+    }
+    deadlines.push(review.expiresAt);
+    if(review.delivery.expiresAt!=null) deadlines.push(review.delivery.expiresAt);
+    accepted.push({unit:entry.unit,subject:digest(review.target),decision:review.decisionDigest,report:digest(review.reportId)});
+    for(const row of entry.run.verification.result.observations)
+      if(entry.run.checks.includes(row.check)) observations.set(row.integrity,row);
+  }
+  plan.localAcceptance=accepted;
+  if(observations.size) plan.finishFacts=currentFinishFacts(options,plan,[...observations.values()]);
+  const unsynced=changed.filter(unit=>!accepted.some(row=>row.unit===unit));
   const blocked=new Set([...plan.stale,...unsynced]);
   function propagate(id) {
     blocked.add(id);
@@ -103,10 +135,8 @@ export function checkActive(options,plan,choice) {
       blocked.add(parent);
   }
   for(const id of [...blocked]) propagate(id);
-  plan.finishFacts=currentFinishFacts(options,plan);
   // При потере свидетельства неизвестна и готовность всех составных
   // предков. Независимая работа остаётся доступной.
-  plan.refreshResults?.();
   const {doneUnits,pending}=compositeProgress({...plan,stale:[...blocked]},plan.finishFacts,plan.progress,options.reviewSource);
   plan.reviewBlocks=reviewBlocks({...plan,stale:[...blocked]},pending);
   for(const {id} of pending) propagate(id);
@@ -117,6 +147,10 @@ export function checkActive(options,plan,choice) {
   for(const row of plan.units) if(!executable.has(row.id)) {
     if(doneUnits.includes(row.id) && !plan.reviewBlocks.has(row.id)) plan.progress[row.id]="done";
     else delete plan.progress[row.id];
+  }
+  if(deadlines.length) {
+    const now=workClock(options);
+    requireChange(deadlines.every(at=>compareDecisionTimes(at,now)>0),"LOCAL_RESULT_EXPIRED");
   }
 }
 
@@ -137,7 +171,7 @@ async function blockedWork(options,stamp,draft) {
 export async function activeSnapshot(options,input,context,recovery,purpose="begin",closure,resuming=false) {
   // Назначение определяет вызывающая операция, не поле команды.
   const archive=purpose==="archive",cancel=["cancel","supersede"].includes(purpose);
-  requireChange(archive || cancel || ["begin","complete","verify","claim","delivery"].includes(purpose),"INVALID_ACTION");
+  requireChange(archive || cancel || ["begin","complete","verify","claim","delivery","result-review"].includes(purpose),"INVALID_ACTION");
   const workAction=recovery?"recover":purpose;
   const {binding,change,schemaHash}=context;
   const {state,projectBinding}=options,{expected}=input;
@@ -167,7 +201,7 @@ export async function activeSnapshot(options,input,context,recovery,purpose="beg
   if(priorPolicy) unwrap(priorPolicy);
   const {graph}=choice.effective;
   const effective=unwrap(resolveSettings(project,graph,{},options.policy?.constraints,stamp.id));
-  const proof=bindingProof(binding,schemaHash);
+  const proof=bindingProof(binding,schemaHash,choice.proof);
   requireChange(same(proof,choice.proof),"OPENSPEC_CHANGED");
   const files=changeFiles(change);
   const emptyDraft=(archive || cancel) && active.type==="prepare" && !active.graphHash;
@@ -221,6 +255,14 @@ export async function activeWork(options,input,context,recovery,purpose="begin",
     requireChange(finishOrigin(binding,plan.originWorkspace)===plan.origin,"WORKSPACE_CHANGED");
     return otherResults.filter(e=>!e.result || e.result!==unitFingerprint(binding,plan,e.unit)).map(e=>e.unit);
   };
+  const delivery=effective.settings.delivery;
+  if(options.localResult && !options.state.shared && ["claim","begin","result-review"].includes(purpose) &&
+      delivery.strategy==="stage" && delivery.provider==="gitlab" && !delivery.epic && !delivery.targets?.length) {
+    const changed=new Set(plan.unsynced());
+    const eligible=plan.units.filter(u=>changed.has(u.id) && u.kind==="stage" && u.paths?.length &&
+      !u.parent && !plan.units.some(child=>child.parent===u.id));
+    if(eligible.length) plan[finishedResults]=Object.fromEntries(eligible.map(({id})=>[id,plan.results[id]]));
+  }
   if(plan.effective.settings.review?.implementation?.required) {
     // Отчёт относится к наблюдаемым байтам. Отметки в tasks.md не меняют результат.
     plan.refreshResults=()=>{
@@ -233,8 +275,20 @@ export async function activeWork(options,input,context,recovery,purpose="begin",
     const {epicMerge}=effective.settings.delivery;
     plan[preparingArchive]=["mr","git"].includes(epicMerge)?"@integration":"plan";
   }
-  await observeDeliveries(options,plan,purpose);
-  return {plan,view,registry,snapshot,choice,events,binding};
+  if(purpose!=="result-review") await observeDeliveries(options,plan,purpose);
+  const work={plan,view,registry,snapshot,choice,events,binding};
+  if(plan.localDependencies?.size) {
+    plan.localInputs=[];
+    for(const unit of plan.localDependencies) {
+      const inputs=await resultInputs(options,work,unit);
+      if(inputs.run?.status==="READY")
+        plan.localInputs.push({unit,run:inputs.run.value,assess:()=>resultDecision(options,work,inputs)});
+    }
+    const current=unwrap(await options.state.project());
+    requireChange(current.version===view.projectVersion,"STALE_PROJECT");
+    checkActive(options,plan,choice);
+  }
+  return work;
 }
 
 function withActive(options,input,consume) {
@@ -316,6 +370,22 @@ function observeAttempt(options,root,request,{attempt,targets}) {
   return row;
 }
 
+function acceptedResults(plan) {
+  return plan.localAcceptance.length?{localAcceptance:plan.localAcceptance}:{};
+}
+
+// Восстановление допускает новый действующий отчёт, но только о том же
+// результате. Обычная запись подтверждает также точный голос из просмотра.
+function localSubjects(plan) {
+  return plan.localAcceptance.map(({unit,subject})=>({unit,subject}));
+}
+
+function confirmResults(options,work,prior) {
+  if(!prior?.length) return;
+  checkActive(options,work.plan,work.choice);
+  requireChange(same(work.plan.localAcceptance,prior),"LOCAL_RESULT_CHANGED");
+}
+
 function observeWork(options,work,operationId) {
   const {plan,view,binding,choice,snapshot}=work;
   const {stamp:expected,unit,identity}=plan;
@@ -341,7 +411,7 @@ function observeWork(options,work,operationId) {
   const attempt={id:operationId,unit,session:identity.session,workspace:identity.workspace,origin,scope,
     paths:scope.paths,pathsComplete,baseline,checks:[],operations:[],previous:resume.value?.previous??[],
     ...(fence&&{lease:fence})};
-  const inputs={expected,unit,operationId,context,basis,baseline,origin,lease:fence,
+  const inputs={expected,unit,operationId,context,basis,baseline,origin,lease:fence,...acceptedResults(plan),
     projectVersion:view.projectVersion,actor:digest(options.actor),controls:snapshot.choice.controls};
   const preview={...inputs,digest:digest(inputs)};
   return {preview,attempt,selected,fence,resume};
@@ -391,7 +461,7 @@ export function applyBegin(options,input) {
     }
     if(resume.status!=="READY") return stopBegin(options,work,observation,resume);
     const request={expected,operationId,digest:fingerprint,projectVersion:view.projectVersion,
-      work:{action:"begin",actor:preview.actor},...(fence&&{lease:fence})};
+      work:{action:"begin",actor:preview.actor,...acceptedResults(plan)},...(fence&&{lease:fence})};
     const event=coreEvent(request,"begin",plan.identity.actor,{unit,attempt,resolvedAttempts:resume.value.resolvedAttempts,
       ...(attempt.pathsComplete&&{paths:attempt.paths})});
     let lost;
@@ -466,8 +536,6 @@ function finishMeasurements(options,{plan,events,binding}) {
   return result;
 }
 
-const taskMark=({sourcePath,line,description,unitId,taskFormat})=>digest({sourcePath,line,description,unitId,taskFormat});
-
 // Допустимо восстановить только чужую отметку, подтверждённую тем же
 // замыслом. Ручной флажок, включая снятый в исходной копии, требует сверки.
 function finishFiles(work) {
@@ -493,6 +561,7 @@ function finishFiles(work) {
   }
   const checked=plan.tasks.filter(row=>row.done).map(row=>row.unitId);
   const choice={...snapshot.choice,input:{action:"finish",unit:plan.unit},writes:[...writes],checked};
+  if(plan.localAcceptance.length) choice.localSubjects=localSubjects(plan);
   const encoded=Object.fromEntries(Object.entries(after).map(([k,v])=>[k,v.toString("base64")]));
   return {saved:{before:snapshot.before,after:encoded,choice},manifest:snapshotEntries({before,after}),marks};
 }
@@ -508,7 +577,7 @@ function observeFinish(options,work,operationId) {
     lease=>idleStage(options,lease,view),options.reviewSource));
   const mark=taskMark(plan.tasks.find(row=>row.unitId===unit));
   const body={expected,operationId,unit,actor:digest(options.actor),controls:snapshot.choice.controls,
-    origin:plan.origin,mark,result,...decision,
+    origin:plan.origin,mark,result,...decision,...acceptedResults(plan),
     checkProofs:acceptedChecks(plan,[unit,...decision.doneUnits])};
   return {...body,digest:digest(body)};
 }
@@ -543,8 +612,9 @@ async function persistFinish(options,work,preview,files,lock,confirmed) {
   const replacements=Object.create(null);
   const hash=digest(files.saved);
   const snapshot={ref:"sha256:"+hash,sha256:hash};
+  requireChange(same(files.saved.choice.localSubjects??[],localSubjects(plan)),"LOCAL_RESULT_CHANGED");
   const request={operationId,expected,confirmedExpected,digest:confirmation,projectVersion:view.projectVersion,lease,releaseLease,
-    work:{action:"finish",actor:preview.actor},
+    work:{action:"finish",actor:preview.actor,...acceptedResults(plan)},
     ...(releaseLease && view.coordination.registry==="shared" && {separateRelease:true}),
     effect:{external:false,origin,snapshot,identities,...files.manifest}};
   const event=coreEvent(request,"finish",plan.identity.actor,{unit,identity:finishIdentity(plan.identity,options.actor),origin,mark,begin,lease,
@@ -562,11 +632,15 @@ async function persistFinish(options,work,preview,files,lock,confirmed) {
     } catch(error) {return refusalOf(error)??failure("WORK_UNAVAILABLE","UNKNOWN");}
   };
   const started=await workResult(()=>state.start(request,[event],()=>verify("before"),files.saved));
+  // До вызова хранилища нечего восстанавливать. После вызова ответ
+  // мог потеряться уже при сохранённом намерении.
+  if(options[deliveryGuard]?.startAttempted===false) return started;
   if(started.status!=="READY") return started.status==="UNKNOWN"?{...started,recovery:request}:started;
   // После регистрации любое прерывание оставляет проверяемое намерение.
   // Не повторять эффект при потере ответа или неоднозначности записи.
   const result=await workResult(async()=>{
-    unwrap(await writeMarks(options,binding,files.saved,lock,request,undefined,()=>verify("before"),replacements));
+    unwrap(await writeMarks(options,binding,files.saved,lock,request,undefined,()=>verify("before"),replacements,
+      ()=>confirmResults(options,work,preview.localAcceptance)));
     await confirmMarks(options,work,files);
     const proof={operationId,digest:confirmation,sha256:hash,status:"READY"};
     const stamp=unwrap(await state.commit(request,[event],proof,()=>verify("after")));
@@ -588,7 +662,8 @@ function checkNeighbourEvents(current,confirmed) {
     stamp.stateVersion>=expected.stateVersion,"STALE_REVISION");
   const neighbours=[];
   for(let n=expected.stateVersion;n<stamp.stateVersion;n++) {
-    const event=events.find(e=>e.expected.stateVersion===n);
+    // Записи об итоговой проверке сами по себе не двигают версию.
+    const event=events.find(e=>e.expected.stateVersion===n && !(e.type==="verify" && (e.checking || e.freshChecks)));
     requireChange(confirmedFinish(events,event,stamp) && event.unit!==unit,"STALE_REVISION");
     neighbours.push(event.unit);
   }
@@ -618,6 +693,29 @@ async function applyCurrentFinish(options,confirmed,lock) {
   });
 }
 
+// Запросы к провайдеру делаются до блокировки. После регистрации намерения
+// журнал исключает конкурирующую работу и хранит идентичность заменяемых файлов.
+// Перед каждым переходом ещё раз проверяем снимок под обеими блокировками.
+async function withFinishLock(options,acceptance,run) {
+  const gate=options[deliveryGuard];
+  if(!gate || !acceptance?.length) return lockedChange(options.root,run);
+  let held;
+  gate.lock=async operation=>{
+    try {return await lockedChange(options.root,async lock=>{
+      held=lock;
+      try {
+        lock.check();
+        return await operation();
+      } finally {held=undefined;}
+    });} catch(error) {
+      if(error.code==="WORKTREE_BUSY") return failure("WORKTREE_BUSY","UNKNOWN");
+      throw error;
+    }
+  };
+  try {return await run({check:()=>held?.check()});}
+  finally {delete gate.lock;}
+}
+
 export function applyFinish(options,input) {
   const confirmed=structuredClone(input);
   return workResult(async()=>{
@@ -628,7 +726,7 @@ export function applyFinish(options,input) {
     let result;
     for(let i=0;i===0 || performance.now()<deadline;i++) {
       try {
-        result=await lockedChange(options.root,lock=>workResult(()=>applyCurrentFinish(options,confirmed,lock)));
+        result=await withFinishLock(options,confirmed.localAcceptance,lock=>workResult(()=>applyCurrentFinish(options,confirmed,lock)));
       } catch(error) {
         if(error.code!=="WORKTREE_BUSY") throw error;
         result=failure("WORKTREE_BUSY","UNKNOWN");
@@ -671,14 +769,14 @@ function progressReview(options,work,operationId) {
 }
 
 export function prepareProgress(options,input) {
-  return withActive(options,structuredClone(input),work=>ok(progressReview(options,work,input.operationId??randomUUID())));
+  return withActive({...options,localResult:undefined},structuredClone(input),work=>ok(progressReview(options,work,input.operationId??randomUUID())));
 }
 
 export function applyProgress(options,input) {
   const {digest:fingerprint,...confirmed}=structuredClone(input);
   const {expected,unit,operationId,lease,releaseLease,doneUnits,projectVersion}=confirmed;
   if(!operationId || digest(confirmed)!==fingerprint) return Promise.resolve(failure("CONFIRM_CHANGE"));
-  return withActive(options,{expected,unit},async work=>{
+  return withActive({...options,localResult:undefined},{expected,unit},async work=>{
     const verify=()=>{
       try {
         return progressReview(options,work,operationId).digest===fingerprint?ok(true):failure("STALE_PREVIEW");
@@ -712,7 +810,7 @@ export async function recoverFinish(options,row,identity,authorize) {
   const {state}=options,{request,events}=row;
   const {expected,operationId,digest:fingerprint,effect,lease}=request;
   const event=events[0],{unit}=event;
-  return lockedChange(options.root,lock=>withVerifiedBinding(options,{id:expected.id},context=>workResult(async()=>{
+  return withFinishLock(options,request.work?.localAcceptance,lock=>withVerifiedBinding(options,{id:expected.id},context=>workResult(async()=>{
     const {binding}=context;
     const saved=unwrap(await state.snapshot(effect.snapshot));
     const {choice}=saved;
@@ -744,6 +842,14 @@ export async function recoverFinish(options,row,identity,authorize) {
     if(!["writing","written"].includes(row.localPhase)) return failure("OUTCOME_UNKNOWN","UNKNOWN");
     const work=await activeWork(options,{expected,unit},context,{row,saved,disposition});
     const {plan,view}=work;
+    const approved=plan.localAcceptance;
+    requireChange(same(choice.localSubjects??[],localSubjects(plan)),"LOCAL_RESULT_CHANGED");
+    const previous=request.work?.localAcceptance??[];
+    const reports=new Set(previous.map(row=>row.report));
+    for(const prior of previous) {
+      const current=approved.find(row=>row.unit===prior.unit);
+      requireChange(current && !reports.has(current.report) && current.decision!==prior.decision,"RESULT_NEW_REVIEW_REQUIRED");
+    }
     const files=finishFiles(work);
     requireChange(same(files.saved,saved) && confirmedFinish(work.events,event,expected) &&
       taskMark(plan.tasks.find(row=>row.unitId===unit))===event.mark,"INVALID_RECOVERY");
@@ -754,6 +860,7 @@ export async function recoverFinish(options,row,identity,authorize) {
       try {
         current(phase);
         checkActive(options,plan,work.choice);
+        requireChange(same(approved,plan.localAcceptance),"LOCAL_RESULT_CHANGED");
         requireChange(event.result===unitFingerprint(binding,plan,unit),"RESULT_CHANGED");
         if(event.reviewBasis || event.reviews?.length || proof.reconciledReviews?.length) unwrap(obsolete("finish.reviews"));
         const candidate={...plan,results:{...plan.results,[unit]:event.result}};
@@ -771,7 +878,8 @@ export async function recoverFinish(options,row,identity,authorize) {
     if(fence) proof.recoveryLease=fence;
     if(disposition==="partial") {
       if(row.localPhase==="written") return failure("OUTCOME_UNKNOWN","UNKNOWN");
-      unwrap(await writeMarks(options,binding,saved,lock,request,fence,()=>verify("partial"),replacements));
+      unwrap(await writeMarks(options,binding,saved,lock,request,fence,()=>verify("partial"),replacements,
+        ()=>confirmResults(options,work,approved)));
     }
     await confirmMarks(options,work,files);
     return state.commit(request,events,proof,()=>verify("after"));

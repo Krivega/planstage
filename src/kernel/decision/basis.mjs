@@ -395,9 +395,10 @@ export function revisionSubject(ref) {
 
 // Прогресс соседней задачи не меняет ни редакцию, ни уже поставленный
 // результат. Конкретный состав берём из подтверждённых finish в журнале.
+export const finishedResults=Symbol("finishedResults")
 export function deliveryBasis(plan,part) {
   const {stateVersion,...revision}=plan.stamp
-  const results=part.results.map(id=>[id,own(plan.results,id)])
+  const results=part.results.map(id=>[id,own(plan[finishedResults],id)??own(plan.results,id)])
   if (!hash(revision.intent) || results.some(([,value])=>!hash(value))) return
   const {id,units,targets,provider,position,from}=part
   return digest({revision,id,units,targets,provider,position,from,results})

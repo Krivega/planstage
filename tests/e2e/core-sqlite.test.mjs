@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {execFileSync,spawn,spawnSync} from "node:child_process";
-import {writeFileSync,existsSync,readFileSync,readdirSync,renameSync} from "node:fs";
+import {writeFileSync,existsSync,readFileSync,readdirSync,renameSync,statSync} from "node:fs";
 import {join} from "node:path";
 import {clones,clientRule} from "../helpers/core-clones.mjs";
 import {call,catalog,ready} from "../helpers/core-public.mjs";
@@ -87,8 +87,9 @@ test("08. У двух клонов один источник shared/task, его
   }
 });
 
-test("08. Два клона получают один резерв, пропажа SQLite не открывает локальную запись",async t=>{
+test("08. C2 alice и bob получают один резерв, пропажа SQLite не открывает локальную запись",async t=>{
   const {cli,api,db,directory,env,clients,id,unit,request,put,git,peer}=await clones(t,shared);
+  env.TMPDIR=env.HOME;
   denied(cli(0,"list"),"UNKNOWN");
   assert.equal(existsSync(db),false);
   denied(cli(0,"registry-init",{},{PLANSTAGE_REGISTRY_DIR:"relative"}));
@@ -101,14 +102,20 @@ test("08. Два клона получают один резерв, пропаж
   git("-c","user.name=t","-c","user.email=t@example.org","commit","-qm","graph");
   execFileSync("git",["pull","-q","--ff-only"],{cwd:peer,env});
   const ownerStatus=ready(await api(0).read({action:"status",id}));
-  const peerStatus=ready(await api(1).read({action:"status",id}));
+  const bob={...clients[1],actor:{...clients[1].actor,id:"bob"}};
+  const peerStatus=ready(await api(1,bob).read({action:"status",id}));
   assert.deepEqual(ownerStatus.stamp,expected);
   assert.deepEqual(peerStatus.stamp,ownerStatus.stamp);
-  const results=await race(env,clients.map(options=>({options,request:{action:"claim",id,unit,expected}})));
+  const participants=[clients[0],bob];
+  const results=await race(env,participants.map(options=>({options,request:{action:"claim",id,unit,expected}})));
+  assert.deepEqual(results.map(r=>r.status).sort(),["BLOCKED","READY"]);
   const winner=results.findIndex(r=>r.status==="READY");
   denied(results[1-winner],"BLOCKED");
   const lease=results[winner].lease;
-  assert.equal(lease.session,clients[winner].actor.session);
+  const {actor}=participants[winner];
+  assert.equal(lease.actor,actor.id);
+  assert.equal(lease.session,actor.session);
+  assert.equal(lease.workspace,actor.workspace);
   denied(cli(1,"registry-init",{},{PLANSTAGE_REGISTRY_DIR:directory+"-other"}),"BLOCKED");
   assert.equal(existsSync(join(directory+"-other","registry.sqlite")),false);
   for(const i of [0,1]) assert.deepEqual(ready(cli(i,"registry",{id})).registry.entries,[lease]);
@@ -117,7 +124,7 @@ test("08. Два клона получают один резерв, пропаж
   const real=Date.now();
   const clock=t.mock.method(Date,"now",()=>real-60_000);
   try {
-    const refused=await api(winner).preview({action:"renew",id,unit,expected});
+    const refused=await api(winner,participants[winner]).preview({action:"renew",id,unit,expected});
     denied(refused,"UNKNOWN");
     assert.equal(refused.reasons[0].code,"CLOCK_ROLLBACK");
   } finally {clock.mock.restore();}
@@ -135,6 +142,76 @@ test("08. Два клона получают один резерв, пропаж
   denied(cli(0,"registry-init"));
   assert.equal(existsSync(db),false);
   for(const {root} of clients) assert.deepEqual(localFiles(root),[]);
+});
+
+for(const interrupted of [false,true]) test("C2 SQLite "+(interrupted?
+  "прерванный finish сверяется по действию Core и с исходным подтверждением критерия":
+  "после потери успешного ответа finish новый процесс видит один результат"),async t=>{
+  const {api,cli,clients,request,options,pkg,id,unit,root,env,path}=await clones(t,shared);
+  env.TMPDIR=env.HOME;
+  ready(cli(0,"registry-init"));
+  ready(cli(1,"registry-bind"));
+  const facts={finishFacts:options.finishFacts};
+  const owner=api(0,facts);
+  const draft=await call(owner,request);
+  const {stamp}=await call(owner,{action:"activate",id,expected:draft.stamp});
+  const {lease}=await call(owner,{action:"claim",id,unit,expected:stamp});
+  const {stamp:expected}=await call(owner,{action:"begin",id,unit,expected:stamp});
+  const finish={action:"finish",id,unit,expected};
+  const {operationId,digest,confirmation}=ready(await owner.preview(finish));
+  const saved={...finish,operationId,digest,confirmation};
+  const file=join(root,path,"tasks.md");
+  const marked=readFileSync(file,"utf8").replace("[ ]","[x]");
+  assert.equal(marked.split("[x]").length-1,1);
+  if(interrupted) {
+    // Провайдер фактов недоступен между заменой файла и фиксацией результата.
+    const broken=api(0,{...facts,observe(){
+      if(readFileSync(file,"utf8")===marked) throw Error("offline");
+      return {};
+    }});
+    const lost=await broken.apply(saved);
+    denied(lost,"UNKNOWN");
+    assert.equal(lost.reasons[0].code,"ACCESS_UNAVAILABLE");
+    assert.deepEqual(lost.nextActions,["recover"]);
+    assert.deepEqual(lost.recovery,{expected,operationId,digest});
+    const pending=ready(cli(0,"status",{id}));
+    assert.deepEqual(pending.nextActions,["recover"]);
+    assert.equal(pending.pending.length,1);
+    assert.deepEqual(pending.pending[0],{...lost.recovery,phase:"pending",action:"finish"});
+    assert.equal(readFileSync(file,"utf8"),marked);
+    const inode=statSync(file).ino;
+    const fresh=api(0,facts);
+    const result=ready(await fresh.recover(lost.recovery));
+    assert.deepEqual(ready(await fresh.recover(lost.recovery)),result);
+    assert.equal(statSync(file).ino,inode);
+  } else {
+    // Процесс подтверждает успех только тесту. Клиент не получает тело ответа.
+    const script=`
+      import {createPlanStageCore} from "planstage";
+      import {readFileSync} from "node:fs";
+      const {client,saved}=JSON.parse(readFileSync(0,"utf8"));
+      const result=await createPlanStageCore(client).apply(saved);
+      if(result.status!=="READY") throw Error(JSON.stringify(result.reasons));
+    `;
+    execFileSync(process.execPath,["--input-type=module","-e",script],{cwd:root,env,
+      input:JSON.stringify({client:{...clients[0],...facts},saved})});
+  }
+  const status=ready(cli(0,"status",{id}));
+  const history=ready(cli(0,"history",{id}));
+  const registry=ready(cli(1,"registry",{id}));
+  assert.deepEqual(status.pending,[]);
+  assert.deepEqual(history.pending,[]);
+  assert.deepEqual(status.stamp,history.stamp);
+  assert.deepEqual(registry.stamp,history.stamp);
+  assert.equal(status.progress[unit],"done");
+  const events=history.events.filter(event=>event.type==="finish");
+  assert.equal(events.length,1);
+  assert.equal(events[0].operationId,operationId);
+  assert.equal(events[0].actor,lease.actor);
+  assert.equal(events[0].lease.leaseId,lease.leaseId);
+  assert.equal(pkg.coreRecoveryKey(saved,history),undefined);
+  assert.deepEqual(registry.registry.entries,[]);
+  assert.equal(readFileSync(file,"utf8"),marked);
 });
 
 test("08. Явная SQLite без резервов исключает локальную подмену через настройки ветки",async t=>{

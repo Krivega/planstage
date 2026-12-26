@@ -7,7 +7,7 @@ import {digest,sha256} from "../kernel/hash.mjs";
 import {requireChange} from "./core-change-files.mjs";
 
 const decoder=new TextDecoder("utf8",{fatal:true,ignoreBOM:true});
-const privatePath=path=>/^\.planstage\/local-core(?:\.registered|\/|$)/.test(path);
+export const privatePath=path=>/^\.planstage\/local-core(?:\.registered|\/|$)/.test(path);
 
 export function workspaceOrigin(root,workspace) {
   const identity=path=>{
@@ -51,7 +51,16 @@ export function resultFingerprint(root,paths,progress) {
   return snapshot(root,paths??[],Boolean(paths?.length),new Set(progress));
 }
 
-function snapshot(root,paths,pathsComplete,progress) {
+export function resultRows(files,progress) {
+  return files.filter(([path])=>!progress.has(path))
+    .map(([path,mode,hash])=>[path,mode&0o111,hash]).sort(([a],[b])=>a<b?-1:1);
+}
+
+export function inspectResult(root,paths,progress) {
+  return snapshot(root,paths,true,new Set(progress),true);
+}
+
+function snapshot(root,paths,pathsComplete,progress,details=false) {
   requireChange(root===realpathSync(root),"WORKSPACE_CHANGED");
   const index=[],working=[],untracked=[],deleted=[];
   const files=new Set(),tracked=new Set();
@@ -73,6 +82,7 @@ function snapshot(root,paths,pathsComplete,progress) {
     for(const entry of read("ls-files","--stage","-z").split("\0")) {
       if(!entry) continue;
       const at=entry.indexOf("\t"),path=entry.slice(at+1);
+      if(details) requireChange(!paths.some(p=>p.startsWith(path+"/")),"INDEX_CONFLICT");
       if(!includes(path)) continue;
       requireChange(at>0 && entry.slice(0,at).endsWith(" 0"),"INDEX_CONFLICT",
         "Разрешите конфликт в индексе и повторите сверку: "+path);
@@ -86,7 +96,10 @@ function snapshot(root,paths,pathsComplete,progress) {
   function visit(path) {
     if(privatePath(path) || path===".git") return;
     const target=safe(root,path),info=stat(target);
-    if(info?.isDirectory()) for(const child of readdirSync(target)) visit(path+"/"+child);
+    if(info?.isDirectory()) {
+      const entries=details?readdirSync(target,{encoding:"buffer"}).map(name=>decoder.decode(name)):readdirSync(target);
+      for(const child of entries) visit(path+"/"+child);
+    }
     else if(info) files.add(path);
   }
   // Git не перечисляет игнорируемые файлы. Явно заявленные пути
@@ -102,8 +115,8 @@ function snapshot(root,paths,pathsComplete,progress) {
     }
   }
   if(progress) {
-    const rows=[...working,...untracked].filter(([path])=>!progress.has(path))
-      .map(([path,mode,hash])=>[path,mode&0o111,hash]).sort(([a],[b])=>a<b?-1:1);
+    const rows=resultRows([...working,...untracked],progress);
+    if(details) return {head,index,rows};
     return digest(rows);
   }
   return {head,branch,index:digest(index),working:digest(working),untracked:digest(untracked),deleted:digest(deleted)};

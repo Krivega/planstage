@@ -84,7 +84,7 @@ export function scenarioBlocks(block) {
 }
 
 export function specification(text,area,delta) {
-  // Те же границы строк, что у OpenSpec 2.4.1, для заголовков и списков.
+  // Те же границы строк, что у OpenSpec 2.4.2, для заголовков и списков.
   text=text.replace(/^\uFEFF/,'').replace(/\r\n?/g,'\n');
   const sections=headings(text).filter(h=>h.depth===2);
   const purposes=sections.filter(h=>/^Purpose$/i.test(h.title));

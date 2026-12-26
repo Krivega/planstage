@@ -1,8 +1,9 @@
+import {finishedResults} from "../kernel/decision/basis.mjs";
 import {digest,failure} from "../kernel/hash.mjs";
 import {CoreRefusal} from "../kernel/refusal.mjs";
 import {bindParts,collectParts,deliveryParts,verifyParts,dependencyMembers,dependencyContext} from "../kernel/decision/delivery.mjs";
 import {outcomeParts} from "../kernel/decision/acceptance.mjs";
-import {compareDecisionTimes} from "../kernel/decision/common.mjs";
+import {compareDecisionTimes,own} from "../kernel/decision/common.mjs";
 import {withAncestors} from "../kernel/decision/obligations.mjs";
 import {waitKey,waitUnits} from "../kernel/decision/links.mjs";
 import {includedCarrier} from "../kernel/settings.mjs";
@@ -42,6 +43,49 @@ function requestFor(plan,part,target) {
   return {role:"delivery",stamp,policyDigest,now,target,provider,server:rule.server,basis,part:id,
     units,results,from,position,jobs:rule.jobs,workflow:rule.workflow,
     ...(materials && target===part.targets[0] && {materials})};
+}
+
+// При самостоятельной сверке нужен именно MR этапа, даже если у него
+// нет зависимостей. При допуске потребителя берём тот же снимок, что и
+// для проверки зависимостей, включая любой отказ источника.
+export async function observeResultDelivery(options,plan,unit) {
+  const {graph}=plan.effective;
+  const rule=graph.settings.delivery;
+  const stage=graph.units.find(row=>row.id===unit);
+  if(rule.strategy!=="stage" || rule.provider!=="gitlab" || rule.epic || rule.targets?.length ||
+      stage?.kind!=="stage" || stage.parent || graph.units.some(row=>row.parent===unit))
+    return failure("RESULT_DELIVERY_UNSUPPORTED");
+  const selected=deliveryParts(graph,unit);
+  if(selected.status!=="READY") return selected;
+  const [part]=bindParts(plan,selected.value);
+  if(selected.value.length!==1 || part.id!==unit || part.units.length!==1 || part.units[0]!==unit ||
+      part.results.length!==1 || part.results[0]!==unit || part.targets.length!==1)
+    return failure("RESULT_DELIVERY_UNSUPPORTED");
+  if(!part.basis) return failure("DELIVERY_BASIS","UNKNOWN");
+  const [target]=part.targets;
+  let facts=plan.deliveryFacts;
+  if(!facts) {
+    if(!options.deliverySource) return failure("DELIVERY_UNAVAILABLE","UNKNOWN");
+    const result=await read(options,{...requestFor(plan,part,target),now:clock(options)});
+    if(result.status!=="READY") return failure(result.reasons[0].code,result.status);
+    const {head,observation}=result.value;
+    if(observation.part!==unit || observation.target!==target) return failure("DELIVERY_MISMATCH");
+    facts={targetHeads:{[target]:head},evidence:[observation]};
+  }
+  const denied=own(facts.deliveryFailures,unit);
+  if(denied) return denied;
+  const verified=verifyParts([{...part,now:clock(options),heads:facts.targetHeads}],facts.evidence);
+  if(verified.status!=="READY") return verified;
+  const [{basis,source:provider,server,id:mr,author,input,output,head:targetHead,observation}]=verified.value;
+  const {project,expiresAt,method}=facts.evidence.find(row=>row?.kind==="delivery" && !row.superseded &&
+    row.part===unit && row.target===target);
+  if(!["merge","fast-forward","squash","rebase"].includes(method) ||
+    method==="fast-forward" && input!==output) return failure("DELIVERY_MISMATCH");
+  if(project!==part.project) return failure("DELIVERY_PROJECT","UNKNOWN");
+  if(!/^[1-9]\d*$/.test(mr) || !Number.isSafeInteger(Number(mr))) return failure("DELIVERY_MISMATCH");
+  if(author!==author.trim()) return failure("DELIVERY_AUTHOR","UNKNOWN");
+  return {status:"READY",value:{basis,project,provider,server,mr,author,input,output,target,targetHead,
+    observation,...(expiresAt!=null && {expiresAt})}};
 }
 
 // Отдельная публикация связывает именно предлагаемый замысел (включая
@@ -122,7 +166,17 @@ function requiredParts(plan,all) {
       const supplier=suppliers.get(waitKey(edge.to.key));
       if(!supplier?.effective?.graph||supplier.stamp.revision!==edge.to.revision) continue;
       if(edge.condition==="delivered" && supplier===plan) collectParts(parts,edge.parts??[]);
-      for(const member of dependencyMembers(supplier,edge)) pending.push([supplier,member]);
+      for(const member of dependencyMembers(supplier,edge)) {
+        pending.push([supplier,member]);
+        if(plan[finishedResults] && supplier===plan && owner===plan && edge.source==="local" &&
+          Object.hasOwn(plan[finishedResults],member) && plan.facts.unsynced.includes(member) && ["done","delivered"].includes(edge.condition)) {
+          const selected=deliveryParts(plan.effective.graph,member);
+          if(selected.status==="READY" && selected.value.length===1 && selected.value[0].id===member) {
+            (plan.localDependencies??=new Set()).add(member);
+            collectParts(parts,selected.value);
+          }
+        }
+      }
     }
   }
   return [...parts.values()];

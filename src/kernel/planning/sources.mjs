@@ -177,7 +177,7 @@ function activeRenames(text) {
 // Одна локальная карта на источник, независимо от редакции names в настройках.
 // Изменения попадают сюда только при сверке с действующими спецификациями.
 function ruleNames(root,source,id) {
-  check(source.version==='2.4.1','OPENSPEC_VERSION');
+  check(['2.4.1','2.4.2'].includes(source.version),'OPENSPEC_VERSION');
   const binding={id,path:source.path,version:source.version};
   const key=privateKey('openspec',binding),raw=storedText(root,key);
   const {checksum,...history}=raw===null?{version:1,binding,entries:[]}:JSON.parse(raw);

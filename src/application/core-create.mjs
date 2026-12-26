@@ -96,7 +96,7 @@ async function buildPreview(options,input,operationId) {
     const policy=policyProof(options,project);
     const current=unwrap(await state.project());
     requireChange(current.policyHash===policy && current.policyRevision===registration.policyRevision,"POLICY_CHANGED");
-    const proof=bindingProof(binding,schemaHash);
+    const proof=bindingProof(binding,schemaHash,original?.choice.proof);
     const archive=archivePath(options,binding);
     const files=changeFiles(change);
     const patch=graphPatch(input);
@@ -217,7 +217,7 @@ export function applyChange(options,input) {
       ?Buffer.from(snapshot.after[".openspec.yaml"],"base64"):undefined;
     const verify={action:"attach",id};
     return withVerifiedBinding(options,verify,({binding,schemaHash,change})=>attempt(async()=>{
-      requireChange(same(bindingProof(binding,schemaHash),choice.proof),"OPENSPEC_CHANGED");
+      requireChange(same(bindingProof(binding,schemaHash,choice.proof),choice.proof),"OPENSPEC_CHANGED");
       if(recoveryMetadata) requireChange(same(snapshotEntries({before:{},after:changeFiles(change)}).after,row.request.after),"CHANGE_METADATA");
       if(completed) {
         verifyCurrent(options,binding,snapshot,"after");

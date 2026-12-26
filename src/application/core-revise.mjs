@@ -126,7 +126,7 @@ async function propose(options,input,operationId,context) {
   if(legacy && !(action==="revise" && input.replaceLegacySettings===true && input.graph?.settings))
     unwrap(legacy);
   if(input.replaceLegacySettings && !legacy) unwrap(failure("INVALID_REQUEST"));
-  const proof=bindingProof(binding,schemaHash);
+  const proof=bindingProof(binding,schemaHash,current.proof);
   // Новый источник допускается только как предмет явного revise.
   // Обе привязки входят в предложение и его отпечаток, а действующие
   // правила контролируют полное повторное согласование.
@@ -303,7 +303,7 @@ export function applyRevision(options,input) {
         const previous=savedMigration(source);
         if(previous && !(body.replaceLegacySettings===true && action==="revise" && body.graph?.settings &&
           same(snapshot.choice.scope.replacedSettings,source.effective.graph.settings))) unwrap(previous);
-        requireChange(same(snapshot.choice.proof,bindingProof(binding,context.schemaHash)),"OPENSPEC_CHANGED");
+        requireChange(same(snapshot.choice.proof,bindingProof(binding,context.schemaHash,snapshot.choice.proof)),"OPENSPEC_CHANGED");
         return commitRevision(options,binding,request,events,snapshot,false);
       }
       const outcome=await state.outcome(expected,operationId);

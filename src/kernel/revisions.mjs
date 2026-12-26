@@ -13,7 +13,7 @@ import {setTimeout as delay} from "node:timers/promises";
 import {journalOperation,localRevisionSource,LocalStateBusy,sourceInstallation} from "./store.mjs";
 import {operationKey,pendingConflict} from "./operations.mjs";
 import {digest,operationFingerprint,sha256} from "./hash.mjs";
-import {coreEvent,latestVerification,publicationKey} from "./events.mjs";
+import {coreEvent,latestVerification,publicationKey,verificationStart,localRun,sameRevision} from "./events.mjs";
 export {coreEvent};
 
 const ready=value=>({status:"READY",value});
@@ -176,11 +176,19 @@ function validateEvents(request,events) {
   events.forEach((event,index)=>{
     check(object(event) && typeof event.type==="string","INVALID_EVENT");
     const {digest:fingerprint,...contents}=event;
-    check(same(event.expected,request.expected) && event.operationId===request.operationId &&
+    check(event.resultRun===undefined && same(event.expected,request.expected) && event.operationId===request.operationId &&
       event.subject===request.expected.id && text(event.actor) && fingerprint===digest(contents) &&
       Object.hasOwn(allowed,event.type) && (!index || event.type==="record"),"INVALID_EVENT");
   });
   const primary=events[0];
+  const local=request.verification?.localResult;
+  if(local!==undefined) {
+    const oid=id=>typeof id==="string" && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(id);
+    const {units,actor}=request.verification;
+    check(primary.type==="verify" && !primary.publication && !request.verification.mode && object(local) && oid(local.head) && oid(local.tree) &&
+      hash(local.origin) && hash(local.inputs) && hash(actor) && object(units) &&
+      Object.values(units).every(ids=>Array.isArray(ids) && ids.every(text)),"INVALID_VERIFICATION");
+  }
   if(primary.type==="revise" || primary.type==="activate" && primary.intent!==undefined) check(hash(primary.intent),"INVALID_INTENT");
   if(primary.type==="complete" && !(primary.closure && request.effect)) check(text(primary.receipt?.id) && hash(primary.receipt.sha256),"INVALID_RECEIPT");
   return primary;
@@ -308,7 +316,7 @@ function verificationTransition(state,id,request,event,start,now,context) {
       // сверить с его журналом. Два клиента не начинают сверку одновременно.
       const saved=prior.request.verification;
       check(prior.phase==="done" && saved.result?.pendingChecks?.length && verification.reconcile===prior.fingerprint &&
-        same(saved.units,verification.units) && saved.fresh===verification.fresh && saved.actor===verification.actor,
+        same([saved.localResult],[verification.localResult]) && same(saved.units,verification.units) && saved.fresh===verification.fresh && saved.actor===verification.actor,
         "OUTCOME_UNKNOWN","UNKNOWN");
     } else {
       check(prior.phase==="checking" && !verification.prepared,"OUTCOME_UNKNOWN","UNKNOWN");
@@ -336,8 +344,8 @@ function verificationTransition(state,id,request,event,start,now,context) {
     check(!result && !event.freshChecks,"INVALID_VERIFICATION");
     // Успех прежней проверки перестаёт быть свежим с момента занятия
     // ключа. Обрыв после вызова не должен вернуть ему силу.
-    if(verification.fresh && !prior) plan.events.push(coreEvent(request,"verify",event.actor,
-      {publication:event.publication,checking:true,freshChecks:[]}));
+    if((verification.fresh || verification.localResult) && !prior)
+      plan.events.push(verificationStart(request,event.actor,event.publication));
   } else {
     check(["READY","UNKNOWN","BLOCKED"].includes(result?.status) && Array.isArray(result.observations) &&
       Array.isArray(result.reasons),"INVALID_VERIFICATION");
@@ -658,7 +666,7 @@ function clientFor(options,bound) {
     let req,records,evidence;
     try {[req,records,evidence]=structuredClone([input,events,proof]);}
     catch {return Promise.resolve(failure("INVALID_REQUEST"));}
-    const timed=Boolean(records?.[0]?.closure || records?.[0]?.publication || (verify && records?.[0]?.type==="finish") || coordination && (req?.lease ||
+    const timed=Boolean(req?.work?.localAcceptance || req?.verification?.localResult || records?.[0]?.closure || records?.[0]?.publication || (verify && records?.[0]?.type==="finish") || coordination && (req?.lease ||
       ["begin","finish","revise","accept","complete","cancel","supersede"].includes(records?.[0]?.type)));
     return access(req?.expected,true,(state,fresh,now)=>{
       check(opId(req?.operationId) && hash(req.digest));
@@ -833,6 +841,7 @@ function clientFor(options,bound) {
           const cmd=structuredClone(input);
           return access(cmd?.expected,true,(state,fresh,now)=>{
             check(opId(cmd?.operationId));
+            if(cmd.localAcceptance) check(cmd.projectVersion===state.version,"STALE_PROJECT");
             return leaseTransition(state,now,cmd,owner,context);
           },verify,true);
         },
@@ -889,6 +898,14 @@ function clientFor(options,bound) {
       return {request:row.request,stamp:row.stamp};
     }),
     read:key=>access(key,false,state=>current(state,key)),
+    // В журнале личного реестра операции идут в порядке занятия ключей.
+    // Более поздний запуск старого клиента без отметки тоже исключает откат.
+    [localRun]:(key,unit,stamp)=>access(key.expected,false,state=>{
+      const row=Object.values(state.plan).findLast(({request:r})=>r.verification &&
+        !r.verification.mode && sameRevision(r.expected,stamp) && Object.values(r.verification.units).some(ids=>ids.includes(unit)));
+      check(!required && row && row===checkedOperation(state,key),"RESULT_RUN_REQUIRED","UNKNOWN");
+      return row;
+    }),
     inspect:key=>access(key,false,state=>{
       const stamp=current(state,key);
       const pending=[...Object.values(state.plan),...Object.values(state.lease)]

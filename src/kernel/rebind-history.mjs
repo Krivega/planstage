@@ -1,5 +1,5 @@
 import {waitKey} from "./decision/links.mjs";
-import {coreEvent} from "./events.mjs";
+import {coreEvent,verificationStart} from "./events.mjs";
 import {recordAttempts} from "./decision/registry.mjs";
 import {digest,operationFingerprint} from "./hash.mjs";
 
@@ -13,7 +13,7 @@ function valid(condition) {
 
 // Не все завершённые операции меняют версию плана. В частности, факт
 // проверки может появиться позднее начала работы над соседней задачей.
-function appliedEvents({request,events,result,proof}) {
+export function appliedEvents({request,events,result,proof}) {
   const [event]=events;
   if(result.status!=="READY") {
     if(!event.closure) return [];
@@ -49,9 +49,8 @@ function checkEventHistory(current,plan,extra) {
     if(!request.verification || event.checking) {
       valid(starts.next().value===operationId);
       if(!request.verification) valid(same(event,saved));
-      else valid(same(event,coreEvent(request,"verify",saved.actor,
-        {publication:saved.publication,checking:true,freshChecks:[]})));
-      if(event.type==="verify") latest.set(key,row);
+      else valid(same(event,verificationStart(request,saved.actor,saved.publication)));
+      if(event.type==="verify" && event.freshChecks) latest.set(key,row);
     } else {
       valid(latest.get(key)===row && (!answers.has(row) || hash(request.verification.reconcile)) &&
         Array.isArray(freshChecks) && freshChecks.every(hash) &&
@@ -94,7 +93,7 @@ function checkGeneration({registration,rows},state,{allowed,applyEvents}) {
         (!event.snapshot || same(event.snapshot,request.snapshot)));
       if(verification || event.type==="verify" && event.freshChecks || event.type==="accept" && event.publication) {
         valid(same(expected,row.stamp));
-        if(!verification || verification.fresh) extra.set(operationId,row);
+        if(!verification || verification.fresh || verification.localResult) extra.set(operationId,row);
         continue;
       }
       const events=appliedEvents(row);

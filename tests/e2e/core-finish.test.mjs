@@ -285,6 +285,24 @@ test("R02 общий файл в одном дереве сохраняет со
   assert.equal(ready(await state.read(stamp)).stateVersion,stamp.stateVersion+2);
 });
 
+test("R02 запись начала итоговой сверки не заслоняет соседний finish той же версии",async t=>{
+  const {client,stamp,state,original,read}=await activeFinish(t);
+  const a=client("a"),b=client("b");
+  const [p,q]=await Promise.all([preview(a,stamp),preview(b,stamp,"T-02")]);
+  await applyFinish(a,p).then(ready);
+  b.state={...state,async inspect(...args){
+    const reply=await state.inspect(...args);
+    const {events}=ready(reply);
+    const index=events.findIndex(e=>e.type==="finish" && e.expected.stateVersion===stamp.stateVersion);
+    assert.ok(index>=0);
+    events.splice(index,0,{type:"verify",checking:true,operationId:"manual",expected:stamp,
+      resultRun:{digest:"d".repeat(64),binding:"c".repeat(64),units:{C:["T-01"]}}});
+    return reply;
+  }};
+  ready(await applyFinish(b,q));
+  assert.deepEqual(read(b),Buffer.from(original.replaceAll("[ ]","[x]")));
+});
+
 test("R02 медленный соседний finish в общем дереве сохраняет обе отметки",async t=>{
   const {client,stamp,read,original,state}=await activeFinish(t);
   const a=client("a"),b=client("b");

@@ -64,10 +64,25 @@ export function archivePath(options,{id,store}) {
 
 // Привязка пути к локальной копии проверяется отдельно. Относительное имя
 // схемы проекта сопоставимо между клонами того же доверенного хранилища.
-export function bindingProof(binding,schemaHash=binding.schemaHash) {
+// В 2.4.2 схемы и формат не изменились. Сохраняем исходный замысел
+// только при полном совпадении заново вычисленного доказательства.
+export function bindingProof(binding,schemaHash=binding.schemaHash,previous) {
+  const proof=currentProof(binding,schemaHash);
+  if(previous?.version!=="2.4.1" || proof.version!=="2.4.2") return proof;
+  const prior={...proof,version:previous.version};
+  if(proof.fingerprint!==undefined) {
+    const key=version=>digest({version,source:binding.source,chosen:binding.schema,
+      selected:binding.preset,sha256:schemaHash});
+    if(proof.fingerprint!==key(proof.version)) return proof;
+    prior.fingerprint=key(prior.version);
+  }
+  return digest(previous)===digest(prior)?prior:proof;
+}
+
+function currentProof(binding,schemaHash) {
   const {store,storeId,id,schema,preset,source,fingerprint,taskFormat}=binding;
   const selected=binding.presetInputs?.find(item=>item.name===preset);
-  const proof={version:"2.4.1",storeId,id,schema,preset,taskFormat,schemaHash,
+  const proof={version:"2.4.2",storeId,id,schema,preset,taskFormat,schemaHash,
     schemaVersion:binding.schemaVersion,tracks:binding.apply?.tracks};
   if(selected) return {...proof,
     source:{origin:selected.origin,definition:selected.schemaHash===null?"builtin":"collection"}};
@@ -194,7 +209,7 @@ export function fileIdentities(binding,paths,prepared=false) {
 // Создаём файлы на том же томе вне change. Идентификаторы попадут
 // в журнал до первой замены. При продолжении сохраняем подтверждённые
 // идентификаторы уже заменённых файлов и готовим только остаток.
-export async function writeMarks(options,binding,saved,lock,request,fence,verify,replacements) {
+export async function writeMarks(options,binding,saved,lock,request,fence,verify,replacements,confirmResults) {
   const {store,changeDir}=binding;
   const {before,after,choice}=saved;
   const pending=new Map();
@@ -220,6 +235,7 @@ export async function writeMarks(options,binding,saved,lock,request,fence,verify
   }
   function publish(path,check) {
     const {name,identity}=pending.get(path);
+    confirmResults?.();
     check();
     const target=safe(changeDir,path),temp=safe(store,name);
     requireChange(fileIdentity(lstatSync(temp,{bigint:true}),true)===identity &&

@@ -2,6 +2,7 @@ import {execFileSync} from "node:child_process";
 import {randomBytes} from "node:crypto";
 import {bin,projectEnv} from "../helpers/packed.mjs";
 import {catalog,snapshot,call,ready as reply} from "../helpers/core-public.mjs";
+import {clones} from "../helpers/core-clones.mjs";
 import assert from "node:assert/strict";
 import {statSync,writeFileSync,renameSync} from "node:fs";
 import {join} from "node:path";
@@ -213,18 +214,78 @@ test("R29 R19 локальный журнал без Git, потеря отве�
   assert.deepEqual(read(b),Buffer.from(original.replace("[ ]","[x]")));
 });
 
-test("R29 R23 незавершённая очистка общей выдачи после finish и новое поколение",async t=>{
-  const {b,req,held,state,control,registry,lease,lost,clone}=await interrupt(t,"cleanup");
+test("C2 R29 R23 незавершённая очистка общей выдачи после finish и новое поколение",async t=>{
+  const {b,req,held,state,control,registry,lease,lost,clone,read,original,changeDir,effects}=await interrupt(t,"cleanup");
   fail(lost,"UNKNOWN","CLEANUP_PENDING");
+  const marked=Buffer.from(original.replace("[ ]","[x]"));
+  const file=join(changeDir,"tasks.md"),inode=statSync(file).ino;
+  assert.deepEqual(read(b),marked);
   const current=ready(await state.inspect(req.expected));
+  assert.deepEqual(current.pending,[]);
+  assert.equal(ready(await state.operation(req)).result.cleanupPending,true);
   assert.equal(current.events.at(-1).type,"finish");
-  assert.equal(ready(await registry(b).read()).entries[0].leaseId,held.leaseId);
+  assert.deepEqual(current.events.filter(e=>e.type==="finish").map(e=>e.operationId),[req.operationId]);
+  assert.deepEqual(ready(await registry(b).read()).entries,[{...held,cleanupOf:req.operationId}]);
   control.now=held.expiresAt;
   const next=await lease(b,current.stamp);
+  assert.ok(next.leaseGeneration>held.leaseGeneration);
   const result=ready(await reconcile(req,successor(clone)));
   assert.equal(result.status,"READY");
+  assert.equal(ready(await state.operation(req)).result.cleanupPending,undefined);
+  assert.deepEqual(ready(await registry(b).read()).entries,[next]);
   assert.deepEqual(ready(await reconcile(req,b)),result);
   assert.deepEqual(ready(await registry(b).read()).entries,[next]);
+  assert.deepEqual(ready(await state.inspect(req.expected)).events,current.events);
+  assert.equal(effects(),1);
+  assert.deepEqual(read(b),marked);
+  assert.equal(statSync(file).ino,inode);
+});
+
+test("C2 пустой status.pending не исключает checking в общем реестре",async t=>{
+  const {api,cli,request,id,unit,root,directory,pkg,env}=await clones(t,{registry:"shared",exclusivity:"task"});
+  env.TMPDIR=env.HOME;
+  reply(cli(0,"registry-init"));
+  request.graph.checks=[{id:"C",unit,type:"contract",required:true}];
+  const {source,close}=reply(await pkg.openSqliteSource(directory,root,"open",pkg.sqliteBinding(root))).value;
+  t.after(close);
+  let observed;
+  const runners={C:{version:"1",async run(){
+    const state=source.read().state;
+    observed={rows:Object.values(state.plan).filter(row=>row.phase==="checking"),
+      checks:state.registry.verifications,status:await api(0).read({action:"status",id}),
+      release:await api(0).preview({action:"release",id,unit,expected})};
+    return {passed:true,complete:true,observed:"OK",selected:1,executed:1,failed:0,skipped:0};
+  }}};
+  const owner=api(0,{runners});
+  const draft=await call(owner,request);
+  const {stamp:expected}=await call(owner,{action:"activate",id,expected:draft.stamp});
+  const {lease}=await call(owner,{action:"claim",id,unit,expected});
+  const input={action:"verify",id,expected};
+  const {operationId,digest}=reply(await owner.preview(input));
+  reply(await owner.apply({...input,operationId,digest}));
+  assert.deepEqual(reply(observed.status).pending,[]);
+  assert.deepEqual(observed.rows.map(row=>key(row.request)),[{operationId,digest,expected}]);
+  assert.deepEqual(observed.checks.map(key),[{operationId,digest,expected}]);
+  assert.deepEqual(observed.checks[0].leases,[lease.leaseId]);
+  fail(observed.release,"BLOCKED","WORK_IN_PROGRESS");
+  assert.deepEqual(source.read().state.registry.verifications,[]);
+  reply(await owner.preview({action:"release",id,unit,expected}));
+});
+
+test("C2 пустой status.pending не показывает after отдельного файлового журнала",async t=>{
+  const {api,root,request,id,options}=await catalog(t);
+  await call(api,request);
+  // Внутренняя модель сбоя обработчика. У журнала свой протокол, не ключ finish.
+  const {transact,pendingEntries,localArea}=await installedModule("kernel/store");
+  const input={project:options.projectBinding.project,actor:options.actor,operationId:"hook",action:"sync"};
+  const prepare=()=>({after:()=>({status:"UNKNOWN"})});
+  const {digest}=reply(await transact(root,input,prepare,true));
+  const lost=await transact(root,{...input,digest},prepare);
+  fail(lost,"UNKNOWN","HOOK_INCOMPLETE");
+  assert.equal(lost.committed,true);
+  assert.deepEqual(reply(await api.read({action:"status",id})).pending,[]);
+  const pending=pendingEntries(localArea(root),input.project);
+  assert.deepEqual(pending.map(row=>[row.operationId,row.phase]),[[input.operationId,"after"]]);
 });
 
 test("R29 R33 потеря фиксации, смена поколения до сверки и отказ старому запросу",async t=>{

@@ -1,3 +1,4 @@
+import {resultReview} from "./core-result-review.mjs";
 import {outcomeParts} from "../kernel/decision/acceptance.mjs";
 import {evidenceFor} from "./core-delivery.mjs";
 import {CoreRefusal,refusalOf} from "../kernel/refusal.mjs";
@@ -178,7 +179,7 @@ async function savedStatus(options,record,action) {
   const tracked=await readTracking(options,{id},{draft:status==="draft",graphSha256:event.graphHash});
   if(tracked.status!=="READY") return {...tracked,...result,nextActions:["history","revise"]};
   const {tasks,binding}=tracked.value;
-  const currentProof=bindingProof(binding);
+  const currentProof=bindingProof(binding,undefined,choice.proof);
   if(choice.proof && digest(currentProof)!==digest(choice.proof))
     return {...failure("OPENSPEC_CHANGED","BLOCKED","Проверьте смену схемы в revise или восстановите прежний источник."),
       ...result,binding,tasks,nextActions:["history","revise"],
@@ -186,7 +187,7 @@ async function savedStatus(options,record,action) {
   if(status==="active" && scope?.planReview)
     result.scope={...scope,admission:revisionAdmission(scope,options.revisionFacts,options.reviewSource)};
   if(status==="active" && (current.value.settings.review?.implementation?.required || externalResults({stamp,waits:choice.waits}).length)) {
-    return withWork(options,{id,expected:stamp},"begin",({plan})=>{
+    return withWork({...options,localResult:undefined},{id,expected:stamp},"begin",({plan})=>{
       const progress={...plan.progress};
       const blocked=reviewBlocks(plan,[],externalBlocks(plan));
       for(const key of blocked.keys()) if(progress[key]==="done") delete progress[key];
@@ -277,6 +278,8 @@ async function projectView(options,input) {
   }
   if(["status","history","compare"].includes(action)) return savedStatus(actual,record,action);
   if(action==="continue") return ready({preparation:valueOf(await readPreparation(actual,id)),stamp:expected});
+  if(action==="result-review")
+    return withWork(actual,{id,expected,unit},action,work=>resultReview(actual,work,unit));
   if(action==="next"||action==="context")
     return nextWork(actual,{expected,unit},async (choice,refused)=>{
       const next=choice.action==="inspect"?"begin":choice.action;

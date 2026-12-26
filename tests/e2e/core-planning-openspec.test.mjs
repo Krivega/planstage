@@ -26,7 +26,7 @@ function fixture(t,variant) {
   write(spec,prefix+block+'\n');
   write('openspec/changes/update-timer/proposal.md','# Change: Update timer\n\n## Why\nUsers with high latency lose their sessions too soon.\n\n## What Changes\n- Raise timeout to 60 seconds.\n\n## Impact\n- Affected specs: session\n');
   write('openspec/changes/update-timer/tasks.md','## 1. Update\n- [x] 1.1 Increase timeout\n');
-  const api=createRequirements({root,sources:{main:{type:'openspec',path:'openspec',version:'2.4.1',
+  const api=createRequirements({root,sources:{main:{type:'openspec',path:'openspec',version:'2.4.2',
     names:{timer:'Session timeout'}}},authorize:()=>true});
   const delta={id:'update-timer',source:'main',area:'session',rule:'timer',operation:'MODIFIED',base:block,
     proposed:variants[variant],reason:'Slow devices',units:['task'],checks:['check'],removedScenarios:['Expired session']};
@@ -36,7 +36,7 @@ function fixture(t,variant) {
 }
 
 for(const variant of Object.keys(variants)) {
-  test('OpenSpec 2.4.1 preview and exchange — '+variant,async t=>{
+  test('OpenSpec 2.4.2 preview and exchange — '+variant,async t=>{
     const {api,input,root,read}=fixture(t,variant);
     const preview=await api.preview(input);
     assert.equal(existsSync(join(root,active)),false);
@@ -246,7 +246,7 @@ test('OpenSpec verified address rejects a different origin and is isolated by so
   await exportChange(connect(),input);
   write(spec,prefix+timer+'\n');
   assert.equal((await connect().reconcile(input)).synchronized,true);
-  const other=createRequirements({root,sources:{other:{type:'openspec',path:'openspec',version:'2.4.1',
+  const other=createRequirements({root,sources:{other:{type:'openspec',path:'openspec',version:'2.4.2',
     names:{R:'Session timeout'}}}});
   assert.equal((await other.search({source:'other',query:'Timer'})).matches[0].id,null);
   const base=block.replace('Session timeout','Wrong');

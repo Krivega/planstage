@@ -1,6 +1,7 @@
 import {validateProject} from "./core-validate.mjs";
 import {configuredSqlite} from "../storage/core-sqlite.mjs";
 import {externalResults} from "../kernel/decision/delivery.mjs";
+import {runBinding} from "./core-result-run.mjs";
 import {deliveryGuard} from "./core-delivery.mjs";
 import {refusalOf} from "../kernel/refusal.mjs";
 import {checkAuthority} from "../kernel/policy.mjs";
@@ -47,7 +48,7 @@ export function copyCoreOptions(options) {
   const copy={...options};
   for(const key of ["root","project","openSpec","projectBinding","source","shared","policy","policyAuthority",
     "acceptedPolicy","extensions","actor","identify","identitySource","identityServer","observe","observeMany",
-    "deliverySource","reviewSource","publication","evidence","archiveFacts","area","proofs","revisionFacts",
+    "deliverySource","localResult","reviewSource","publication","evidence","archiveFacts","area","proofs","revisionFacts",
     "outcomeFacts","workFacts","finishFacts","inputs","analysis","sources","requirementClients","workspaceClients",
     "now","resolveOutcome","stageIdle","workspace","inspectAttempt","confirmAttemptAbsent","runners","desktop",
     "activity","onPause","onVerification","validation",
@@ -170,6 +171,7 @@ function guarded(options,input,original) {
   function protect(target,keys) {
     const out=Object.create(target);
     for(const key of keys) Object.defineProperty(out,key,{value:async(...args)=>{
+      if(key==="start" && deliveries.lock) deliveries.startAttempted=false;
       const result=await check();
       if(result.status!=="READY") return result;
       // Последнее ожидание завершилось. До условного перехода в реестре
@@ -180,6 +182,11 @@ function guarded(options,input,original) {
         if(saved.status!=="READY") return saved;
         return target.transition(command);
       }
+      if(deliveries.lock && ["start","writeFinish","commit"].includes(key))
+        return deliveries.lock(()=>{
+          if(key==="start") deliveries.startAttempted=true;
+          return target[key](...args);
+        });
       return target[key](...args);
     }});
     return out;
@@ -222,8 +229,9 @@ async function lease(options,input,apply) {
       if(action==="release") return failure("OPERATION_NOT_FOUND");
     }
   }
-  async function transition(view,held,verify) {
+  async function transition(view,held,verify,acceptance) {
     const command={action,unit,expected,operationId,session:identity.session,registryVersion:view.version,
+      ...(acceptance?.length&&{localAcceptance:acceptance,projectVersion:view.projectVersion}),
       leaseGeneration:held?.leaseGeneration??0,...(held&&{leaseId:held.leaseId})};
     const hash=digest({command,owner:identity});
     if(!apply) return ready({operationId,digest:hash,expected,unit,lease:held,command});
@@ -234,13 +242,16 @@ async function lease(options,input,apply) {
   if(action==="claim") return withWork(options,input,"claim",work=>{
     const choice=valueOf(selectWork(work.plan,options.actor,work.view.entries));
     if(!choice.canClaim) return failure("CLAIM_UNAVAILABLE");
+    const accepted=work.plan.localAcceptance;
     const verify=()=>{
+      if(options.localResult && !options.state.shared) work.check();
       checkActive(options,work.plan,work.choice);
+      if(!same(accepted,work.plan.localAcceptance)) return failure("STALE_PREVIEW");
       return selectWork(work.plan,options.actor,work.view.entries);
     };
-    const required=work.plan.effective.settings.review?.implementation?.required ||
+    const required=options.localResult && !options.state.shared || work.plan.effective.settings.review?.implementation?.required ||
       externalResults(work.plan).length>0;
-    return transition(work.view,undefined,required?verify:undefined);
+    return transition(work.view,undefined,required?verify:undefined,accepted);
   });
   const stamp=valueOf(await options.state.read(expected));
   if(!same(stamp,expected)) return failure("STALE_REVISION");
@@ -333,7 +344,14 @@ async function verify(options,input,apply) {
       current=valueOf(await options.state.read(expected));
       if(phase!=="done") return {...failure("OUTCOME_UNKNOWN","UNKNOWN"),recovery:request};
       const {pendingChecks}=request.verification.result;
-      if(!pendingChecks?.length) return request.verification.result;
+      if(!pendingChecks?.length) {
+        const {localResult,result}=request.verification;
+        if(!localResult) return result;
+        return withWork(options,{...input,expected:current},"verify",work=>{
+          const snapshot=coveragePlan(work.outcome(),{...options,operationId,mode,focus});
+          return same(localResult,runBinding(work,snapshot))?result:failure("STALE_PREVIEW");
+        });
+      }
       const registered=options.extensions?.provider("checks")?.runners;
       if(!pendingChecks.every(id=>Object.hasOwn(registered??{},id))) return {...request.verification.result,recovery:request};
       if(!same({...current,stateVersion:expected.stateVersion},expected)) return failure("STALE_REVISION");
@@ -344,7 +362,10 @@ async function verify(options,input,apply) {
     const params={...options,operationId,mode,focus,after:options.finishFacts?.observations??options.evidence??[]};
     const plan=work.outcome();
     const snapshot=coveragePlan(plan,params);
-    const hash=digest({operationId,expected,mode,focus,actor:options.actor,
+    const local=options.localResult && !options.state.shared && !work.publication && mode==="final";
+    const binding=()=>local?runBinding(work,coveragePlan(work.outcome(),params)):undefined;
+    const localResult=local?runBinding(work,snapshot):undefined;
+    const hash=digest({operationId,expected,mode,focus,actor:options.actor,localResult,
       inputs:snapshot.facts.checkInputs,build:snapshot.facts.build,publication:work.publication});
     if(!apply) {
       const {selection,selected,decision}=await runCoverage(plan,{...params,mode:"plan",selectionMode:mode});
@@ -361,14 +382,15 @@ async function verify(options,input,apply) {
     const record=mode==="final" && Object.values(snapshot.facts.checkInputs).some(check=>check.fresh);
     const units=Object.fromEntries(selected.map(row=>[row.id,[...scopeIds(snapshot.effective.graph,row.unit)]]));
     const request={...requestKey(input),projectVersion:work.view.projectVersion,
-      verification:{caller,actor:digest(options.actor),fresh:record,units,...(retry&&{reconcile:operationFingerprint("plan",retry.request,retry.events)})}};
+      verification:{caller,actor:digest(options.actor),fresh:record,units,
+        ...(mode!=="final"&&{mode}),...(localResult&&{localResult}),...(retry&&{reconcile:operationFingerprint("plan",retry.request,retry.events)})}};
     const event=checks=>coreEvent(request,"verify",options.actor.id,{publication:work.publication,
       ...(checks&&{freshChecks:checks})});
     const currentInputs=()=>digest(coveragePlan(work.outcome(),params).facts.checkInputs);
-    const guard=(expectedInputs=confirmedInputs)=>{
+    const guard=(expectedInputs=confirmedInputs,afterBinding=localResult)=>{
       try {
         work.check();
-        return currentInputs()===expectedInputs?
+        return currentInputs()===expectedInputs && same([binding()],[afterBinding])?
           ready(true):failure("STALE_PREVIEW");
       } catch(error) {return refusalOf(error)??failure("CHECK_UNAVAILABLE","UNKNOWN");}
     };
@@ -385,11 +407,11 @@ async function verify(options,input,apply) {
       const {decision,observations,pendingChecks=previous?.pendingChecks}=await runCoverage(
         {...work.outcome(),freshRun:undefined},params,confirmedInputs,previous);
       if(work.refresh) await work.refresh();
-      const after=currentInputs();
+      const after=currentInputs(),afterBinding=binding();
       const result={observations,coverage:decision.value??decision.report,status:decision.status,reasons:decision.reasons??[]};
       // Если вход изменился при выполнении, сохраняем отрицательную
       // оценку и исходные наблюдения. Свежим такой запуск не считается.
-      if(after!==confirmedInputs) {
+      if(after!==confirmedInputs || !same([afterBinding],[localResult])) {
         result.inputsChanged=true;
         if(result.status==="READY") result.status="UNKNOWN";
         if(!result.reasons.some(r=>r.code==="INPUT_CHANGED"))
@@ -401,7 +423,7 @@ async function verify(options,input,apply) {
       }
       request.verification.result=JSON.parse(JSON.stringify(result));
       const checks=record?observations.filter(r=>!result.inputsChanged && r.fresh).map(r=>r.integrity):undefined;
-      valueOf(await options.state.commit(request,[event(checks)],undefined,()=>guard(after)));
+      valueOf(await options.state.commit(request,[event(checks)],undefined,()=>guard(after,afterBinding)));
       return {...request.verification.result,...(result.pendingChecks && {recovery:request})};
     } catch(error) {
       return {...(refusalOf(error)??failure("OUTCOME_UNKNOWN","UNKNOWN")),recovery:request};
