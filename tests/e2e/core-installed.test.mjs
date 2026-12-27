@@ -107,7 +107,20 @@ test("Строгий TypeScript-потребитель видит типы ве�
     import {runCoreCli, type RevisionSource, coreRecoveryKey, type CoreApplication, createPlanStageCore, createCoreClient, type CoreClient, createExtensions, type ExtensionByKind, type ExtensionInput, type CoreOptions, type CoreChange} from "planstage";
     import {type SqliteProjectContext,type SqliteAdoption,sqliteBinding,openSqliteSource,adoptSqliteSource} from "planstage";
     import type {WorkPlan,WorkFacts,SupplierPlan,CIContract} from "planstage";
-    import {rebindLocalRegistry,type LocalRebindResult} from "planstage";
+    import {rebindLocalRegistry,type LocalRebindResult,recoverLocalFinish,type LocalFinishRecoveryOptions,
+      type LocalFinishRecoveryResult,type LocalFinishWitness} from "planstage";
+    declare const witness:LocalFinishWitness;
+    const recoveryOptions:LocalFinishRecoveryOptions={root:".",finishWitness:()=>witness};
+    const localPreview:LocalFinishRecoveryResult=await recoverLocalFinish(recoveryOptions,{mode:"preview"});
+    // @ts-expect-error Свидетельство оператора обязательно.
+    await recoverLocalFinish({root:"."},{mode:"preview"});
+    if(localPreview.status==="READY") {
+      const disposition:"EFFECT_REJECTED"=localPreview.finish;
+      const decision={mode:"apply",digest:localPreview.digest,confirm:true,copiesStopped:true} as const;
+      // @ts-expect-error Нужно подтвердить сохранность исходных файлов.
+      await recoverLocalFinish(recoveryOptions,decision);
+      await recoverLocalFinish(recoveryOptions,{...decision,originalFilesConfirmed:true});
+    }
     const view:LocalRebindResult=rebindLocalRegistry({root:"."},{mode:"preview"});
     if(view.status==="READY") {
       const first:string|undefined=view.plans[0]?.id;

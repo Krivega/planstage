@@ -38,7 +38,7 @@ function storeInputs(root,store,trust) {
   return digest({store,metadata,local,pointers,checkout:trust.checkout});
 }
 
-function scopeFor(options) {
+export function scopeFor(options,action="local-rebind") {
   const {root,project,openSpec,actor,extensions}=options;
   const legacy=migration(options)??extensions?.migration??invalidPolicy(options.policy);
   if(legacy) return legacy;
@@ -55,7 +55,7 @@ function scopeFor(options) {
   const binding=options.projectBinding??{root,store:root,project:parseProjectHeader(raw).project,projectHash};
   if(project!==undefined && project!==binding.project) return failure("PROJECT_BINDING");
   const who=workIdentity(local,{stamp:binding,now:new Date().toISOString(),identitySource:options.identitySource,
-    server:options.identityServer},"local-rebind");
+    server:options.identityServer},action);
   if(who.status!=="READY") return who;
   const context={...options,projectBinding:binding};
   const config=readBoundProject(context,{root,store:openSpec?.store?.path??root,storeId:openSpec?.store?.id});
@@ -71,7 +71,7 @@ function scopeFor(options) {
   const session=digest({identity:who.value,server:local.server,source:local.source,projectHash,storeHash,root});
   return checkAuthority(context,policyHash)??{status:"READY",
     value:{project:binding.project,store:binding.storeId??"main",storeId:binding.storeId,
-      coordination,policyHash,projectHash,storeHash,session}};
+      coordination,policyHash,projectHash,storeHash,session,...(action==="recover" && {binding,operator:who.value})}};
 }
 
 // Обычный bind уже открывает состояние. Здесь сначала сверяем только

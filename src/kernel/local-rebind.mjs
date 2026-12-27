@@ -16,7 +16,7 @@ function owned(path,mode) {
   return info;
 }
 
-function contents(base,name,privateCopy=false) {
+export function contents(base,name,privateCopy=false) {
   const info=owned(safe(base,name),privateCopy?0o600:undefined);
   if(!info.isFile() || info.nlink!==1) throw Error("SOURCE_UNCONFIRMED");
   const raw=read(base,name);
@@ -26,13 +26,13 @@ function contents(base,name,privateCopy=false) {
 
 // В закрытом каталоге сохраняем ровно исходные байты, включая пробелы JSON.
 // Неполная временная копия после сбоя никогда не считается готовой.
-function original(backup) {
+export function original(backup) {
   if(!owned(backup,0o700).isDirectory() || readdirSync(backup).length!==3) throw Error("BACKUP_CONFLICT");
   return {registered:contents(backup,"registered",true),clock:contents(backup,"clock",true),
     "project.json":contents(backup,"project.json",true)};
 }
 
-function preserve(directory,backup,files,guard) {
+export function preserve(directory,backup,files,guard) {
   if(stat(backup)) {syncDirectory(directory);return;}
   const temp=safe(directory,".backup-"+randomUUID());
   mkdirSync(temp,{mode:0o700});
@@ -44,7 +44,7 @@ function preserve(directory,backup,files,guard) {
   syncDirectory(directory);
 }
 
-function publish(base,name,text,guard) {
+export function publish(base,name,text,guard) {
   const filename=".rebind-"+randomUUID(),temp=safe(base,filename);
   durable(temp,text);
   try {

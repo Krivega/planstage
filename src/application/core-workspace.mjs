@@ -1,10 +1,11 @@
 import {lstatSync,readFileSync,readdirSync,realpathSync} from "node:fs";
+import {createHash} from "node:crypto";
 import {hostname} from "node:os";
 import {join} from "node:path";
 import {git,requireRoot} from "../git/snapshot.mjs";
 import {safe,stat} from "../config/roots.mjs";
 import {digest,sha256} from "../kernel/hash.mjs";
-import {requireChange} from "./core-change-files.mjs";
+import {fileIdentity,requireChange} from "./core-change-files.mjs";
 
 const decoder=new TextDecoder("utf8",{fatal:true,ignoreBOM:true});
 export const privatePath=path=>/^\.planstage\/local-core(?:\.registered|\/|$)/.test(path);
@@ -57,13 +58,29 @@ export function resultRows(files,progress) {
 }
 
 export function inspectResult(root,paths,progress) {
-  return snapshot(root,paths,true,new Set(progress),true);
+  return snapshot(root,paths,true,new Set(progress),{details:true});
 }
 
-function snapshot(root,paths,pathsComplete,progress,details=false) {
+// Проверяем Git без status, хуков и фильтров. Сравнение объектов с
+// рабочими байтами обнаруживает и изменения, скрытые флагами индекса.
+export function committedWork(root,paths,progress=[]) {
+  return snapshot(root,paths??[],false,undefined,{committed:true,marks:new Set(progress)});
+}
+
+// Блокировка режима живёт в самом корне. После аварии claim переносит
+// прежний пустой токен в отдельный каталог с тем же именем владельца.
+function modeToken(root,path) {
+  const [dir,name,...rest]=path.split("/");
+  if(!name || rest.length || !/^[0-9a-f]{64}-[0-9]+-[0-9a-f-]{36}$/.test(name)) return false;
+  if(dir!=="planstage-core-mode-lock" && dir!==".abandoned-"+name && !/^\.lock-[0-9a-f-]{36}$/.test(dir)) return false;
+  const file=stat(safe(root,path));
+  return file?.isFile() && file.nlink===1 && file.size===0 && (!process.getuid || file.uid===process.getuid());
+}
+
+function snapshot(root,paths,pathsComplete,progress,{details=false,committed=false,marks}={}) {
   requireChange(root===realpathSync(root),"WORKSPACE_CHANGED");
-  const index=[],working=[],untracked=[],deleted=[];
-  const files=new Set(),tracked=new Set();
+  const index=[],working=[],untracked=[],deleted=[],identities=[];
+  const files=new Set(),tracked=new Set(),objects=new Map();
   const wholeTree=!pathsComplete || !paths.length;
   const includes=path=>!privatePath(path)&&(wholeTree||paths.some(p=>path===p||path.startsWith(p+"/")));
   let head=null,branch=null;
@@ -79,10 +96,24 @@ function snapshot(root,paths,pathsComplete,progress,details=false) {
     branch=ref("symbolic-ref","-q","HEAD");
     head=ref("rev-parse","--verify","--quiet","HEAD^{commit}");
     requireChange(head||branch,"GIT_HEAD");
+    if(committed) {
+      requireChange(head && read("ls-files","-v","-z").split("\0").every(row=>!row || row.startsWith("H ")),"INDEX_CONFLICT");
+      for(const row of read("ls-tree","-rz","--full-tree",head).split("\0")) {
+        if(!row) continue;
+        const at=row.indexOf("\t"),path=row.slice(at+1);
+        const [mode,type,id]=row.slice(0,at).split(" ");
+        requireChange(at>0 && !privatePath(path) && type==="blob" && ["100644","100755"].includes(mode),"INDEX_CONFLICT");
+        objects.set(path,{mode,id});
+      }
+    }
     for(const entry of read("ls-files","--stage","-z").split("\0")) {
       if(!entry) continue;
       const at=entry.indexOf("\t"),path=entry.slice(at+1);
       if(details) requireChange(!paths.some(p=>p.startsWith(path+"/")),"INDEX_CONFLICT");
+      if(committed) {
+        const object=objects.get(path);
+        requireChange(object && entry===object.mode+" "+object.id+" 0\t"+path,"INDEX_CONFLICT");
+      }
       if(!includes(path)) continue;
       requireChange(at>0 && entry.slice(0,at).endsWith(" 0"),"INDEX_CONFLICT",
         "Разрешите конфликт в индексе и повторите сверку: "+path);
@@ -91,7 +122,7 @@ function snapshot(root,paths,pathsComplete,progress,details=false) {
       files.add(path);
     }
     for(const path of read("ls-files","--others","--exclude-standard","-z").split("\0"))
-      if(path && includes(path)) files.add(path);
+      if(path && includes(path) && !(committed && modeToken(root,path))) files.add(path);
   }
   function visit(path) {
     if(privatePath(path) || path===".git") return;
@@ -111,15 +142,31 @@ function snapshot(root,paths,pathsComplete,progress,details=false) {
     if(!info) deleted.push(path);
     else {
       requireChange(info.isFile(),"WORKSPACE_FILE",path);
-      (tracked.has(path)?working:untracked).push([path,info.mode,sha256(readFileSync(file))]);
+      const identity=committed && fileIdentity(lstatSync(file,{bigint:true}));
+      const bytes=readFileSync(file);
+      if(committed) {
+        requireChange(fileIdentity(lstatSync(file,{bigint:true}))===identity,"WORKSPACE_CHANGED");
+        identities.push([path,identity]);
+        const object=objects.get(path);
+        requireChange(object && info.nlink===1 && (info.mode&0o100)===(parseInt(object.mode,8)&0o100) &&
+          createHash(object.id.length===40?"sha1":"sha256").update("blob "+bytes.length+"\0").update(bytes).digest("hex")===object.id,
+          "WORKSPACE_CHANGED");
+      }
+      (tracked.has(path)?working:untracked).push([path,info.mode,sha256(bytes)]);
     }
   }
+  if(committed) requireChange(head && !deleted.length && !untracked.length && tracked.size===objects.size,"WORKSPACE_CHANGED");
   if(progress) {
     const rows=resultRows([...working,...untracked],progress);
     if(details) return {head,index,rows};
     return digest(rows);
   }
-  return {head,branch,index:digest(index),working:digest(working),untracked:digest(untracked),deleted:digest(deleted)};
+  const work={head,branch,index:digest(index),working:digest(working),untracked:digest(untracked),deleted:digest(deleted)};
+  if(!committed) return work;
+  // Та же область и те же исключения, что у unitFingerprint, по байтам
+  // уже сверенного снимка. Повторное чтение могло бы увидеть другие файлы.
+  const scoped=paths.length?working.filter(([path])=>paths.some(p=>path===p||path.startsWith(p+"/"))):working;
+  return {...work,identities:digest(identities),result:digest(resultRows(scoped,marks))};
 }
 
 // Неполная область включает всю копию. Ошибка чтения участвует в том же

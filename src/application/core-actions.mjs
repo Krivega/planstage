@@ -498,7 +498,7 @@ function idleStage(options,lease,view) {
   return options.stageIdle?.(structuredClone(lease),structuredClone(view))===true;
 }
 
-function progressFiles(binding,plan) {
+export function progressFiles(binding,plan) {
   return binding.root===binding.store?plan.tasks.map(t=>"openspec/changes/"+binding.id+"/"+t.sourcePath):[];
 }
 
@@ -538,7 +538,7 @@ function finishMeasurements(options,{plan,events,binding}) {
 
 // Допустимо восстановить только чужую отметку, подтверждённую тем же
 // замыслом. Ручной флажок, включая снятый в исходной копии, требует сверки.
-function finishFiles(work) {
+export function finishFiles(work) {
   const {plan,events,snapshot}=work;
   if(!plan.origin) unwrap(failure("WORKSPACE_UNCONFIRMED","UNKNOWN"));
   const writes=new Set(),marks=[plan.unit];

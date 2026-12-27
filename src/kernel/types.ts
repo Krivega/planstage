@@ -29,6 +29,23 @@ export type LocalRebindResult = {
   previousIdentity:string; identity:string; backup:string;
   plans:{id:string;generation:number;revision:number;status:string}[];
 });
+export interface LocalFinishWitness {
+  version:1; project:string; store:string; id:string; generation:number; revision:number;
+  unit:string; operationId:string; digest:string; root:string; storePath:string; gitDir:string; gitCommonDir:string;
+  head:string; result:string; revoked:false;
+}
+export interface LocalFinishRecoveryOptions extends CoreOptions {
+  finishWitness:()=>LocalFinishWitness;
+}
+export type LocalFinishRecoveryRequest = {mode:"preview"} | {
+  mode:"apply"; digest:string; confirm:true; copiesStopped:true; originalFilesConfirmed:true;
+};
+export type LocalFinishRecoveryResult = LocalRebindResult & ({status:"BLOCKED"|"UNKNOWN"} | {
+  status:"READY"; id:string; generation:number; revision:number; unit:string;
+  operationId:string; phase:"pending"|"writing"; files:"before"; head:string;
+  witnessHash:string; workHash:string; expiresAt:number[]; recovered:boolean;
+  finish:"EFFECT_REJECTED"; rebindRequired:true; resultVersion:number;
+});
 export interface CoreObservationRequest {
   project: string; plan: string; generation: number; revision: string; policyDigest: string;
   now?: string; unit?: string;

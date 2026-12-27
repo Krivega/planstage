@@ -174,6 +174,10 @@ export function claim(directory, {atomicRelease = false, name = "lock"} = {}) {
   const owner = join(temp,token);
   try {
     durable(owner,"");
+    // На POSIX rename заменяет пустой каталог. При атомарном
+    // освобождении пустая блокировка не является штатным состоянием.
+    if(atomicRelease && stat(lock)?.isDirectory() && !readdirSync(lock).length)
+      throw Object.assign(Error("LOCK_UNCONFIRMED"),{code:"EBUSY"});
     try { renameSync(temp,lock); }
     catch (e) {
       if (!stat(lock)?.isDirectory()) throw e;

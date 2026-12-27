@@ -192,7 +192,7 @@ export function changeIntent(proof,graph,files,tasks) {
 // Время изменения метаданных исходного файла обнаруживает даже возврат
 // прежнего текста. Для подготовленного файла оно изменится при rename,
 // поэтому проверяем устойчивую идентичность и отдельно точные байты.
-function fileIdentity(row,prepared) {
+export function fileIdentity(row,prepared=false) {
   requireChange(row.isFile() && row.ino && row.birthtimeNs>0n,"CHANGE_PATH");
   const parts=[row.dev,row.ino,row.birthtimeNs];
   if(!prepared) parts.push(row.ctimeNs);

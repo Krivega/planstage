@@ -1,4 +1,5 @@
-import {checkHistory} from "./rebind-history.mjs";
+import {checkInterruptedFinish} from "./interrupted-finish.mjs";
+import {checkHistory,checkHistoryVersions} from "./rebind-history.mjs";
 import {revisionAfter} from "./lifecycle.mjs";
 import {caseSensitiveRoot} from "./project.mjs";
 import {waitKey} from "./decision/links.mjs";
@@ -526,6 +527,58 @@ export function inspectRebindHistory(envelope,{project,store,storeId,coordinatio
       if(proof) check(proof.storeId===storeId,"OPENSPEC_BINDING");
     }
     return ready({version:state.version,observed:state.registry.observed,plans});
+  } catch(error) {
+    return error instanceof StateError?error.result:failure("JOURNAL_CORRUPT","UNKNOWN");
+  }
+}
+
+// Отказ пишется штатным переходом только на копии. Остальные строки,
+// история выдач и попыток не должны измениться даже при ошибке проверки.
+export function prepareRejectedFinish(envelope,binding,now,reconciledBy) {
+  try {
+    const {state,checksum}=envelope;
+    check(object(state) && checksum===digest(state) && same(envelope,{state,checksum}) &&
+      Number.isSafeInteger(state.version+1),"JOURNAL_CORRUPT","UNKNOWN");
+    const {actor,session,workspace}=reconciledBy;
+    check([actor,session,workspace].every(text) && same(reconciledBy,{actor,session,workspace}),"IDENTITY_REQUIRED");
+    const pending=Object.entries(state.plan).filter(([,row])=>row.phase!=="done");
+    check(pending.length===1 && pending[0][1].phase==="pending" &&
+      Object.values(state.lease).every(row=>row.phase==="done"),"RECOVERY_REQUIRED","UNKNOWN");
+    const [key,row]=pending[0];
+    const {request,events,fingerprint}=row;
+    const {operationId,digest:confirmation,expected,confirmedExpected,effect,projectVersion}=request;
+    checkHistoryVersions(state);
+    check(opId(operationId) && hash(confirmation) && key===operationKey(expected,operationId,"plan") &&
+      checkedOperation(state,{...request,expected:confirmedExpected??expected})===row,"JOURNAL_CORRUPT","UNKNOWN");
+    check(events[0].type==="finish" && effect.external===false && [undefined,"writing"].includes(row.localPhase),
+      "OUTCOME_UNKNOWN","UNKNOWN");
+    // После соседнего finish прежний просмотр может быть невоспроизводим.
+    // Более поздняя запись могла быть штатной, но её исход здесь не доказываем.
+    const recordedVersion=projectVersion+(row.localPhase===undefined?1:2);
+    check(Number.isSafeInteger(projectVersion) && projectVersion>0 && recordedVersion<=state.version &&
+      Number.isSafeInteger(confirmedExpected?.stateVersion) && confirmedExpected.stateVersion>0 &&
+      confirmedExpected.stateVersion<=expected.stateVersion &&
+      same({...confirmedExpected,stateVersion:expected.stateVersion},expected),"JOURNAL_CORRUPT","UNKNOWN");
+    check(confirmedExpected.stateVersion===expected.stateVersion && recordedVersion===state.version,
+      "RECOVERY_UNCONFIRMED","UNKNOWN");
+    const saved=snapshot(state,effect.snapshot);
+    const latest=state.changes[expected.id].events.findLast(event=>["activate","revise"].includes(event.type));
+    checkInterruptedFinish(state,row,saved,snapshot(state,latest.snapshot));
+    const proof={status:"BLOCKED",operationId,digest:confirmation,sha256:effect.snapshot.sha256,reconciledBy};
+    const next=structuredClone(state);
+    const prior=next.plan[key];
+    const outcome=transition(next,prior.request,prior.events,false,structuredClone(proof),now);
+    next.version++;
+    const rejected=failure("EFFECT_REJECTED");
+    const result={version:1,operationId,digest:confirmation,stamp:expected,...rejected};
+    const completed={phase:"done",stamp:expected,request,events,fingerprint,proof,result};
+    check(same(outcome,rejected) && same(next,{...state,version:state.version+1,plan:{...state.plan,[key]:completed}}),
+      "JOURNAL_CORRUPT","UNKNOWN");
+    const candidate={state:next,checksum:digest(next)};
+    const history=inspectRebindHistory(candidate,binding,now);
+    if(history.status!=="READY") return history;
+    const {plans,observed}=history.value;
+    return ready({envelope:candidate,row,saved,version:state.version,observed,plans});
   } catch(error) {
     return error instanceof StateError?error.result:failure("JOURNAL_CORRUPT","UNKNOWN");
   }

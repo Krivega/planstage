@@ -158,7 +158,7 @@ function checkLeases(state,{validateEvents,verifyFiles}) {
     valid(entry.action!=="release" && same(entry,latest.get(entry.leaseId)));
   for(const [key,{fingerprint,value}] of Object.entries(registry.changes))
     valid(hash(key) && hash(fingerprint) && hash(value.policyHash) && positive(value.policyRevision) &&
-      value.policyRevision<=state.policyRevision && positive(value.version) && value.version<=state.version &&
+      value.policyRevision<=state.policyRevision && positive(value.version) &&
       positive(value.protection) && value.protection<=registry.protection);
 }
 
@@ -208,16 +208,22 @@ function checkAttempts(state) {
   }
 }
 
-export function checkHistory(state,context) {
-  const {checkedPlan,checkedOperation,verifyFiles,snapshot}=context;
-  valid(positive(state.version) && positive(state.policyRevision) &&
-    [state.data,state.snapshots,state.changes,state.plan,state.registrations,state.lease,state.registry.changes].every(object) &&
-    (state.ci===undefined || object(state.ci)) && Array.isArray(state.registry.verifications??[]));
+export function checkHistoryVersions(state) {
   // Каждый из этих ключей занял отдельную запись. Дополнительные
   // версии остаются у снимков и промежуточных шагов операций.
   const journals=[state.registrations,state.plan,state.lease,state.ci??{},state.registry.changes];
   valid(state.version>=journals.reduce((count,journal)=>count+Object.keys(journal).length,0) &&
     state.registry.version<=state.version && state.policyRevision<=state.version+1);
+  for(const {value} of Object.values(state.registry.changes)) valid(value.version<=state.version);
+  for(const {result} of Object.values(state.ci??{})) valid(result.version<=state.version);
+}
+
+export function checkHistory(state,context) {
+  const {checkedPlan,checkedOperation,verifyFiles,snapshot}=context;
+  valid(positive(state.version) && positive(state.policyRevision) &&
+    [state.data,state.snapshots,state.changes,state.plan,state.registrations,state.lease,state.registry.changes].every(object) &&
+    (state.ci===undefined || object(state.ci)) && Array.isArray(state.registry.verifications??[]));
+  checkHistoryVersions(state);
   for(const [sha256,saved] of Object.entries(state.snapshots))
     valid(digest(saved)===sha256 && [saved.before,saved.after,saved.choice].every(object));
   const {project,store}=state;
@@ -254,7 +260,7 @@ export function checkHistory(state,context) {
   for(const row of Object.values(state.ci??{})) {
     const {request:{binding,expected,expectedVersion,operationId,digest:hash},result,stamp}=row;
     valid(hash===digest({binding,expected,expectedVersion,operationId}) &&
-      same(result,{binding,stamp,version:expectedVersion+1}) && result.version<=state.version);
+      same(result,{binding,stamp,version:expectedVersion+1}));
     generations.get(waitKey(stamp)).rows.push(row);
   }
   for(const row of Object.values(state.lease)) generations.get(waitKey(row.stamp)).rows.push(row);
