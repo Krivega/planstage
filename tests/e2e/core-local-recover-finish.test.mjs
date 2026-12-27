@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {spawnSync} from "node:child_process";
-import {cpSync,existsSync,readFileSync,renameSync,symlinkSync,unlinkSync,writeFileSync} from "node:fs";
+import {cpSync,existsSync,mkdirSync,readFileSync,readlinkSync,renameSync,symlinkSync,unlinkSync,writeFileSync} from "node:fs";
 import {join} from "node:path";
 import {digest,sha256} from "../../src/kernel/hash.mjs";
 import {call,ready,snapshot} from "../helpers/core-public.mjs";
@@ -98,6 +98,38 @@ test("Прерванный writing завершается отказом, раб
   assert.equal(events.length,1);
   assert.notEqual(events[0].operationId,key.operationId);
   code(await client.recover(key),"EFFECT_REJECTED");
+});
+
+test("В связанном дереве ссылка вне задачи сверяется с Git без перехода к каталогу",async t=>{
+  const name=".claude/skills",target="../.agents/skills";
+  const {root,preview,apply,bytes,git,path,original}=await interruptedFinish(t,{linked:true,beforeCommit({root,put,git}) {
+    put(".agents/skills/example.md","Example\n");
+    mkdirSync(join(root,".claude"));
+    symlinkSync(target,join(root,name),"dir");
+    git("add","-f",name,".agents/skills/example.md");
+  }});
+  const link=join(root,name),before=bytes();
+  assert.match(git("ls-tree","HEAD",name),/^120000 blob /);
+  const view=ready(await preview());
+  // Тот же каталог по иному пути и обычный файл с байтами объекта Git
+  // не эквивалентны сохранённой ссылке.
+  for(const replace of [()=>symlinkSync("../.agents/./skills",link,"dir"),()=>writeFileSync(link,target)]) {
+    unlinkSync(link);
+    replace();
+    refused(await preview());
+    refused(await apply(view));
+    assert.deepEqual(bytes(),before);
+    assert.equal(existsSync(view.backup),false);
+  }
+  unlinkSync(link);
+  symlinkSync(target,link,"dir");
+  refused(await apply(view)); // Новая физическая ссылка требует нового просмотра.
+  assert.deepEqual(bytes(),before);
+  const result=ready(await apply(ready(await preview())));
+  assert.equal(result.finish,"EFFECT_REJECTED");
+  assert.equal(result.recovered,true);
+  assert.equal(readlinkSync(link),target);
+  assert.equal(readFileSync(join(root,path,"tasks.md"),"utf8"),original);
 });
 
 test("Установленный CLI требует подтверждение именно просмотренной операции до подготовки замен",async t=>{

@@ -126,3 +126,25 @@ test("Снимок сверяет Git без доверия к флагам и �
   git("reset","--quiet","HEAD","--","source");
   assert.throws(()=>committedWork(root,["source"]));
 });
+
+test("Снимок читает только байты ссылки вне полной области и исключает пересечения",async t=>{
+  const {committedWork}=await import("../../dist/application/core-workspace.mjs");
+  const {execFileSync}=await import("node:child_process");
+  const root=fs.realpathSync(fs.mkdtempSync(join(tmpdir(),"link-work-")));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const git=(...args)=>execFileSync("git",args,{cwd:root});
+  git("init","-q");
+  fs.writeFileSync(join(root,"source"),"work");
+  fs.mkdirSync(join(root,"other"));
+  const link="other/link";
+  fs.symlinkSync("link",join(root,link)); // Разыменование зациклится.
+  git("add","source",link);
+  git("-c","user.name=t","-c","user.email=t@example.org","commit","-qm","link");
+  assert.ok(committedWork(root,["source"]).head);
+  for(const scope of [[],[link],["other"],[link+"/child"]])
+    assert.throws(()=>committedWork(root,scope));
+  assert.throws(()=>committedWork(root,["source"],[link]));
+  fs.renameSync(join(root,"other"),join(root,"moved"));
+  fs.symlinkSync("moved",join(root,"other"));
+  assert.throws(()=>committedWork(root,["source"]),/Символическая ссылка/);
+});

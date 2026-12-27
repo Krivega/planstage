@@ -10,7 +10,7 @@ export const confirmation=digest=>({mode:"apply",digest,confirm:true,copiesStopp
 
 // Реальная запись через установленную библиотеку. Теряем ответ после
 // публикации конкретной версии журнала, до первой замены в OpenSpec.
-export async function interruptedFinish(t,{phase="writing",expired=true,multi=false,linked=false,authorize}={}) {
+export async function interruptedFinish(t,{phase="writing",expired=true,multi=false,linked=false,authorize,beforeCommit}={}) {
   const f=await clones(t,{registry:"local",exclusivity:"task"});
   const {root,git,commit,put,id,unit,request,pkg,env}=f;
   if(authorize) f.options.extensions=pkg.createExtensions({
@@ -58,6 +58,7 @@ export async function interruptedFinish(t,{phase="writing",expired=true,multi=fa
   const {lease}=await call(api,{action:"claim",id,unit,expected:start});
   const begun=await call(api,{action:"begin",id,unit,expected:start});
   put("src/a","first change\n");
+  beforeCommit?.(f);
   git("add","openspec","src/a");
   commit("-qm","Save work before finish");
   const sibling=join(env.HOME,"sibling");

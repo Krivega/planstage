@@ -1,9 +1,9 @@
-import {lstatSync,readFileSync,readdirSync,realpathSync} from "node:fs";
+import {lstatSync,readFileSync,readdirSync,readlinkSync,realpathSync} from "node:fs";
 import {createHash} from "node:crypto";
 import {hostname} from "node:os";
 import {join} from "node:path";
 import {git,requireRoot} from "../git/snapshot.mjs";
-import {safe,stat} from "../config/roots.mjs";
+import {pathParts,safe,stat} from "../config/roots.mjs";
 import {digest,sha256} from "../kernel/hash.mjs";
 import {fileIdentity,requireChange} from "./core-change-files.mjs";
 
@@ -77,6 +77,23 @@ function modeToken(root,path) {
   return file?.isFile() && file.nlink===1 && file.size===0 && (!process.getuid || file.uid===process.getuid());
 }
 
+// Только при сверке всего коммита: ссылка вне области результата —
+// самостоятельный объект Git. Не разрешаем её ни в одном родителе.
+function outsideScope(path,paths,marks) {
+  return paths.length>0 && [...paths,...marks].every(other=>
+    path!==other && !path.startsWith(other+"/") && !other.startsWith(path+"/"));
+}
+
+function linkPath(root,path) {
+  const parts=pathParts(path),name=parts.pop();
+  return join(parts.length?safe(root,parts.join("/")):root,name);
+}
+
+function linkIdentity(row) {
+  requireChange(row.isSymbolicLink() && row.nlink===1n && row.ino && row.birthtimeNs>0n,"WORKSPACE_CHANGED");
+  return digest([row.dev,row.ino,row.birthtimeNs,row.ctimeNs].map(String));
+}
+
 function snapshot(root,paths,pathsComplete,progress,{details=false,committed=false,marks}={}) {
   requireChange(root===realpathSync(root),"WORKSPACE_CHANGED");
   const index=[],working=[],untracked=[],deleted=[],identities=[];
@@ -102,7 +119,9 @@ function snapshot(root,paths,pathsComplete,progress,{details=false,committed=fal
         if(!row) continue;
         const at=row.indexOf("\t"),path=row.slice(at+1);
         const [mode,type,id]=row.slice(0,at).split(" ");
-        requireChange(at>0 && !privatePath(path) && type==="blob" && ["100644","100755"].includes(mode),"INDEX_CONFLICT");
+        const allowed=["100644","100755"].includes(mode) ||
+          mode==="120000" && outsideScope(path,paths,marks);
+        requireChange(at>0 && !privatePath(path) && type==="blob" && allowed,"INDEX_CONFLICT");
         objects.set(path,{mode,id});
       }
     }
@@ -138,17 +157,18 @@ function snapshot(root,paths,pathsComplete,progress,{details=false,committed=fal
   const explicit=!marker && wholeTree?readdirSync(root):paths;
   for(const path of explicit) visit(path);
   for(const path of [...files].sort()) {
-    const file=safe(root,path),info=stat(file);
+    const object=objects.get(path),link=object?.mode==="120000";
+    const file=link?linkPath(root,path):safe(root,path),info=stat(file);
     if(!info) deleted.push(path);
     else {
-      requireChange(info.isFile(),"WORKSPACE_FILE",path);
-      const identity=committed && fileIdentity(lstatSync(file,{bigint:true}));
-      const bytes=readFileSync(file);
+      requireChange(link?info.isSymbolicLink():info.isFile(),"WORKSPACE_FILE",path);
+      const identify=link?linkIdentity:fileIdentity;
+      const identity=committed && identify(lstatSync(file,{bigint:true}));
+      const bytes=link?readlinkSync(file,{encoding:"buffer"}):readFileSync(file);
       if(committed) {
-        requireChange(fileIdentity(lstatSync(file,{bigint:true}))===identity,"WORKSPACE_CHANGED");
+        requireChange(identify(lstatSync(file,{bigint:true}))===identity,"WORKSPACE_CHANGED");
         identities.push([path,identity]);
-        const object=objects.get(path);
-        requireChange(object && info.nlink===1 && (info.mode&0o100)===(parseInt(object.mode,8)&0o100) &&
+        requireChange(object && info.nlink===1 && (link || (info.mode&0o100)===(parseInt(object.mode,8)&0o100)) &&
           createHash(object.id.length===40?"sha1":"sha256").update("blob "+bytes.length+"\0").update(bytes).digest("hex")===object.id,
           "WORKSPACE_CHANGED");
       }
