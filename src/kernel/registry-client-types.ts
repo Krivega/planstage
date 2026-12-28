@@ -1,0 +1,132 @@
+import type { Stamp, Key } from "./types.js";
+
+export type RegistryClientPin = {
+  from: string; sha256: string; version: 1; name: string; revision: number;
+};
+
+export type RegistryClientPolicy = {
+  version: 1; revision: number; project: string; store: string;
+  settingsVersion: 4; coreVersions: string[]; registry: "local"; exclusivity: "task";
+  projectHash: string; policyHash: string;
+  delivery: { target: string; server: string } & (
+    | { strategy: "stage"; dependency: "delivered"; stageDependency: "delivered" }
+    | { strategy: "plan" | "group" | "incremental" | "manual";
+        dependency: "delivered" | "done"; stageDependency: "delivered" | "done" }
+  );
+};
+
+export type RegistryClientProfile = Pick<RegistryClientPin, "version" | "name" | "revision"> & {
+  protocol: 1; expiresAt: number; sourceId: string; serviceRevision: string;
+  policy: RegistryClientPolicy;
+  loginOrigin: string; registryOrigin: string; ca: string; clientCa: string;
+  identity: {
+    server: string; project: number; authorizationUrl: string; redirectUri: string;
+    clientId: string; scope: "read_user"; context: string; certificatePrefix: string;
+    maxLifetimeSeconds: number;
+  };
+  conventions: { prefix?: string; owner?: "decimal" | "text" };
+  writes?: { ids: string[]; actions: RegistryClientCommand["action"][] };
+};
+
+export type RegistryClientLoginProof = { state: string; csr: string; code: string; verifier: string };
+export type RegistryClientIdentity = { userId: number; workspace: string; session: string };
+type Reason = { code: string };
+export type RegistryClientResult<T> =
+  | { status: "READY"; value: T }
+  | { status: "BLOCKED" | "UNKNOWN"; reasons: Reason[] };
+
+type SharedKey = Key & { kind: "shared"; sourceId: string };
+type OperationRef = { operationId: string; digest: string };
+type Fence = { unit: string; leaseId: string; leaseGeneration: number };
+type Subjects = {
+  activate: string;
+  revise: string;
+  claim: { unit: string };
+  begin: Fence & { branch: string; head: string; materials: string };
+  renew: Fence;
+  release: Fence;
+  finish: Fence & { sha: string };
+  recover: { operationId: string };
+  verify: { mode: "final"; publication?: OperationRef };
+  complete: { verification: string };
+};
+type Existing = { [A in keyof Subjects]: {
+  action: A; key: SharedKey; subject: Subjects[A]; expected: Stamp;
+} }[keyof Subjects];
+export type RegistryClientCommand = Existing | {
+  action: "attach"; key: Pick<SharedKey, "kind" | "id">; subject: string; expected?: never;
+};
+
+type Approval<C extends RegistryClientCommand> = C extends RegistryClientCommand ?
+  OperationRef & { command: C } & (
+    C["action"] extends "begin" | "finish" | "recover" ? { confirmation: OperationRef & { expected: Stamp } } :
+    C["action"] extends "complete" ? { confirmation: { archiveHash: string } } :
+    { confirmation?: never }
+  ) : never;
+export type RegistryClientApproval = Approval<RegistryClientCommand>;
+
+type Recipient = OperationRef & { sourceId: string; audience: string };
+export type RegistryClientSummary = Recipient & {
+  visibility: "summary"; action: RegistryClientCommand["action"]; status: "READY";
+};
+
+// Решение S-08 проверяется по сохранённому намерению отдельно от квитанции.
+type Intent<C extends RegistryClientCommand> = C extends RegistryClientCommand ?
+  Recipient & { owner: number } & Pick<C, "action" | "key" | "expected"> : never;
+export type RegistryClientReconciliation =
+  | (Intent<RegistryClientCommand> & (
+    { decision: "confirmed"; evidence: string } |
+    { decision: "noEffect"; revoked: true; inactive: true; evidence: string }
+  ))
+  | (Intent<Extract<Existing, {action:"complete"}>> & {
+    decision: "verificationRequired"; phase: "published"; target: string; evidence: string;
+  });
+
+type Publication = { unit: string; operationId: string; author: number } & (
+  { state: "confirmed"; publisher: number; head: string } |
+  { state: "pending"; message: string } | { state: "unknown" }
+);
+type Row = {
+  key: Key & { kind: "local" | "shared"; sourceId: string };
+  state: "draft" | "active" | "preparing" | "completed" | "cancelled" | "superseded";
+  archived: boolean; leases: { unit: string; owner: string; expiresAt: number }[];
+  history?: { type: string; subject: string; actor: string }[];
+  stamp?: Stamp; publication?: Publication;
+};
+
+export type RegistryClientSection = { readAt: string; reasons: Reason[] } & (
+  | { status: "READY"; rows: (Row & { nextAction: "history" })[] }
+  | { status: "UNKNOWN" | "BLOCKED"; rows?: never; occupancy?: "UNKNOWN" }
+  | { status: "UNKNOWN"; stale: true; asOf: string; occupancy: "UNKNOWN";
+      rows: (Row & { nextAction?: never })[] }
+);
+export type RegistryClientList = {
+  status: "READY" | "BLOCKED" | "UNKNOWN"; partial: boolean; reasons: Reason[];
+} & ({ local: RegistryClientSection; shared?: RegistryClientSection } |
+     { shared: RegistryClientSection; local?: RegistryClientSection });
+
+type Route = "/login/begin" | "/login/confirm" | "/login/logout" | "/v1/plans" |
+  "/v1/preview" | "/v1/apply" | `/v2/operations/${string}`;
+type Snapshot = { generation: number; bytes: Uint8Array };
+export type RegistryClientOptions = {
+  root?: string;
+  local: {
+    readLocal(root: string, policy: RegistryClientPolicy): Promise<RegistryClientSection>;
+    checkLocalId(root: string, policy: RegistryClientPolicy, id: string): Promise<"free" | "occupied" | "unknown">;
+  };
+  clock: { now(): number; monotonic(): number };
+  storage: {
+    snapshot(name: string): Promise<RegistryClientResult<Snapshot>>;
+    update(name: string, expectedGeneration: number, change: (bytes: Uint8Array) => Uint8Array):
+      Promise<RegistryClientResult<Snapshot>>;
+  };
+  onLocal?: (section: RegistryClientSection) => void;
+} & ({
+  profile: string;
+  transport: {
+    request(profile: RegistryClientProfile, route: Route, payload: Uint8Array | undefined,
+      limits: { timeoutMs: number; maxBytes: number }, signal: AbortSignal):
+      Promise<{ statusCode: number; bytes: Uint8Array }>;
+  };
+  browser: { open(loopbackUrl: string, signal: AbortSignal): Promise<void> };
+} | { profile?: never; transport?: never; browser?: never });

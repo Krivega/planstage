@@ -23,6 +23,7 @@
     "dist/kernel/**/*.{mjs,d.mts}",
     "dist/kernel/types.{js,d.ts}",
     "dist/kernel/extension-types.{js,d.ts}",
+    "dist/kernel/registry-client-types.{js,d.ts}",
     "dist/{application,cli}/core.{mjs,d.mts}",
     "dist/application/core-*.{mjs,d.mts}",
     "skills/planstage/SKILL.md",
