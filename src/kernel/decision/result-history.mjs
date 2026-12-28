@@ -58,9 +58,15 @@ function conditions(event,snapshots,unit,mark) {
 }
 
 export function resultHistory(events,stamp,unit,tasks,snapshots) {
+  return history(events,stamp,unit,tasks,()=>snapshots);
+}
+
+function history(events,stamp,unit,tasks,loadSnapshots) {
   try {
     const {source,begin,finish,changes}=chain(events,unit);
-    for(const event of [source,begin,finish,...changes]) checkedEvent(event,stamp);
+    const rows=[source,begin,finish,...changes];
+    for(const event of rows) checkedEvent(event,stamp);
+    const snapshots=loadSnapshots(rows);
     const task=one(tasks.filter(t=>t.unitId===unit));
     check(task.done===true && taskMark(task)===finish.mark && hash(finish.result) &&
       confirmedFinish(events,finish,finish.expected) && source.expected.stateVersion<begin.expected.stateVersion);
@@ -91,20 +97,20 @@ export function resultHistory(events,stamp,unit,tasks,snapshots) {
 // После записи соседа finish применяется на новой версии, а ключ операции
 // остаётся привязан к исходному просмотру. Отступать разрешено только
 // по непрерывной цепочке подтверждённых соседних завершений той же редакции.
-async function checkOperation(state,events,event) {
+function checkOperation(journal,events,event) {
   const {expected,operationId}=event;
-  const outcome=await state.outcome(expected,operationId);
-  check(outcome.status==="READY" && outcome.value.status==="READY");
+  const outcome=journal.outcome(expected,operationId);
+  check(outcome.status==="READY");
   let candidate=expected,limit=events.indexOf(event);
   for(;;) {
-    const row=await state.operation({expected:candidate,operationId,digest:outcome.value.digest});
-    if(row.status==="READY") {
-      const {phase,request}=row.value;
+    const row=journal.operation({expected:candidate,operationId,digest:outcome.digest});
+    if(row!==null) {
+      const {phase,request}=row;
       check(phase==="done" && same(request.expected,expected) &&
-        same(request.confirmedExpected??request.expected,candidate) && same(appliedEvents(row.value)[0],event));
+        same(request.confirmedExpected??request.expected,candidate) && same(appliedEvents(row)[0],event));
       return;
     }
-    check(event.type==="finish" && row.reasons[0].code==="OPERATION_CONFLICT");
+    check(event.type==="finish");
     candidate={...candidate,stateVersion:candidate.stateVersion-1};
     const neighbour=one(events.slice(0,limit).filter(e=>e.type==="finish" && e.expected.stateVersion===candidate.stateVersion));
     checkedEvent(neighbour,expected);
@@ -113,22 +119,24 @@ async function checkOperation(state,events,event) {
   }
 }
 
-// inspect даёт события плана. Дополнительно сверяем их с завершёнными
-// операциями журнала и читаем только снимки нужного отрезка истории.
+// Клиент вызывает проверку внутри одного чтения журнала. За пределы
+// этого чтения выходят только подтверждённое завершение и хеши редакций.
+export const localHistory=Symbol("localHistory");
+export function confirmedHistory(events,stamp,unit,tasks,journal) {
+  return history(events,stamp,unit,tasks,rows=>{
+    const snapshots=new Map();
+    for(const event of rows) {
+      checkOperation(journal,events,event);
+      if(revision(event)) snapshots.set(event.snapshot.sha256,journal.snapshot(event.snapshot));
+    }
+    return snapshots;
+  });
+}
+
 export async function readResultHistory(state,{events,plan},unit) {
   try {
     check(plan.status==="active");
-    const {source,begin,finish,changes}=chain(events,unit);
-    const snapshots=new Map();
-    for(const event of [source,begin,finish,...changes]) {
-      await checkOperation(state,events,event);
-      if(revision(event)) {
-        const {snapshot}=event;
-        const saved=await state.snapshot(snapshot);
-        check(saved.status==="READY");
-        snapshots.set(snapshot.sha256,saved.value);
-      }
-    }
-    return resultHistory(events,plan.stamp,unit,plan.tasks,snapshots);
+    const result=await state[localHistory](events,plan.stamp,unit,plan.tasks);
+    return result.status==="READY"?result.value:unknown();
   } catch {return unknown();}
 }

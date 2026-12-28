@@ -1,8 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import {createHash} from "node:crypto";
 import {join} from "node:path";
 import {execFileSync} from "node:child_process";
-import {realpathSync,existsSync,readFileSync,rmSync,writeFileSync} from "node:fs";
+import {realpathSync,existsSync,readFileSync,rmSync,statSync,utimesSync,writeFileSync} from "node:fs";
 import {temp,emptyProject} from "../helpers/packed.mjs";
 import {installedModule} from "../helpers/openspec.mjs";
 
@@ -350,4 +351,79 @@ test("07. При занятой локальной блокировке повт
     assert.equal(refused.reasons[0].code,"STALE_PREVIEW");
     assert.deepEqual(value(await a.read(stamp)),stamp);
   } finally {unlock();}
+});
+
+test("личный журнал повторно использует сумму только для того же текста у того же клиента",async t=>{
+  const {a,client,digest,localRevisionSource,f}=await setup();
+  const policy=digest("initial");
+  const {file}=localRevisionSource(f.cwd);
+  const marker={journalProbe:{id:"first"}};
+  value(await a.setPolicy(0,policy,marker));
+  const proto=Object.getPrototypeOf(createHash("sha256"));
+  const {update}=proto;
+  let hashes=0;
+  t.mock.method(proto,"update",function(input,...rest) {
+    if(typeof input==="string" && input.includes('"journalProbe"') && input.includes('"registryDigest"')) hashes++;
+    return update.call(this,input,...rest);
+  });
+
+  value(await a.project()).data.journalProbe.id="mutated";
+  assert.deepEqual(value(await a.project()).data,marker);
+  value(await a.registry({}).read());
+  assert.equal(hashes,1);
+  value(await client().project());
+  assert.equal(hashes,2);
+  const raw=readFileSync(file,"utf8");
+  writeFileSync(file,raw+" ");
+  assert.deepEqual(value(await a.project()).data,marker);
+  assert.equal(hashes,3);
+  value(await a.setPolicy(1,policy,{updated:true}));
+  assert.equal(hashes,3);
+});
+
+test("подмена при прежних сумме, размере и времени не проходит повторную проверку",async()=>{
+  const {a,client,digest,localRevisionSource,f}=await setup();
+  const {file,read}=localRevisionSource(f.cwd);
+  value(await a.setPolicy(0,digest("initial"),{id:"first"}));
+  const time=new Date(1700000000000);
+  utimesSync(file,time,time);
+  const before=statSync(file),raw=readFileSync(file,"utf8");
+  const envelope=read();
+  const external=client({source:{read:()=>envelope}});
+  value(await external.project()).data.id="mutated";
+  assert.equal(envelope.state.data.id,"first");
+  value(await a.project());
+  writeFileSync(file,raw.replace("first","other"));
+  utimesSync(file,time,time);
+  const after=statSync(file);
+  assert.deepEqual([after.size,after.mtimeMs],[before.size,before.mtimeMs]);
+  envelope.state.data.id="other";
+  for(const c of [a,external]) assert.equal((await c.project()).reasons[0].code,"JOURNAL_CORRUPT");
+  envelope.state.registry.version++;
+  envelope.checksum=digest(envelope.state);
+  writeFileSync(file,JSON.stringify(envelope));
+  for(let i=0;i<2;i++) assert.equal((await a.project()).reasons[0].code,"REGISTRY_INCOMPLETE");
+});
+
+test("локальная запись перечитывает текущий журнал под блокировкой и перед заменой",async()=>{
+  const {a,localRevisionSource,f,digest}=await setup();
+  value(await a.setPolicy(0,digest("initial"),{id:"first"}));
+  const source=localRevisionSource(f.cwd);
+  const previous=source.read(),expected=previous.checksum;
+  const raw=readFileSync(source.file,"utf8"),changed=raw.replace("first","other");
+  assert.equal(source.compareAndSwapTimed(expected,()=>null),true);
+  writeFileSync(source.file,changed);
+  assert.throws(()=>source.compareAndSwapTimed(expected,()=>assert.fail()),/JOURNAL_CORRUPT/);
+  writeFileSync(source.file,raw);
+  assert.throws(()=>source.compareAndSwapTimed(expected,()=>{
+    writeFileSync(source.file,changed);
+    return previous;
+  }),/JOURNAL_CHANGED/);
+  assert.equal(readFileSync(source.file,"utf8"),changed);
+  writeFileSync(source.file,raw);
+  assert.equal(source.compareAndSwapTimed(expected,()=>{
+    writeFileSync(source.file,raw+" ");
+    return JSON.parse(changed);
+  }),true);
+  assert.throws(()=>source.compareAndSwapTimed(expected,()=>assert.fail()),/JOURNAL_CORRUPT/);
 });

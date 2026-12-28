@@ -1,4 +1,5 @@
-import {git,requireRoot} from "../git/snapshot.mjs";
+import {realpathSync} from "node:fs";
+import {git} from "../git/snapshot.mjs";
 import {safe,pathParts} from "../config/roots.mjs";
 import {digest,sha256,failure} from "../kernel/hash.mjs";
 import {inspectResult,privatePath,resultRows} from "./core-workspace.mjs";
@@ -11,8 +12,12 @@ function check(ok) {
 }
 
 export function resultHead(root) {
-  requireRoot(root,true);
-  const [head,tree]=read(root,"rev-parse","HEAD^{commit}","HEAD^{tree}").trim().split("\n");
+  const values=read(root,"rev-parse","--is-bare-repository","--show-toplevel",
+    "HEAD^{commit}","HEAD^{tree}").split("\n");
+  check(values.pop()==="");
+  const tree=values.pop(),head=values.pop();
+  // Имя каталога между флагом и двумя SHA может содержать перевод строки.
+  check(values.shift()==="false" && realpathSync(values.join("\n"))===realpathSync(root));
   check(oid(head) && oid(tree));
   return {head,tree};
 }
@@ -37,7 +42,6 @@ function blobs(root,ids) {
 }
 
 function contents(root,commit,paths) {
-  check(oid(commit) && read(root,"rev-parse","--verify",commit+"^{commit}").trim()===commit);
   const files=new Map();
   for(const row of read(root,"ls-tree","-rz","--full-tree",commit).split("\0")) {
     if(!row) continue;
@@ -71,9 +75,13 @@ export function resultFiles(root,paths,progress,delivery,finish) {
       safe(root,path);
     }
     const {head,tree}=resultHead(root);
-    check(read(root,"rev-parse","--is-shallow-repository").trim()==="false");
     const commits=[input,output,targetHead,head],snapshots=new Map();
-    for(const id of new Set(commits)) snapshots.set(id,contents(root,id,paths));
+    const ids=[...new Set(commits)];
+    check(ids.every(oid));
+    // Git может пропустить неизвестный объект. Обязателен весь ответ в том же порядке.
+    check(read(root,"rev-parse","--revs-only","--is-shallow-repository","--end-of-options",
+      ...ids.map(id=>id+"^{commit}"))===["false",...ids,""].join("\n"));
+    for(const id of ids) snapshots.set(id,contents(root,id,paths));
     for(const [a,b] of [[output,targetHead],[targetHead,head]])
       if(a!==b) read(root,"merge-base","--is-ancestor",a,b);
     const local=inspectResult(root,paths,progress);

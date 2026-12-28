@@ -2,6 +2,7 @@ import {checkInterruptedFinish} from "./interrupted-finish.mjs";
 import {checkHistory,checkHistoryVersions} from "./rebind-history.mjs";
 import {revisionAfter} from "./lifecycle.mjs";
 import {caseSensitiveRoot} from "./project.mjs";
+import {confirmedHistory,localHistory} from "./decision/result-history.mjs";
 import {waitKey} from "./decision/links.mjs";
 import {leaseScope} from "./decision/reservation.mjs";
 import {overlappingPaths,publicationIdentity} from "./recovery.mjs";
@@ -482,6 +483,13 @@ function transition(state,request,events,start,proof,now,context) {
   return status==="READY"?stamp:failure("EFFECT_REJECTED");
 }
 
+function lookupOutcome(state,key,id,domain) {
+  check(["plan","lease"].includes(domain) && opId(id));
+  const row=state[domain][operationKey(key,id,domain)];
+  check(row?.phase==="done",row?"OUTCOME_UNKNOWN":"OPERATION_NOT_FOUND","UNKNOWN");
+  return row.result;
+}
+
 function checkedOperation(state,input) {
   const row=journalOperation(state,input,check);
   validateEvents(row.request,row.events);
@@ -635,10 +643,13 @@ function clientFor(options,bound) {
     }
     async function process(backend) {
       for(let attempt=0;attempt<4;attempt++) {
-        const raw=await backend.read();
-        if(raw!==null) check(object(raw?.state) && raw.checksum===digest(raw.state),"JOURNAL_CORRUPT","UNKNOWN");
+        // Только собственный локальный источник возвращает свежий разбор
+        // файла. Переданный клиентом источник всегда сверяем и изолируем.
+        const raw=await (required?backend.read():backend.readVerified(check));
+        if(required && raw!==null) check(object(raw?.state) && raw.checksum===digest(raw.state),"JOURNAL_CORRUPT","UNKNOWN");
         const state=raw===null?{format:1,project,store,version:0,policyRevision:1,policyHash,
-          registry:initialRegistry(coordination,check),data:{},snapshots:{},changes:{},registrations:{},plan:{},lease:{}}:structuredClone(raw.state);
+          registry:initialRegistry(coordination,check),data:{},snapshots:{},changes:{},registrations:{},plan:{},lease:{}}
+          :required?structuredClone(raw.state):raw.state;
         check(state.format===1 && project===state.project && store===state.store,"INVALID_BINDING");
         check(state.policyHash===policyHash,"POLICY_CHANGED");
         checkRegistry(state,coordination,check);
@@ -959,6 +970,23 @@ function clientFor(options,bound) {
       check(!required && row && row===checkedOperation(state,key),"RESULT_RUN_REQUIRED","UNKNOWN");
       return row;
     }),
+    [localHistory]:(events,stamp,unit,tasks)=>access(stamp,false,state=>{
+      // checkedEvent привязывает все операции и соседние finish к этому
+      // плану. Цепочку регистраций проверяем один раз на том же состоянии.
+      checkedPlan(state,stamp);
+      return confirmedHistory(events,stamp,unit,tasks,{
+        snapshot:link=>snapshot(state,link),
+        outcome:(key,id)=>lookupOutcome(state,key,id,"plan"),
+        operation(input) {
+          check(opId(input.operationId) && hash(input.digest));
+          try {return checkedOperation(state,input);}
+          catch(error) {
+            if(error instanceof StateError && error.message==="OPERATION_CONFLICT") return null;
+            throw error;
+          }
+        }
+      });
+    }),
     inspect:key=>access(key,false,state=>{
       const stamp=current(state,key);
       const pending=[...Object.values(state.plan),...Object.values(state.lease)]
@@ -981,11 +1009,6 @@ function clientFor(options,bound) {
       },events,undefined,verify);
     },
     commit:(req,events,proof,verify)=>operation(req,(state,request,records,evidence,now,ctx)=>transition(state,request,records,false,evidence,now,ctx),events,proof,verify),
-    outcome:(key,id,domain="plan")=>access(key,false,state=>{
-      check(["plan","lease"].includes(domain) && opId(id));
-      const row=state[domain][operationKey(key,id,domain)];
-      check(row?.phase==="done",row?"OUTCOME_UNKNOWN":"OPERATION_NOT_FOUND","UNKNOWN");
-      return row.result;
-    })
+    outcome:(key,id,domain="plan")=>access(key,false,state=>lookupOutcome(state,key,id,domain))
   };
 }

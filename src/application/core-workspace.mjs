@@ -1,4 +1,4 @@
-import {lstatSync,readFileSync,readdirSync,readlinkSync,realpathSync} from "node:fs";
+import {constants,lstatSync,readFileSync,readdirSync,readlinkSync,realpathSync} from "node:fs";
 import {createHash} from "node:crypto";
 import {hostname} from "node:os";
 import {join} from "node:path";
@@ -94,7 +94,67 @@ function linkIdentity(row) {
   return digest([row.dev,row.ino,row.birthtimeNs,row.ctimeNs].map(String));
 }
 
-function snapshot(root,paths,pathsComplete,progress,{details=false,committed=false,marks}={}) {
+function gitState(root) {
+  requireRoot(root,true);
+  const read=(...args)=>decoder.decode(git(root,["-c","core.fsmonitor=false",...args],{},{strict:true}));
+  const ref=(...args)=>{
+    try {return read(...args).trim();}
+    catch(error) {if(error.status!==1) throw error;return null;}
+  };
+  const branch=ref("symbolic-ref","-q","HEAD");
+  const head=ref("rev-parse","--verify","--quiet","HEAD^{commit}");
+  requireChange(head||branch,"GIT_HEAD");
+  return {head,branch,read};
+}
+
+const staged=read=>read("ls-files","--stage","-z");
+const others=read=>read("ls-files","--others","--exclude-standard","-z");
+
+// В связанной рабочей копии файл .git можно переписать без замены inode.
+const safePointer=Boolean(constants.O_NOFOLLOW && constants.O_NONBLOCK);
+function listingOrigin(root,marker) {
+  if(marker.isDirectory()) return workspaceOrigin(root,null);
+  requireChange(marker.isFile() && safePointer,"GIT_ROOT");
+  const flag=constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK;
+  return workspaceOrigin(root,sha256(readFileSync(join(root,".git"),{flag})));
+}
+
+function gitListing(root) {
+  requireChange(root===realpathSync(root),"WORKSPACE_CHANGED");
+  const marker=stat(join(root,".git"));
+  requireChange(marker&&!marker.isSymbolicLink(),"GIT_ROOT");
+  const {head,branch,read}=gitState(root);
+  const origin=listingOrigin(root,marker);
+  return {head,branch,origin,staged:staged(read),others:others(read)};
+}
+
+// Группа живёт внутри одного синхронного расчёта. Разделяем только перечни
+// Git, содержимое и конфликты проверяет каждый снимок в своей области.
+export function resultGroup() {
+  let directory,listing,uses=0;
+  return {
+    fingerprint(root,paths,progress) {
+      if(!listing) {
+        const marker=stat(join(root,".git"));
+        if(!marker || marker.isFile() && !safePointer) return resultFingerprint(root,paths,progress);
+        directory=root;
+        listing=gitListing(root);
+      }
+      requireChange(root===directory,"WORKSPACE_CHANGED");
+      uses++;
+      return snapshot(root,paths??[],Boolean(paths?.length),new Set(progress),{listing});
+    },
+    current() {
+      if(uses<2) return true;
+      try {
+        const after=gitListing(directory);
+        return Object.keys(listing).every(key=>listing[key]===after[key]);
+      } catch {return false;}
+    }
+  };
+}
+
+function snapshot(root,paths,pathsComplete,progress,{details=false,committed=false,marks,listing}={}) {
   requireChange(root===realpathSync(root),"WORKSPACE_CHANGED");
   const index=[],working=[],untracked=[],deleted=[],identities=[];
   const files=new Set(),tracked=new Set(),objects=new Map();
@@ -102,17 +162,12 @@ function snapshot(root,paths,pathsComplete,progress,{details=false,committed=fal
   const includes=path=>!privatePath(path)&&(wholeTree||paths.some(p=>path===p||path.startsWith(p+"/")));
   let head=null,branch=null;
   const marker=stat(join(root,".git"));
+  if(listing) requireChange(marker && listing.origin===listingOrigin(root,marker),"WORKSPACE_CHANGED");
   if(marker) {
     requireChange(!marker.isSymbolicLink(),"GIT_ROOT");
-    requireRoot(root,true);
-    const read=(...args)=>decoder.decode(git(root,["-c","core.fsmonitor=false",...args],{},{strict:true}));
-    const ref=(...args)=>{
-      try {return read(...args).trim();}
-      catch(error) {if(error.status!==1) throw error;return null;}
-    };
-    branch=ref("symbolic-ref","-q","HEAD");
-    head=ref("rev-parse","--verify","--quiet","HEAD^{commit}");
-    requireChange(head||branch,"GIT_HEAD");
+    const state=listing??gitState(root);
+    ({branch,head}=state);
+    const {read}=state;
     if(committed) {
       requireChange(head && read("ls-files","-v","-z").split("\0").every(row=>!row || row.startsWith("H ")),"INDEX_CONFLICT");
       for(const row of read("ls-tree","-rz","--full-tree",head).split("\0")) {
@@ -125,7 +180,7 @@ function snapshot(root,paths,pathsComplete,progress,{details=false,committed=fal
         objects.set(path,{mode,id});
       }
     }
-    for(const entry of read("ls-files","--stage","-z").split("\0")) {
+    for(const entry of (listing?.staged??staged(read)).split("\0")) {
       if(!entry) continue;
       const at=entry.indexOf("\t"),path=entry.slice(at+1);
       if(details) requireChange(!paths.some(p=>p.startsWith(path+"/")),"INDEX_CONFLICT");
@@ -140,7 +195,7 @@ function snapshot(root,paths,pathsComplete,progress,{details=false,committed=fal
       tracked.add(path);
       files.add(path);
     }
-    for(const path of read("ls-files","--others","--exclude-standard","-z").split("\0"))
+    for(const path of (listing?.others??others(read)).split("\0"))
       if(path && includes(path) && !(committed && modeToken(root,path))) files.add(path);
   }
   function visit(path) {

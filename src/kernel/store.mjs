@@ -701,13 +701,26 @@ export function localRevisionSource(root,scope) {
     if(priorLocal(root,origin)) throw Error("JOURNAL_LOST");
     if(hasSourceInstallation(root,scope,origin)) throw Error("SHARED_SOURCE_REQUIRED");
   }
-  function load() {
+  function loadText() {
     const seal=read(base,anchor),raw=read(base,file);
     if(seal===null && raw===null) return null;
     if(seal!==identity || !raw) throw Error("JOURNAL_LOST");
+    return raw;
+  }
+  function decode(raw) {
+    if(raw===null) return null;
     const envelope=JSON.parse(raw);
     if(!envelope?.state || !envelope.checksum) throw Error("JOURNAL_CORRUPT");
     return envelope;
+  }
+  // Запоминаем только прочитанный и проверенный текст этого источника.
+  // Объекты каждого чтения и подготовленная запись остаются независимыми.
+  let verifiedText;
+  function verified(raw,envelope) {
+    if(raw===verifiedText) return true;
+    if(envelope.checksum!==digest(envelope.state)) return false;
+    verifiedText=raw;
+    return true;
   }
   // Отдельные служебные данные часов не входят в проект или в его
   // версию. Общее наблюдение переживает отказ операции и перезапуск CLI.
@@ -746,15 +759,20 @@ export function localRevisionSource(root,scope) {
     const release=claimState(directory);
     const temp=safe(directory,".pending-"+randomUUID());
     try {
-      const previous=load();
+      const before=loadText(),previous=decode(before);
       if((previous?.checksum??null)!==expected) return false;
-      if(previous && digest(previous.state)!==expected) throw Error("JOURNAL_CORRUPT");
+      if(previous && !verified(before,previous)) throw Error("JOURNAL_CORRUPT");
       // Часы считываются после получения блокировки и проверки версии.
       const next=prepare(Date.now());
       if(next===null) return true;
       durable(temp,JSON.stringify(next));
       guard();
-      if(digest(load())!==digest(previous)) throw Error("JOURNAL_CHANGED");
+      const current=loadText();
+      // Для другой сериализации и дополнительных полей сохраняем
+      // прежнее сравнение всего документа с канонизацией JSON.
+      if(current!==before || previous && Object.keys(previous).length!==2) {
+        if(digest(decode(current))!==digest(previous)) throw Error("JOURNAL_CHANGED");
+      }
       if(previous===null) {
         durable(safe(base,anchor),identity);
         syncDirectory(dirname(safe(base,anchor)));
@@ -778,7 +796,14 @@ export function localRevisionSource(root,scope) {
   }
   return {
     file:safe(base,file),
-    read(){ guard();return load(); },
+    read(){ guard();return decode(loadText()); },
+    readVerified(check) {
+      guard();
+      const raw=loadText(),envelope=decode(raw);
+      if(envelope) check(typeof envelope.state==="object" && !Array.isArray(envelope.state) &&
+        verified(raw,envelope),"JOURNAL_CORRUPT","UNKNOWN");
+      return envelope;
+    },
     time:()=>Date.now(),
     checkTime(now,floor) {guard();return now>=(clock(floor)??0);},
     observeTime(now,floor) {

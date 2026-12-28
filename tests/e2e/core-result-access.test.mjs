@@ -178,3 +178,31 @@ test("Общий reportId оставляет спорные этапы закр�
   assert.deepEqual(plan.facts.unsynced,["A","B"]);
   assert.deepEqual(plan.facts.stale,["A","B"]);
 });
+
+test("Запись вне плана при наблюдении поставки не даёт допуск по старой версии",async t=>{
+  const f=await publicReview(t);
+  const {id,open,localResult,run,state,stamp,deliverySource}=f;
+  await f.approve();
+  const next={id,action:"next",unit:"Consumer"};
+  const before=ready(await state.inspect(stamp)).value;
+  let changes=0;
+  const competing=open({localResult,deliverySource:async query=>{
+    // Другой снимок изменяет общую версию без правок в проверяемом плане.
+    ready(await state.saveSnapshot({before:{},after:{},choice:{parallel:++changes}}));
+    return deliverySource(query);
+  }},run.observations);
+  const reviewed=ready(await competing.read(f.request));
+  assert.equal(reviewed.accepted,false);
+  assert.deepEqual(reviewed.missing,["STALE_PROJECT"]);
+  const blocked=await competing.read(next);
+  assert.notEqual(blocked.status,"READY");
+  assert.equal(blocked.reasons[0].code,"STALE_PROJECT");
+  const after=ready(await state.inspect(stamp)).value;
+  assert.ok(changes>=2);
+  assert.equal(after.projectVersion,before.projectVersion+changes);
+  assert.deepEqual(after.stamp,before.stamp);
+  assert.deepEqual(after.events,before.events);
+  const choice=ready(await f.api.read(next)).choice;
+  assert.equal(choice.id,next.unit);
+  assert.equal(choice.canClaim,true);
+});

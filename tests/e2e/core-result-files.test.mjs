@@ -83,3 +83,81 @@ test("Полная разница до локального HEAD",async()=>{
   git("update-index","--add","--cacheinfo","100644,"+blob+",src/base");
   denied(merged,single);
 });
+
+test("Сверка четырёх разных коммитов не запускает rev-parse для каждого объекта",async t=>{
+  const {resultFiles,resultHead}=await installedModule("application/core-result-files");
+  const {resultFingerprint}=await installedModule("application/core-workspace");
+  const {cwd,git,commit}=emptyProject(),root=realpathSync(cwd),paths=["files"];
+  const dir=join(root,"files");
+  mkdirSync(dir);
+  const save=text=>{
+    writeFileSync(join(dir,"a"),text);
+    git("add","files");
+    commit("-qm",text);
+    return git("rev-parse","HEAD");
+  };
+  const input=save("initial"),finish={result:resultFingerprint(root,paths,[])};
+  const output=save("merged"),targetHead=save("target"),head=save("head");
+  const proof={input,output,targetHead};
+  const run=row=>resultFiles(root,paths,[],row,finish);
+  const tree=git("rev-parse","HEAD^{tree}");
+  assert.throws(()=>resultHead(dir));
+  assert.deepEqual(resultHead(root),{head,tree});
+  for(const key of Object.keys(proof)) {
+    for(const invalid of [tree,git("rev-parse","HEAD:files/a"),"a".repeat(40),"--help","HEAD"])
+      assert.equal(run({...proof,[key]:invalid}).status,"UNKNOWN");
+  }
+  const {default:child}=await import("node:child_process");
+  const {syncBuiltinESMExports}=await import("node:module");
+  const spawn=child.spawnSync;
+  let calls=0;
+  t.mock.method(child,"spawnSync",function(file,args,...rest) {
+    if(file==="git" && args.includes("rev-parse")) calls++;
+    return spawn(file,args,...rest);
+  });
+  syncBuiltinESMExports();
+  try {
+    const {value}=run(proof);
+    assert.deepEqual(value.paths,["files/a"]);
+    assert.equal(new Set(value.manifests).size,4);
+    assert.equal(value.head,head);
+    assert.equal(value.tree,tree);
+    // В начале и конце сверяем HEAD и корень, отдельно все SHA и глубину.
+    // На проверку рабочей копии остаются до трёх вызовов.
+    assert.ok(calls>0 && calls<=6,"Число вызовов rev-parse: "+calls);
+  } finally {t.mock.restoreAll();syncBuiltinESMExports();}
+});
+
+test("Сверка результатов других копий заново проверяет группу после каждой смены файлов",async t=>{
+  const {unsyncedResults}=await installedModule("application/core-actions");
+  const {resultFingerprint}=await installedModule("application/core-workspace");
+  const {default:child}=await import("node:child_process");
+  const {syncBuiltinESMExports}=await import("node:module");
+  const {cwd,git,commit}=emptyProject(),root=realpathSync(cwd);
+  const binding={root,store:root},units=["a","b","c"].map(id=>({id,paths:[id]}));
+  for(const {id} of units) writeFileSync(join(root,id),id);
+  git("add","a","b","c");
+  commit("-qm","Initial");
+  const events=units.map(({id,paths})=>({unit:id,result:resultFingerprint(root,paths,[])}));
+  const read=()=>unsyncedResults(binding,{units,tasks:[]},events);
+  const spawn=child.spawnSync;
+  let calls=0,edit=false;
+  t.mock.method(child,"spawnSync",function(file,args,...rest) {
+    const output=spawn(file,args,...rest);
+    if(file==="git" && args.includes("ls-files")) {
+      calls++;
+      if(edit) {edit=false;git("add","b");}
+    }
+    return output;
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.deepEqual(read(),[]);
+    assert.equal(calls,4);
+    writeFileSync(join(root,"b"),"new");
+    assert.deepEqual(read(),["b"]);
+    edit=true;
+    assert.throws(read,/WORKSPACE_CHANGED/);
+    assert.deepEqual(read(),["b"]);
+  } finally {t.mock.restoreAll();syncBuiltinESMExports();}
+});

@@ -1,10 +1,42 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {readFileSync} from "node:fs";
+import fs,{readFileSync} from "node:fs";
+import {syncBuiltinESMExports} from "node:module";
 import {join} from "node:path";
 import {localResultCase} from "../helpers/core-local-result.mjs";
 import {installedModule} from "../helpers/openspec.mjs";
 import {ready} from "../helpers/core-public.mjs";
+
+test("Подтверждения и снимки одного результата читаются из одной версии журнала",async t=>{
+  const {root,events,state,plan,finish}=await localResultCase(t,{revisions:2});
+  const {readResultHistory}=await installedModule("kernel/decision/result-history");
+  const {localRevisionSource}=await installedModule("kernel/store");
+  const {digest}=await installedModule("kernel/hash");
+  const {file}=localRevisionSource(root,plan.stamp);
+  const read=()=>readResultHistory(state,{events,plan},"Base");
+  const original=fs.readFileSync;
+  let reads=0;
+  const spy=t.mock.method(fs,"readFileSync",(path,...args)=>{
+    if(path===file) reads++;
+    return original(path,...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    const proof=ready(await read()).value;
+    assert.equal(proof.finish.digest,finish.digest);
+    assert.equal(proof.revisions.length,2);
+    assert.equal(reads,1);
+  } finally {spy.mock.restore();syncBuiltinESMExports();}
+
+  // На следующем запросе проверяем саму операцию даже при верной сумме журнала.
+  const journal=JSON.parse(readFileSync(file,"utf8")).state;
+  const row=Object.values(journal.plan).find(r=>r.request.operationId===finish.operationId);
+  row.fingerprint=digest("invalid");
+  fs.writeFileSync(file,JSON.stringify({state:journal,checksum:digest(journal)}));
+  const result=await read();
+  assert.equal(result.status,"UNKNOWN");
+  assert.equal(result.reasons[0].code,"RESULT_HISTORY_UNKNOWN");
+});
 
 test("Цепочка пересмотров сохраняет один результат",async t=>{
   const {root,id,path,api,events,state,plan,finish}=await localResultCase(t,{revisions:2});

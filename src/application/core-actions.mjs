@@ -27,7 +27,7 @@ import {selectWork,nextReserved,resumeContext} from "../kernel/context.mjs";
 import {inspectAttempts,releasedLease,localDisposition,relevantAttempts,recoveryBasis,verificationKeys} from "../kernel/recovery.mjs";
 import {withVerifiedBinding,trackVerified} from "./core-root.mjs";
 import {bindingInputs,bindingProof,reviewedChoice,changeFiles,changeIntent,requireChange,verifyCurrent} from "./core-change-files.mjs";
-import {workspaceOrigin,inspectWorkspace,resultFingerprint,finishOrigin} from "./core-workspace.mjs";
+import {workspaceOrigin,inspectWorkspace,resultFingerprint,resultGroup,finishOrigin} from "./core-workspace.mjs";
 
 const ok=value=>({status:"READY",value});
 const same=(a,b)=>digest(a)===digest(b);
@@ -253,7 +253,7 @@ export async function activeWork(options,input,context,recovery,purpose="begin",
     events.findLast(e=>e.type==="finish" && e.unit===t.unitId)).filter(e=>e && !sameCopy(plan,e));
   plan.unsynced=()=>{
     requireChange(finishOrigin(binding,plan.originWorkspace)===plan.origin,"WORKSPACE_CHANGED");
-    return otherResults.filter(e=>!e.result || e.result!==unitFingerprint(binding,plan,e.unit)).map(e=>e.unit);
+    return unsyncedResults(binding,plan,otherResults);
   };
   const delivery=effective.settings.delivery;
   if(options.localResult && !options.state.shared && ["claim","begin","result-review"].includes(purpose) &&
@@ -502,9 +502,19 @@ export function progressFiles(binding,plan) {
   return binding.root===binding.store?plan.tasks.map(t=>"openspec/changes/"+binding.id+"/"+t.sourcePath):[];
 }
 
-function unitFingerprint(binding,plan,unit) {
+export function unsyncedResults(binding,plan,otherResults) {
+  // Данные плана и событий уже прочитаны из журнала. После каждого
+  // внешнего вызова unsynced создаёт отдельную группу.
+  const group=otherResults.filter(e=>e.result).length>2?resultGroup():undefined;
+  const changed=otherResults.filter(e=>!e.result ||
+    e.result!==unitFingerprint(binding,plan,e.unit,group?.fingerprint));
+  requireChange(!group || group.current(),"WORKSPACE_CHANGED");
+  return changed.map(e=>e.unit);
+}
+
+function unitFingerprint(binding,plan,unit,fingerprint=resultFingerprint) {
   const item=plan.units.find(row=>row.id===unit);
-  return resultFingerprint(binding.root,item.paths,progressFiles(binding,plan));
+  return fingerprint(binding.root,item.paths,progressFiles(binding,plan));
 }
 
 function finishMeasurements(options,{plan,events,binding}) {

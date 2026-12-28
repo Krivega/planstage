@@ -1,8 +1,9 @@
+import {isProxy} from "node:util/types";
 import {migration,obsolete,checkMigration} from "../kernel/migration.mjs";
 import {analysisCurrent,scheduleChecks,verificationScope} from "../kernel/checks.mjs";
 import {coverageObligations} from "../kernel/decision/obligations.mjs";
 import {coverage} from "../kernel/planning/coverage.mjs";
-import {resultFingerprint} from "./core-workspace.mjs";
+import {resultFingerprint,resultGroup} from "./core-workspace.mjs";
 import {fingerprint} from "../storage/transactions.mjs";
 
 import {capabilities} from "../kernel/extension-types.js";
@@ -372,7 +373,7 @@ export function writeExtension(root,extensions,scope,input,authorize,config) {
 
 // Закрытый снимок описывает только входы проверки. Служебные отметки
 // списка не меняют результат кода, но явно указанный файл проверяем целиком.
-function checkInput(plan,options,check,scope) {
+function prepareCheckInput(plan,options,check,scope) {
   const {root,actor}=options,{effective,stamp,facts}=plan;
   const {graph}=effective;
   const runner=own(options.runners,check.id);
@@ -382,18 +383,28 @@ function checkInput(plan,options,check,scope) {
   if(!text(actor?.id)||actor.revoked||actor.project!=null&&actor.project!==stamp.project||
     actor.expiresAt!=null&&!(Date.parse(actor.expiresAt)>Date.parse(plan.now))||!text(runner?.version)||runner.revoked||
     runner.ttl!==undefined&&!version(runner.ttl)||!list(targets,t=>text(t?.environment)&&text(t.platform))||!targets.length)
-    return base;
+    return {base};
   try {
     const {stateVersion,...subject}=stamp;
     if(!hash(subject.intent)||!text(subject.id)||!text(subject.project)||!text(subject.store)||
-      ![subject.generation,subject.policyRevision,subject.revision].every(version)) return base;
+      ![subject.generation,subject.policyRevision,subject.revision].every(version)) return {base};
     const analysis=facts.analysis;
     const ids=scopeIds(graph,check.unit);
     const units=graph.units.filter(u=>ids.has(u.id));
     const progress=options.projectBinding?.store && options.projectBinding.store!==root?[]:
       (plan.tasks??[]).map(t=>"openspec/changes/"+stamp.id+"/"+t.sourcePath);
     const paths=units.flatMap(u=>u.paths??[]);
-    const work=resultFingerprint(root,units.some(u=>!u.paths?.length)?[]:paths,progress);
+    const scopePaths=units.some(u=>!u.paths?.length)?[]:paths;
+    return {base,context:{root,actor,plan,options,graph,facts,check,runner,subject,analysis,progress,paths,scopePaths}};
+  } catch {return {base};}
+}
+
+function checkInput({base,context},workFingerprint=resultFingerprint) {
+  if(!context) return base;
+  try {
+    const {root,actor,plan,options,graph,facts,check,runner,subject,analysis,progress,paths,scopePaths}=context;
+    const {targets}=base;
+    const work=workFingerprint(root,scopePaths,progress);
     const files=new Set([...(check.files??[]),...(runner.files??[]),...(analysis?.paths??[])]);
     for(const path of paths) for(const dep of own(analysis?.dependencies,path)??[]) files.add(dep);
     for(const path of files) for(const dep of own(analysis?.dependencies,path)??[]) files.add(dep);
@@ -418,6 +429,40 @@ function checkInput(plan,options,check,scope) {
   } catch {return base;}
 }
 
+// Геттер, Proxy или пользовательская сериализация могут обратиться к Git
+// между проверками и вернуть прежний индекс до сверки. Для таких входов
+// сохраняем раздельное чтение. Сам run здесь никогда не вызывается.
+function plainData(value,kind,seen=new WeakSet()) {
+  if(typeof value==="function") return false;
+  if(!value || typeof value!=="object") return true;
+  if(isProxy(value)) return false;
+  if(!kind) {
+    if(seen.has(value)) return true;
+    seen.add(value);
+  }
+  const proto=Object.getPrototypeOf(value);
+  if(proto!==null && proto!==(Array.isArray(value)?Array.prototype:Object.prototype)) return false;
+  return Reflect.ownKeys(value).every(key=>{
+    const field=Object.getOwnPropertyDescriptor(value,key);
+    if(!Object.hasOwn(field,"value")) return false;
+    if(kind==="runner" && key==="run" && typeof field.value==="function") return true;
+    return plainData(field.value,kind==="runners"?"runner":undefined,seen);
+  });
+}
+
+function canGroup(plan,options,checks,scope) {
+  try {
+    if(isProxy(options) || ![null,Object.prototype].includes(Object.getPrototypeOf(options))) return false;
+    const {stamp,effective,tasks,prepared,preparation,facts}=plan;
+    const {analysis,targets,build,result}=facts;
+    return plainData([checks,scope,stamp,effective,tasks,prepared,preparation,analysis,targets,build,result]) &&
+      ["root","actor","runners","projectBinding","inputs"].every(key=>{
+        const field=Object.getOwnPropertyDescriptor(options,key);
+        return !field || Object.hasOwn(field,"value") && plainData(field.value,key);
+      });
+  } catch {return false;}
+}
+
 /** @param {import("../kernel/types.js").CoveragePlan} plan
  * @param {import("../kernel/types.js").CoverageOptions} options
  * @returns {import("../kernel/types.js").CoveragePlan} */
@@ -428,8 +473,17 @@ export function coveragePlan(plan,options) {
     {...analysis,complete:false}:analysis};
   const snapshot={...plan,facts,now:(options.now?.()??new Date()).toISOString()};
   const selection=coverageObligations(snapshot);
-  facts.checkInputs=Object.fromEntries((selection.selected??[]).map(check=>
-    [check.id,checkInput(snapshot,options,check,scope)]));
+  const checks=selection.selected??[];
+  const prepare=check=>prepareCheckInput(snapshot,options,check,scope);
+  if(checks.length>2 && canGroup(snapshot,options,checks,scope)) {
+    const requests=checks.map(prepare);
+    const group=requests.filter(r=>r.context).length>2?resultGroup():undefined;
+    const inputs=requests.map(request=>checkInput(request,group?.fingerprint));
+    const valid=!group || group.current();
+    facts.checkInputs=Object.fromEntries(requests.map(({base},i)=>[base.check,valid?inputs[i]:base]));
+  } else {
+    facts.checkInputs=Object.fromEntries(checks.map(check=>[check.id,checkInput(prepare(check))]));
+  }
   return snapshot;
 }
 
@@ -477,7 +531,7 @@ export async function runCoverage(plan,options,confirmedInputs,reconcile) {
     if(!input?.key) return;
     const record=value=>observeCheck(input,options.operationId,options.after??[],(options.now?.()??new Date()).toISOString(),value);
     try {
-      if(input.key!==checkInput(snapshot,options,check,{mode,focus}).key||typeof runner?.run!=="function") return record(null);
+      if(input.key!==checkInput(prepareCheckInput(snapshot,options,check,{mode,focus})).key||typeof runner?.run!=="function") return record(null);
       const request={id:check.id,key:input.key,project:plan.stamp.project,subject:input.subject,actor:input.actor.id,
         operationId:options.operationId,unit:check.unit,scenarios:check.scenarios??[],mode,focus,targets:input.targets,
         inputs:{...options.inputs,build:facts.build}};
