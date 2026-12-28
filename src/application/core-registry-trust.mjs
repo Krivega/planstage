@@ -140,14 +140,33 @@ async function unchanged(storage,generation) {
   requireThat(unwrap(await storage.snapshot(catalog)).generation === generation,"STATE_CHANGED");
 }
 
-export function readPolicy(pair,{storage}) {
+export function readPolicy(pair,{storage,clock},selected) {
   return protect(async () => {
     const {entries,generation} = await index(storage);
     const value = await policyAt(storage,entries,pair);
     requireThat(value,"POLICY_MISSING");
+    // У all сверяем обе декларации в одном снимке каталога. Истечение
+    // сетевого подключения не отменяет локальные ограничения.
+    if (selected !== undefined) {
+      requireThat(label(selected),"PROFILE_PIN");
+      const pin = await pinAt(storage,entries,selected);
+      if (pin) {
+        const profile = await installedProfile(storage,pin,clock);
+        requireThat(digest(profile.policy) === digest(value),"POLICY_CONFLICT");
+      }
+    }
     await unchanged(storage,generation);
     return ready(value);
   });
+}
+
+// Для сверки декларации и отзыва. Не даёт права на обычный сетевой вызов.
+async function installedProfile(storage,pin,clock) {
+  const bytes = await blob(storage,pin.sha256);
+  const {expiresAt,ca,clientCa} = decode(bytes);
+  const end = pem => new X509Certificate(pem).validToDate.getTime();
+  const at = Math.min(clock.now(),expiresAt-1,end(ca)-1,end(clientCa)-1);
+  return unwrap(parseProfile(bytes,pin,at));
 }
 
 // Только для очистки и отзыва. Перепроверяем исходные байты на последней
@@ -159,11 +178,7 @@ export function readRevocationProfile({profile,storage,clock}) {
     const {entries,generation} = await index(storage);
     const pin = await pinAt(storage,entries,profile);
     requireThat(pin,"PROFILE_MISSING");
-    const bytes = await blob(storage,pin.sha256);
-    const {expiresAt,ca,clientCa} = decode(bytes);
-    const end = pem => new X509Certificate(pem).validToDate.getTime();
-    const at = Math.min(clock.now(),expiresAt-1,end(ca)-1,end(clientCa)-1);
-    const value = unwrap(parseProfile(bytes,pin,at));
+    const value = await installedProfile(storage,pin,clock);
     await unchanged(storage,generation);
     return ready({profile:value,sha256:pin.sha256});
   });

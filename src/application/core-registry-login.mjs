@@ -401,10 +401,32 @@ export function login(input,options) {
   });
 }
 
+// Для пересекающихся вызовов до резервирования номера в хранилище
+// учитываем также порядок старта в процессе. Закрытие P7 очищает память.
+const requests = new WeakMap();
+export function clearList({storage,profile,signal}) {
+  const profiles = requests.get(storage);
+  if (profiles?.get(profile)?.signal === signal) profiles?.delete(profile);
+}
+
+export function beginList({storage,profile,signal}) {
+  let profiles = requests.get(storage);
+  if (!profiles) requests.set(storage,profiles = new Map());
+  const previous = profiles.get(profile);
+  const ticket = {
+    signal,cache:previous?.signal === signal ? previous?.cache : undefined,
+    current:() => profiles.get(profile) === ticket,
+    finish() { if (ticket.current() && (!ticket.cache || signal?.aborted)) profiles.delete(profile); },
+  };
+  profiles.set(profile,ticket);
+  return ticket;
+}
+
 /** @returns {Promise<RegistryClientResult<RegistryClientLogout>>} */
 export function logout(options) {
   return protect(async () => {
     options = {...options};
+    requests.get(options.storage)?.delete(options.profile);
     const pin = unwrap(await readRevocationProfile(options));
     const selected = await records(options,pin,() => checkInstallation(import.meta.filename));
     return options.storage.exclusive(options.profile,guard => protect(async () => {
@@ -421,18 +443,54 @@ export function logout(options) {
   });
 }
 
-function read(options,allowAbsent,check) {
+// Пустая запись хранит только монотонный номер GET. Его резервируют
+// и list, и status --check, чтобы соседний процесс не вернул старую выдачу.
+async function reserveRead({storage,signal},name,latest) {
+  const guard = () => {
+    if (signal?.aborted || latest && !latest()) throw new Refusal(failure("REQUEST_CHANGED","UNKNOWN"));
+  };
+  guard();
+  const {generation} = unwrap(await storage.snapshot(name));
+  guard();
+  const next = await storage.update(name,generation,() => {
+    guard();
+    return Buffer.alloc(0);
+  });
+  if (next.reasons?.[0]?.code === "STATE_CHANGED") throw new Refusal(failure("REQUEST_CHANGED","UNKNOWN"));
+  return unwrap(next).generation;
+}
+
+function read(options,allowAbsent,check,{latest,serial} = {}) {
   return protect(async () => {
     options = {...options};
     const pin = unwrap(await readPinnedProfile(options));
     const guard = () => checkInstallation(import.meta.filename);
     const store = await records(options,pin,guard);
     const {session,pending} = store;
-    const unchanged = async () => {
-      await bound(options,pin,guard);
+    const counter = sha256(JSON.stringify(["plans",options.profile,pin.sha256]));
+    const verify = async lock => {
+      await bound(options,pin,lock);
+      if (serial !== undefined) {
+        const snapshot = unwrap(await options.storage.snapshot(counter));
+        requireThat(snapshot.generation === serial,"REQUEST_CHANGED");
+      }
       const current = unwrap(await options.storage.snapshot(session.name));
       requireThat(current.generation === session.generation,"SESSION_CHANGED");
       currentProfile(pin.profile,options.clock);
+    };
+    // В момент выдачи номер и сеанс должны принадлежать одному снимку.
+    // Блокировку отпускаем до GET и берём заново после сетевого ответа.
+    const unchanged = async (reserve = false) => {
+      if (!reserve && serial === undefined) return verify(guard);
+      if (latest && !latest()) throw new Refusal(failure("REQUEST_CHANGED","UNKNOWN"));
+      unwrap(await options.storage.exclusive(options.profile,lock => protect(async () => {
+        await verify(lock);
+        if (reserve) {
+          serial = await reserveRead(options,counter,latest);
+          await verify(lock);
+        }
+        return ready(true);
+      })));
     };
     await unchanged();
     if (!session.data || pending.data || session.data.mode !== "active") {
@@ -442,18 +500,26 @@ function read(options,allowAbsent,check) {
     }
     const pair = savedPair(pin.profile,store);
     current(pair,options.clock);
+    if (check || latest) {
+      await unchanged(true);
+      current(pair,options.clock);
+    }
     if (check) {
       await verifyAccess(options,pin.profile,pair);
       await unchanged();
       options.signal?.throwIfAborted();
     }
     current(pair,options.clock);
-    if (!allowAbsent) return ready({...pin,pair,generation:session.generation});
+    if (!allowAbsent) return ready({...pin,pair,generation:session.generation,...(serial && {serial})});
     return summary(pin.profile,"active",pair,check ? "checked" : "notChecked");
   });
 }
 
 // Внутренний снимок для P5. В публичный результат возвращаем только summary.
 export const readSession = options => read(options,false,false);
+export const readListSession = (options,request) => read(options,false,false,request);
 /** @returns {Promise<RegistryClientResult<RegistryClientStatus>>} */
-export const status = ({check = false},options) => read(options,true,check);
+export function status({check = false},options) {
+  if (check) requests.get(options.storage)?.delete(options.profile);
+  return read(options,true,check);
+}

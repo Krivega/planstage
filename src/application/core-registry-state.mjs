@@ -222,7 +222,10 @@ export function openState(location) {
       const current = () => { guard(); release.guard(); };
       try {
         current();
-        const result = await operation(current,key);
+        // snapshot/update синхронны. Лишний await оставлял блокировку
+        // каталога второму чтению того же процесса в области all.
+        const value = operation(current,key);
+        const result = kind === "record" ? value : await value;
         current();
         return result;
       } finally { guard(); release(); }

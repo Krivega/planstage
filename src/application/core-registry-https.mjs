@@ -4,6 +4,8 @@ import { source } from "./core-registry-contract.mjs";
 import { checkInstallation } from "./core-registry-state.mjs";
 
 const MiB = 1024 * 1024;
+export const connectionLost = error => ["NO_CONNECTION","ECONNREFUSED","ECONNRESET","EHOSTUNREACH",
+  "ENETUNREACH","ENOTFOUND","EAI_AGAIN","ETIMEDOUT"].includes(error?.code);
 const operation = /^\/v2\/operations\/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const check = ok => { if (!ok) throw Error("REGISTRY_HTTPS"); };
 
@@ -34,6 +36,7 @@ function boundedBody(payload) {
 }
 
 async function exchange(identity,profile,route,payload,limits,signal) {
+  let canDisconnect = false;
   try {
     checkInstallation(import.meta.filename);
     const target = destination(profile,route,!!identity);
@@ -46,6 +49,7 @@ async function exchange(identity,profile,route,payload,limits,signal) {
     const body = payload === undefined ? undefined : boundedBody(payload);
     const abort = AbortSignal.any([signal,AbortSignal.timeout(timeoutMs)]);
     abort.throwIfAborted();
+    canDisconnect = route === "/v1/plans";
     const response = await new Promise((resolve,reject) => {
       const req = https.request(target.url,{
         method:target.method, signal:abort, agent:false, rejectUnauthorized:true,
@@ -56,6 +60,9 @@ async function exchange(identity,profile,route,payload,limits,signal) {
       req.end(body);
     });
     try {
+      if (canDisconnect && [401,403,503].includes(response.statusCode))
+        return {statusCode:response.statusCode,bytes:Buffer.alloc(0)};
+      canDisconnect &&= response.statusCode === 200;
       check([200,403,503].includes(response.statusCode) && !response.headers["content-encoding"]);
       const length = response.headers["content-length"];
       check(length === undefined || Number(length) <= maxBytes);
@@ -70,8 +77,9 @@ async function exchange(identity,profile,route,payload,limits,signal) {
       check(response.complete);
       return {statusCode:response.statusCode,bytes:Buffer.concat(chunks,size)};
     } finally { response.destroy(); }
-  } catch {
+  } catch (error) {
     // Ошибки транспорта могут содержать адрес, заголовки и детали TLS.
+    if (canDisconnect && connectionLost(error)) throw Object.assign(Error("REGISTRY_HTTPS"),{code:"NO_CONNECTION"});
     throw Error("REGISTRY_HTTPS");
   }
 }
