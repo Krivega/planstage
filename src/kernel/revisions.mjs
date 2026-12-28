@@ -509,6 +509,25 @@ function checkedOperation(state,input) {
   return row;
 }
 
+function verifiedHistory(state,storeId,passive) {
+  const plans=checkHistory(state,{checkedPlan,checkedOperation,validateEvents,verifyFiles,snapshot,allowed,applyEvents,passive});
+  // В журнале ID main служит также значением по умолчанию. Снимок
+  // OpenSpec различает локальный каталог и явно указанный store main.
+  for(const {events,snapshot:initial} of Object.values(state.changes)) {
+    const latest=events.findLast(event=>["prepare","activate","revise"].includes(event.type));
+    const ref=latest?.snapshot??(passive?initial:undefined);
+    const proof=ref && snapshot(state,ref).choice.proof;
+    if(proof) check(proof.storeId===storeId,"OPENSPEC_BINDING");
+  }
+  return plans;
+}
+
+// Проверенный локальный снимок можно читать и при занятом резерве.
+// У этого пути нет полномочий на смену привязки или восстановление.
+export function checkLocalHistory(state,storeId) {
+  verifiedHistory(state,storeId,true);
+}
+
 // Проверка для смены локальной привязки не открывает источник и не
 // продлевает часы. Во внешний результат попадают только данные описи.
 export function inspectRebindHistory(envelope,{project,store,storeId,coordination,policyHash},now) {
@@ -526,14 +545,7 @@ export function inspectRebindHistory(envelope,{project,store,storeId,coordinatio
     check(!pendingConflict(state,{}),"RECOVERY_REQUIRED","UNKNOWN");
     check(!Object.values(state.plan).some(row=>row.phase==="checking" ||
       row.request.verification?.result?.pendingChecks?.length || row.result?.cleanupPending),"WORK_IN_PROGRESS");
-    const plans=checkHistory(state,{checkedPlan,checkedOperation,validateEvents,verifyFiles,snapshot,allowed,applyEvents});
-    // В журнале ID main служит также значением по умолчанию. Снимок
-    // OpenSpec различает локальный каталог и явно указанный store main.
-    for(const {events} of Object.values(state.changes)) {
-      const latest=events.findLast(event=>["prepare","activate","revise"].includes(event.type));
-      const proof=latest?.snapshot && snapshot(state,latest.snapshot).choice.proof;
-      if(proof) check(proof.storeId===storeId,"OPENSPEC_BINDING");
-    }
+    const plans=verifiedHistory(state,storeId,false);
     return ready({version:state.version,observed:state.registry.observed,plans});
   } catch(error) {
     return error instanceof StateError?error.result:failure("JOURNAL_CORRUPT","UNKNOWN");

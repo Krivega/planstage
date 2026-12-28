@@ -88,7 +88,12 @@ export function setupRegistry(root,mode,options) {
 
 // Без привязки от приложения доступен только простой локальный проект.
 // Требования к доверенной политике и внешним определениям не угадываем.
-export async function bind(options,input,method,makeState=createBoundStateClient,onClose) {
+export async function bind(options,input,method,makeState=createBoundStateClient,onClose,{localOnly=false}={}) {
+  // Режим C6 задаёт внутренний вызывающий код. До обращения к расширениям,
+  // удостоверению или источнику исключаем внешние варианты даже без YAML.
+  if(localOnly && (!options.projectBinding || method!=="read" || input.action!=="list" || makeState!==createBoundStateClient ||
+    ["shared","source","extensions","observe","observeMany","identify","policyAuthority","acceptedPolicy","now"]
+      .some(key=>key in options))) return failure("LOCAL_REQUIRED");
   const refusalState=stateRefusal(options);
   if(refusalState) return refusalState;
   const legacy=migration(options)??options.extensions?.migration??migration(input)??policyMigration(input.graph?.settings,"graph.settings")??
@@ -124,6 +129,8 @@ export async function bind(options,input,method,makeState=createBoundStateClient
   const projectBinding=options.projectBinding??{root,store:root,project:local.project,projectHash:sha256(raw)};
   if(project!==undefined&&project!==projectBinding.project) return failure("PROJECT_BINDING");
   const config=valueOf(readBoundProject({...options,projectBinding},{root,store:openSpec?.store?.path??root,storeId:openSpec?.store?.id}));
+  if(localOnly && (config.coordination?.registry!=="local" || config.coordination.exclusivity!=="task"))
+    return failure("LOCAL_REQUIRED");
   const policyHash=policyProof({...options,projectBinding},config);
   const refusal=checkAuthority(options,policyHash);
   if(refusal) return refusal;
@@ -145,7 +152,7 @@ export async function bind(options,input,method,makeState=createBoundStateClient
   if(policy.policyHash!==(accepted?accepted.policyHash:policyHash)) return failure("POLICY_CHANGED");
   if(input.expected&&(input.expected.project!==config.project||input.expected.store!==(projectBinding.storeId??"main")))
     return failure("INVALID_BINDING");
-  return ready({...options,state,config,projectBinding,policyHash});
+  return ready({...options,state,config,projectBinding,policyHash,...(localOnly&&{localOnly,boundVersion:policy.version})});
 }
 
 // Асинхронный клиент повторно подтверждает доступ у каждой границы

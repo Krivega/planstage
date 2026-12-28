@@ -25,9 +25,9 @@ function fields(row, required, optional = []) {
 
 // Сканируем исходные токены до JSON.parse объекта. Имена сравниваются после
 // декодирования экранирования. У версии 1 все числа целые, без округления дробей.
-function decode(bytes) {
+export function decode(bytes) {
   const raw = new TextDecoder("utf-8", {fatal:true, ignoreBOM:true}).decode(bytes);
-  const tokens = /"(?:[^"\\]|\\.)*"[ \t\r\n]*:?|[{}]|[\[\],: \t\r\n]+|[0-9]+/y;
+  const tokens = /"(?:[^"\\]|\\.)*"[ \t\r\n]*:?|[{}]|[\[\],: \t\r\n]+|[0-9]+|true|false|null/y;
   const stack = [];
   while (tokens.lastIndex < raw.length) {
     const match = tokens.exec(raw);
@@ -54,7 +54,7 @@ function web(value, origin = false) {
       /^(\/[a-zA-Z0-9._~-]+)+$/.test(url.pathname));
 }
 
-function source(value) {
+export function source(value) {
   if (typeof value !== "string" || !value.startsWith("/")) return web(value);
   return !/[\\\p{Cc}]/u.test(value) && value.slice(1).split("/").every(part =>
     part.trim() === part && !["", ".", "..", ".git"].includes(part.toLowerCase()));
@@ -68,7 +68,7 @@ function authority(pem, now) {
   return certificate.publicKey;
 }
 
-function policyValid(policy) {
+export function policyValid(policy) {
   if (!fields(policy, ["version", "revision", "project", "store", "settingsVersion", "coreVersions",
     "registry", "exclusivity", "projectHash", "policyHash", "delivery"])) return false;
   const {delivery} = policy;

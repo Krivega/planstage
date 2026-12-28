@@ -17,7 +17,7 @@ import {exploreChanges} from "../kernel/context.mjs";
 import {savedMigration} from "../kernel/migration.mjs";
 import {reviewBlocks} from "../kernel/decision/independent.mjs";
 import {bindParts,verifyParts,externalResults,externalBlocks} from "../kernel/decision/delivery.mjs";
-import {accessFor,outcomeSnapshot} from "./core-access.mjs";
+import {readAccess,outcomeSnapshot} from "./core-access.mjs";
 import {coveragePlan,runCoverage} from "./core-extension-results.mjs";
 import {nextWork,checkedWork,progressFrom,activeWork} from "./core-actions.mjs";
 import {readPreparation} from "./core-preparation.mjs";
@@ -78,19 +78,18 @@ function pendingActions(pending) {
   }
   return {nextActions:["recover"]};
 }
-// Внутренние запросы чтения относятся к тому же участнику, что и
-// исходный запрос. Нельзя объединять части обзора, видимые разным людям.
-async function readAccess(options,input,stamp,phase="read") {
-  const result=await accessFor(options,input,phase,stamp);
-  if(result.status==="READY" && digest(result.value.actor)!==digest(options.actor))
-    return failure("IDENTITY_CHANGED","UNKNOWN");
-  return result;
-}
 
 async function list(options,input) {
   const {root,state}=options;
   const query=input.query??"";
-  const allowed=async(id,stamp)=>(await readAccess(options,{id,action:input.action},stamp)).status==="READY";
+  const allowed=async(id,stamp)=>{
+    const result=await readAccess(options,{id,action:input.action},stamp);
+    // В обычном каталоге невидимые записи пропускаем. Подтверждать
+    // полноту такого каталога или отсутствие в нём ID нельзя.
+    if(options.localOnly && result.status!=="READY")
+      throw new CoreRefusal(failure("LOCAL_INCOMPLETE","UNKNOWN"));
+    return result.status==="READY";
+  };
   const skipped=[];
   for(const row of previous(root)) if(row.id.includes(query)&&await allowed(row.id)) skipped.push(row);
   const plans=[],changes=[],history=[];
@@ -121,6 +120,7 @@ async function list(options,input) {
       "Настройте OpenSpec. Создайте каталог openspec/changes и файл openspec/config.yaml со строкой «schema: spec-driven».";
     const setup=options.config?failure("OPENSPEC_ROOT_MISSING","UNKNOWN",prepare):
       failure("PROJECT_MISSING","UNKNOWN","Нет файла "+configPath+". "+(hasOpenSpec?"":prepare+" ")+"Выполните planstage init --json.");
+    if(options.localOnly) return setup;
     return ready({...catalog,setup,nextActions:plans.length||changes.length?["status"]:[]});
   }
   return ready({...catalog,nextActions:plans.length?["status"]:changes.length?["attach"]:["create"]});

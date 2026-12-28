@@ -30,7 +30,16 @@ export type RegistryClientProfile = Pick<RegistryClientPin, "version" | "name" |
 
 export type RegistryClientLoginProof = { state: string; csr: string; code: string; verifier: string };
 export type RegistryClientIdentity = { userId: number; workspace: string; session: string };
-type Reason = { code: string };
+export type RegistryClientStatus = {
+  name: string; project: string; revision: number; version: 1; profileExpiresAt: number;
+  session: "active" | "absent" | "revoking" | "pending";
+  remote: "checked" | "notChecked"; userId?: number; expiresAt?: number;
+};
+
+export type RegistryClientLogout =
+  | { revoked: true } | { expired: true; revoked: false } | { session: "absent"; revoked: false };
+
+type Reason = { code: string; expiresAt?: number };
 export type RegistryClientResult<T> =
   | { status: "READY"; value: T }
   | { status: "BLOCKED" | "UNKNOWN"; reasons: Reason[] };
@@ -108,14 +117,25 @@ export type RegistryClientList = {
 type Route = "/login/begin" | "/login/confirm" | "/login/logout" | "/v1/plans" |
   "/v1/preview" | "/v1/apply" | `/v2/operations/${string}`;
 type Snapshot = { generation: number; bytes: Uint8Array };
+type Endpoint = {
+  request(profile: RegistryClientProfile, route: Route, payload: Uint8Array | undefined,
+    limits: { timeoutMs: number; maxBytes: number }, signal: AbortSignal):
+    Promise<{ statusCode: number; bytes: Uint8Array }>;
+};
 export type RegistryClientOptions = {
   root?: string;
+  signal?: AbortSignal;
   local: {
     readLocal(root: string, policy: RegistryClientPolicy): Promise<RegistryClientSection>;
     checkLocalId(root: string, policy: RegistryClientPolicy, id: string): Promise<"free" | "occupied" | "unknown">;
   };
-  clock: { now(): number; monotonic(): number };
+  clock: { now(): number; monotonic(): number; skewMs?: number };
+  bootstrap?(from: string): Promise<RegistryClientResult<Uint8Array>>;
+  confirm?(summary: Readonly<Record<string, unknown>>): boolean | Promise<boolean>;
   storage: {
+    checkPath?(): boolean;
+    exclusive<T>(name: string, work: (guard: () => void) => Promise<RegistryClientResult<T>>):
+      Promise<RegistryClientResult<T>>;
     snapshot(name: string): Promise<RegistryClientResult<Snapshot>>;
     update(name: string, expectedGeneration: number, change: (bytes: Uint8Array) => Uint8Array):
       Promise<RegistryClientResult<Snapshot>>;
@@ -123,10 +143,9 @@ export type RegistryClientOptions = {
   onLocal?: (section: RegistryClientSection) => void;
 } & ({
   profile: string;
-  transport: {
-    request(profile: RegistryClientProfile, route: Route, payload: Uint8Array | undefined,
-      limits: { timeoutMs: number; maxBytes: number }, signal: AbortSignal):
-      Promise<{ statusCode: number; bytes: Uint8Array }>;
+  transport: Endpoint & {
+    withIdentity(pair: {cert: string; key: string}, profile: RegistryClientProfile): Endpoint;
   };
+  verifyList(bytes: Uint8Array, profile: RegistryClientProfile, audience: string): boolean | Promise<boolean>;
   browser: { open(loopbackUrl: string, signal: AbortSignal): Promise<void> };
 } | { profile?: never; transport?: never; browser?: never });

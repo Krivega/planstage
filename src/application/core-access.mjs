@@ -87,3 +87,12 @@ export async function accessFor(options,input,phase,stamp) {
     return migration(result.value)??result;
   } catch(error) {return refusalOf(error)??failure("ACCESS_UNAVAILABLE","UNKNOWN");}
 }
+
+// Внутренние запросы чтения относятся к тому же участнику, что и
+// исходный запрос. Нельзя объединять части обзора, видимые разным людям.
+export async function readAccess(options,input,stamp,phase="read") {
+  const result=await accessFor(options,input,phase,stamp);
+  if(result.status==="READY" && digest(result.value.actor)!==digest(options.actor))
+    return failure("IDENTITY_CHANGED","UNKNOWN");
+  return result;
+}

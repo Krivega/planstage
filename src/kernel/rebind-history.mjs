@@ -79,7 +79,7 @@ function checkGeneration({registration,rows},state,{allowed,applyEvents}) {
     const {expected,operationId,verification,binding}=row.request;
     valid(expected.policyRevision>=plan.stamp.policyRevision && expected.policyRevision<=state.policyRevision &&
       same({...plan.stamp,policyRevision:expected.policyRevision},expected));
-    if(row.result.lease || row.events?.[0].type==="lease") {
+    if(row.result?.lease || row.events?.[0].type==="lease") {
       valid(plan.status==="active" && same(expected,row.stamp));
       continue;
     }
@@ -147,13 +147,14 @@ function checkLeases(state,{validateEvents,verifyFiles}) {
   valid(claims.size===registry.sequence);
   // finish и сверка могут освободить выдачу без отдельного release.
   for(const {request,result,proof} of Object.values(state.plan)) {
-    if(result.status!=="READY") continue;
+    if(result?.status!=="READY") continue;
     const released=proof?.recoveryLease??(request.releaseLease && request.lease);
     if(released) latest.delete(released.leaseId);
   }
   for(const lease of latest.values())
     valid(lease.action==="release" || lease.expiresAt<=registry.observed ||
       registry.entries.some(entry=>entry.leaseId===lease.leaseId));
+  valid(new Set(registry.entries.map(entry=>entry.leaseId)).size===registry.entries.length);
   for(const entry of registry.entries)
     valid(entry.action!=="release" && same(entry,latest.get(entry.leaseId)));
   for(const [key,{fingerprint,value}] of Object.entries(registry.changes))
@@ -168,7 +169,7 @@ function checkAttempts(state) {
   const replay={registry:{attempts:[]}};
   const attempts=replay.registry.attempts;
   const journal=Object.values(state.plan);
-  const rows=journal.filter(row=>row.result.status==="READY" &&
+  const rows=journal.filter(row=>row.result?.status==="READY" &&
     ["begin","finish","record"].includes(row.events[0].type));
   const changes=Object.values(state.registry.changes).sort((a,b)=>a.value.policyRevision-b.value.policyRevision);
   let protection=1;
@@ -244,8 +245,22 @@ export function checkHistory(state,context) {
   }
   for(const row of Object.values(state.plan)) {
     const {request,events,proof,result}=row;
+    if(context.passive && row.phase==="preparing") {
+      const {registration}=generations.get(waitKey(row.stamp));
+      valid(same(registration.stamp,row.stamp) && same(registration.request,request) && !events && !result);
+      continue;
+    }
     valid(hash(request.digest) && row===checkedOperation(state,{...request,expected:request.confirmedExpected??request.expected}));
     for(const event of events) if(event.snapshot!==undefined) snapshot(state,event.snapshot);
+    if(row.phase!=="done") {
+      // До фиксации эффекта в истории ещё нет его события. Начало
+      // проверки, напротив, уже могло попасть в список событий.
+      const generation=generations.get(waitKey(row.stamp));
+      valid(context.passive && generation && !result && same(row.stamp,request.expected));
+      if(row.phase==="checking") generation.rows.push(row);
+      else valid(same({...state.changes[row.stamp.id].stamp,policyRevision:state.policyRevision},row.stamp));
+      continue;
+    }
     if(request.effect) {
       verifyFiles(state,request.effect);
       valid(hash(proof.sha256));
