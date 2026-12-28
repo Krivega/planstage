@@ -63,6 +63,8 @@ function validRows(rows,policy,shared) {
         !matches(id,/^[a-z0-9]+(?:-[a-z0-9]+)*$/) || id === "archive" || !validId(id) ||
         !id.startsWith(shared?.conventions.prefix ?? "") || !states.includes(state) ||
         typeof archived !== "boolean" || row.nextAction !== "history") return false;
+    // Фильтр архива не должен скрыть открытую привязку или обойти проверку stamp.
+    if (archived && !["completed","cancelled","superseded"].includes(state)) return false;
     seen.add(full);
     if (!Array.isArray(leases) || leases.some(item => !fields(item,["unit","owner","expiresAt"]) ||
         !text(item.unit) || !ownerValid(item.owner) || !positive(item.expiresAt))) return false;

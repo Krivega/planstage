@@ -151,6 +151,14 @@ test("C6.1 requires a stamp for editable drafts, while archived rows remain read
     for (const type of ["verify","lease","record"]) events.push({...events[0],type});
     assert.equal((await read(extra)).status,"READY");
     assert.equal((await read(draft.changed)).status,"UNKNOWN");
+    for (const state of ["preparing","draft","active"]) {
+      for (const row of [draft.valid.rows[0],draft.changed.rows[0]]) {
+        const hidden = {...row,state,archived:true,leases:[]};
+        const result = await read({...draft.valid,rows:[hidden]});
+        assert.equal(result.status,"UNKNOWN");
+        assert.equal(result.rows,undefined);
+      }
+    }
     const archived = {...draft.changed.rows[0],state:"completed",archived:true};
     assert.deepEqual((await read({...draft.valid,rows:[archived]})).rows,[archived]);
   }
@@ -381,6 +389,7 @@ test("only network loss in a current session can reuse memory and never actions"
   assert.doesNotMatch(JSON.stringify(result),/sensitive/);
   for (const [response,status] of [[reply({},403),"BLOCKED"],[reply({},401),"BLOCKED"],
     [reply({},503),"UNKNOWN"],[reply({...data,audience:"other"}),"UNKNOWN"],
+    [reply({...data,rows:[{...data.rows[0],state:"draft",archived:true,leases:[]}]}),"UNKNOWN"],
     [reply({...data,rows:[...data.rows,...data.rows]}),"UNKNOWN"]]) {
     service.get = () => reply(data);
     assert.equal((await get()).status,"READY");
