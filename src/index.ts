@@ -4,6 +4,7 @@ export {resolveExtensionResult} from "./application/core-extension-results.mjs";
 export type {ExtensionByKind,ExtensionInput,ExtensionValues,ExtensionProvider,ExtensionOptions,ExtensionEvent} from "./kernel/extension-types.js";
 export type * from "./kernel/types.js";
 export { createRegistryClient } from "./application/core-registry-client.mjs";
+export { installRegistryOperationEvidence } from "./application/core-registry-intents.mjs";
 export type * from "./kernel/registry-client-types.js";
 // RegistryClient уже описывает клиент резервов coreClients.createRegistryClient.
 export type { RegistryClient } from "./kernel/types.js";

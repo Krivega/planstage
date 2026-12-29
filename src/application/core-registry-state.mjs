@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readSync,
   realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { sha256 } from "../kernel/hash.mjs";
+import { digest, sha256 } from "../kernel/hash.mjs";
 import { claim } from "../storage/git-files.mjs";
 
 const blocked = code => ({status:"BLOCKED",reasons:[{code}]});
@@ -257,3 +257,13 @@ export function openState(location) {
     exclusive: (name,work) => locked("profile",name,guard => work(guard)),
   };
 }
+
+// Просмотр неизменяем и адресуется по UUID даже после смены входа. Одно
+// изменение указателя в журнале плана одновременно расходует просмотр и
+// блокирует следующие операции. В журнале нет ни PEM, ни содержимого архива.
+export const operationKeys = {
+  preview:id => digest(["registry-preview",id]),
+  evidence:(pin,id) => digest(["registry-evidence",pin,id ?? "attach"]),
+  journal:({project,store},id) => digest(["registry-intents",project,store,id]),
+  finish:id => digest(["registry-finish",id]),
+};

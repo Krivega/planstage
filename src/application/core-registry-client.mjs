@@ -1,6 +1,7 @@
 import { label } from "./core-registry-contract.mjs";
 import { clearList, list, verifyList, visibleRouting } from "./core-registry-list.mjs";
 import { login, logout, status } from "./core-registry-login.mjs";
+import { transfer } from "./core-registry-operations.mjs";
 import { installPolicy, validPinInput } from "./core-registry-trust.mjs";
 
 const failure = (code,status = "BLOCKED") => ({status,reasons:[{code}]});
@@ -52,6 +53,9 @@ export function createRegistryClient(options) {
       Reflect.ownKeys(input).every(key => key === "check" && typeof input.check === "boolean")
       ? status(input,options) : failure("INVALID_REQUEST")),
     list:input => run(options => list(input,options),true),
+    preview:command => run(options => transfer("preview",command,options)),
+    apply:approved => run(options => transfer("apply",approved,options)),
+    operation:input => run(options => transfer("operation",input,options)),
     close,
   });
 }

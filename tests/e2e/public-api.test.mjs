@@ -21,7 +21,8 @@ const draft = await api.create({ name:"Demo", slug:"demo", issue:"T", dryRun:tru
   writeFileSync(join(cwd, "client.mjs"), client);
   execFileSync(process.execPath, ["client.mjs"], { cwd });
   writeFileSync(join(cwd, "client.mts"), client + `
-import {createRegistryClient,coreClients,type RegistryClient,type UniversalRegistryClient,
+import {createRegistryClient,coreClients,installRegistryOperationEvidence,type RegistryClient,type UniversalRegistryClient,
+  type RegistryClientApproval,type RegistryClientPreview,type RegistryClientReceipt,type RegistryClientOperation,
   type RegistryClientOptions,type RegistryClientList,type RegistryClientPolicy,type RegistryClientResult} from "planstage";
 async function inspectRegistry(options:RegistryClientOptions,old:ReturnType<typeof coreClients.createRegistryClient>) {
   const previous:RegistryClient=old;
@@ -45,6 +46,25 @@ async function inspectRegistry(options:RegistryClientOptions,old:ReturnType<type
   await client.list({scope:"shared",mine:true,owner:"123"});
   // @ts-expect-error a first login needs both fields
   await client.login({from:"/profile"});
+  await installRegistryOperationEvidence({sha256:"hash",attachNotice:{storage:"service",readers:"team",publication:"MR"}},
+    {profile:"north",confirm:async () => true});
+  const preview:RegistryClientResult<RegistryClientPreview>=await client.preview({
+    action:"attach",key:{kind:"shared",id:"demo"},subject:"sha"});
+  if (preview.status==="READY") {
+    const approval:RegistryClientApproval=preview.value.approved;
+    const effect:RegistryClientResult<RegistryClientReceipt>=await client.apply(approval);
+    if(effect.status==="READY" && effect.value.canEdit) {
+      const action:"begin"=effect.value.action;
+    }
+    const read:RegistryClientOperation=await client.operation({operationId:approval.operationId});
+    if(read.status==="READY") {
+      const canEdit:false=read.value.canEdit;
+    }
+    // @ts-expect-error a command alone cannot approve an operation
+    await client.apply(approval.command);
+    // @ts-expect-error a passive request carries only the operation ID
+    await client.operation({operationId:approval.operationId,command:approval.command});
+  }
   await client.logout();
   client.close();
 }

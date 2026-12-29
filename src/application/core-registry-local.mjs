@@ -32,7 +32,7 @@ function physical(path) {
   return digest([path,String(dev),String(ino),String(birthtimeNs)]);
 }
 
-function checkout(root) {
+export function checkout(root) {
   check(isAbsolute(root) && realpathSync(root)===root,"PROJECT_BINDING","BLOCKED");
   const {top,dir,common}=gitIdentity(root);
   check(top===root,"PROJECT_BINDING","BLOCKED");

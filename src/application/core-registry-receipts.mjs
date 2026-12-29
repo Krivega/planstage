@@ -165,7 +165,7 @@ function validPublication(publication,{unit,author,operationId,sha:source,key:{i
   return same(publication,expected);
 }
 
-function originalFinish({key,subject,expected},session) {
+export function originalFinish({key,subject,expected},session) {
   const original = snapshot(session.originalFinish);
   const required = ["operationId","key","expected","unit","sha","author"];
   if (Object.hasOwn(original,"publication")) required.push("publication");

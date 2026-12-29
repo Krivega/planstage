@@ -74,6 +74,49 @@ type Approval<C extends RegistryClientCommand> = C extends RegistryClientCommand
   ) : never;
 export type RegistryClientApproval = Approval<RegistryClientCommand>;
 
+type Notice = { storage:string; readers:string; publication:string };
+type Mark = { operationId:string; unit:string; author:number; sha:string; branch:string; path:string;
+  before:string; after:string; beforeHash:string; afterHash:string } & (
+    {state:"pending"} | {state:"confirmed"; publisher:number; head:string}
+  );
+export type RegistryClientOperationEvidence = { sha256:string } & (
+  | { attachNotice:Notice; originalFinish?:never }
+  | { originalFinish:{operationId:string; key:SharedKey; expected:Stamp;
+      unit:string; sha:string; author:number; publication?:Mark}; attachNotice?:never }
+);
+export type RegistryClientEvidenceOptions = {
+  profile:string; confirm:NonNullable<RegistryClientOptions["confirm"]>;
+  storage?:RegistryClientOptions["storage"]; clock?:RegistryClientOptions["clock"]; signal?:AbortSignal;
+};
+export type RegistryClientPreview = {
+  project:string; store:string; sourceId:string; approved:RegistryClientApproval;
+  route:{status:"READY"; reasons:[]; key:RegistryClientCommand["key"]} & Partial<Notice>;
+  terms?:{leaseSeconds:1800; renewAfterSeconds:600; userId:number};
+  archive?:{base:string; path:string; changes:{
+    path:string; before:string|null; after:string|null; content:string|null
+  }[]};
+};
+type Duration = { renewAt:number; expiresAt:number };
+type LeaseResult = {
+  lease?:Fence & Duration; current?:Duration & {stamp:Stamp; now:number}; replayed?:true;
+};
+export type RegistryClientReceipt = Recipient & {status:"READY"; stamp:Stamp} & (
+  | ({action:"begin"; canEdit:true; lease:Fence & Duration;
+        current:Duration & {stamp:Stamp; now:number}; replayed?:never})
+  | ({canEdit:false} & (
+    | {action:"attach"|"activate"|"revise"}
+    | ({action:"claim"|"begin"|"renew"|"release"} & LeaseResult)
+    | {action:"finish"|"recover"; publication:Mark}
+    | {action:"verify"; publication?:OperationRef}
+    | {action:"complete"; receipt:{id:string; sha256:string}; verification:string; archiveHash:string}
+  ))
+);
+export type RegistryClientOperation = RegistryClientResult<{canEdit:false} & (
+  | {receipt:Extract<RegistryClientReceipt,{canEdit:false}>; reconciliation?:never}
+  | {receipt?:never; reconciliation:Exclude<RegistryClientReconciliation,{decision:"verificationRequired"}>}
+)> | {status:"UNKNOWN"; partial:true; blocked:true; reasons:Reason[];
+  summary?:RegistryClientSummary; reconciliation?:Extract<RegistryClientReconciliation,{decision:"verificationRequired"}>};
+
 type Recipient = OperationRef & { sourceId: string; audience: string };
 export type RegistryClientSummary = Recipient & {
   visibility: "summary"; action: RegistryClientCommand["action"]; status: "READY";
@@ -163,5 +206,8 @@ export interface RegistryClient {
   logout(): Promise<RegistryClientResult<RegistryClientLogout>>;
   status(input?: { check?: boolean }): Promise<RegistryClientResult<RegistryClientStatus>>;
   list(input: RegistryClientFilter): Promise<RegistryClientList>;
+  preview(command:RegistryClientCommand): Promise<RegistryClientResult<RegistryClientPreview>>;
+  apply(approved:RegistryClientApproval): Promise<RegistryClientResult<RegistryClientReceipt>>;
+  operation(input:{operationId:string}): Promise<RegistryClientOperation>;
   close(): void;
 }

@@ -1,10 +1,11 @@
 import { execFile } from "node:child_process";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { promisify } from "node:util";
 import { createRegistryClient } from "../application/core-registry-client.mjs";
-import { label } from "../application/core-registry-contract.mjs";
+import { decode, label } from "../application/core-registry-contract.mjs";
+import { operationInput } from "../application/core-registry-operations.mjs";
 import { transport } from "../application/core-registry-https.mjs";
 import { validListRequest, verifyList } from "../application/core-registry-list.mjs";
 import * as local from "../application/core-registry-local.mjs";
@@ -18,7 +19,10 @@ export const registryHelp = [
   "planstage registry logout --profile NAME [--json]",
   "planstage registry list (--scope local | --scope shared|all --profile NAME) [--root PATH]",
   "  [--state STATE] [--archive] [--history] [--owner ID | --mine] [--json]",
-  "  --root доступен только для local и all. Вход требует интерактивного терминала.",
+  "  Для списка --root доступен только для local и all. Вход требует интерактивного терминала.",
+  "planstage registry preview|apply --scope shared --profile NAME [--root PATH] --json < command.json",
+  "planstage registry operation --scope shared --profile NAME --json < operation.json",
+  "  Для apply передайте только отдельно одобренный объект value.approved.",
 ];
 
 const parameters = {
@@ -27,6 +31,9 @@ const parameters = {
   logout:["profile"],
   status:["profile","check"],
   list:["profile","root","scope","state","archive","history","owner","mine"],
+  preview:["profile","root","scope"],
+  apply:["profile","root","scope"],
+  operation:["profile","scope"],
 };
 const flags = new Set(["json","replace-profile","check","archive","history","mine"]);
 
@@ -45,7 +52,10 @@ function parse([action,...args]) {
     }
   }
   const {json,root,profile,"replace-profile":replaceProfile,...input} = values;
-  if (action === "list") {
+  if (["preview","apply","operation"].includes(action)) {
+    if (!json || !label(profile) || input.scope !== "shared" || root && !isAbsolute(root)) return;
+    return {method:action,root,profile,json,stdin:true};
+  } else if (action === "list") {
     if (!validListRequest(input,{root,profile})) return;
   } else {
     if (action !== "install-policy" && !label(profile)) return;
@@ -57,6 +67,18 @@ function parse([action,...args]) {
     }
   }
   return {method:action === "install-policy" ? "installPolicy" : action,root,profile,input,json};
+}
+
+async function commandBody(stream,method) {
+  const chunks = [];
+  let length = 0;
+  for await (const part of stream) {
+    const bytes = Buffer.from(part);
+    length += bytes.length;
+    if (length > 1024*1024) throw Error();
+    chunks.push(bytes);
+  }
+  return operationInput(method,decode(Buffer.concat(chunks,length)));
 }
 
 const interactive = io => !!(io.stdin?.isTTY && io.stderr?.isTTY);
@@ -147,7 +169,12 @@ export async function runRegistry(argv,io = process,options = {}) {
   try {
     const request = parse(argv);
     if (!request) return blocked("INVALID_REQUEST");
-    const {method,root,profile,input} = request;
+    const {method,root,profile} = request;
+    let input = request.input;
+    if (request.stdin) {
+      try { input = await commandBody(io.stdin,method); }
+      catch { return blocked("INVALID_REQUEST"); }
+    }
     if (method === "login" && !interactive(io)) return blocked("INTERACTIVE_REQUIRED");
     const {signal} = options;
     if (method === "login" && json && !input.from &&

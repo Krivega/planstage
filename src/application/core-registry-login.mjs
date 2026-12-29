@@ -169,6 +169,12 @@ function currentProfile(profile,clock) {
   currentAuthorities(profile,now);
 }
 
+// Синхронно, в том числе после последнего обхода рабочего дерева.
+export function checkSessionTime({profile,pair},clock) {
+  currentProfile(profile,clock);
+  current(pair,clock);
+}
+
 async function verifyAccess(options,profile,pair,signal = options.signal) {
   currentProfile(profile,options.clock);
   current(pair,options.clock);
