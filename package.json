@@ -26,6 +26,7 @@
     "dist/kernel/registry-client-types.{js,d.ts}",
     "dist/{application,cli}/core.{mjs,d.mts}",
     "dist/application/core-*.{mjs,d.mts}",
+    "dist/cli/registry.{mjs,d.mts}",
     "skills/planstage/SKILL.md",
     "ui/{core.html,core.css,core.js}",
     "assets/planstage*.ru.svg",

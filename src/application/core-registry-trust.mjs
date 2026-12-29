@@ -36,12 +36,40 @@ async function protect(work) {
   }
 }
 
+// Поставщик может проигнорировать сигнал. Ограничиваем и само ожидание,
+// чтобы в том числе освободить блокировку профиля и локальный порт.
+export async function awaitProvider(signal,call,timeoutMs,acceptIssued = false) {
+  const deadline = new AbortController();
+  const abort = signal ? AbortSignal.any([signal,deadline.signal]) : deadline.signal;
+  abort.throwIfAborted();
+  const timer = timeoutMs && setTimeout(() => deadline.abort(),timeoutMs);
+  const {promise,resolve} = Promise.withResolvers();
+  let deferred;
+  function cancel() {
+    // Уже полученную в текущем такте пару можно отозвать. После отказа
+    // остаётся только признак возможной выдачи, без фонового сохранения.
+    if (acceptIssued) deferred = setImmediate(resolve);
+    else resolve();
+  }
+  abort.addEventListener("abort",cancel,{once:true});
+  try {
+    const result = await Promise.race([call(abort),promise]);
+    if (!acceptIssued || !result) abort.throwIfAborted();
+    return result;
+  } finally {
+    clearTimeout(timer);
+    clearImmediate(deferred);
+    abort.removeEventListener("abort",cancel);
+  }
+}
+
 // Этот поставщик передаётся явно. HTTPS для первого получения не использует
 // транспорт сеанса, общий агент, пользовательскую пару ключей и редиректы.
-export async function bootstrapHttps(from) {
+export async function bootstrapHttps(from,cancel) {
   return protect(async () => {
     requireThat(source(from) && from.startsWith("https://"),"PROFILE_PIN");
-    const signal = AbortSignal.timeout(5000);
+    const timeout = AbortSignal.timeout(5000);
+    const signal = cancel ? AbortSignal.any([cancel,timeout]) : timeout;
     const response = await new Promise((resolve,reject) => {
       https.get(from,{agent:false,rejectUnauthorized:true,signal},resolve).once("error",reject);
     });
@@ -59,7 +87,7 @@ export async function bootstrapHttps(from) {
   });
 }
 
-function validInput(input,network,name) {
+export function validPinInput(input,network,name) {
   const keys = ["from","sha256","replacePolicy",...(network ? ["replaceProfile"] : [])];
   try {
     return (!network || label(name)) && input && Object.getPrototypeOf(input) === Object.prototype &&
@@ -70,7 +98,7 @@ function validInput(input,network,name) {
   } catch { return false; }
 }
 
-async function candidate(input,{bootstrap,clock},name) {
+async function candidate(input,{bootstrap,clock,signal},name) {
   const {from,sha256:expected} = input;
   let bytes, verify;
   if (from.startsWith("/")) {
@@ -78,7 +106,8 @@ async function candidate(input,{bootstrap,clock},name) {
     catch { throw new Refusal(failure("PROFILE_PATH")); }
   } else {
     requireThat(typeof bootstrap === "function","BOOTSTRAP_REQUIRED");
-    bytes = unwrap(await bootstrap(from));
+    bytes = unwrap(await awaitProvider(signal,abort => bootstrap(from,abort),5000));
+    signal?.throwIfAborted();
   }
   requireThat(bytes instanceof Uint8Array && bytes.byteLength <= 65536,"PROFILE_SIZE");
   bytes = Buffer.from(bytes);
@@ -140,8 +169,9 @@ async function unchanged(storage,generation) {
   requireThat(unwrap(await storage.snapshot(catalog)).generation === generation,"STATE_CHANGED");
 }
 
-export function readPolicy(pair,{storage,clock},selected) {
+export function readPolicy(pair,{storage:source,clock,signal},selected) {
   return protect(async () => {
+    const storage = signal ? {snapshot:name => awaitProvider(signal,() => source.snapshot(name))} : source;
     const {entries,generation} = await index(storage);
     const value = await policyAt(storage,entries,pair);
     requireThat(value,"POLICY_MISSING");
@@ -233,7 +263,7 @@ function summary(value,input,current,original) {
 async function install(input,options,network) {
   const {storage,clock,confirm} = options;
   const name = network ? options.profile : undefined;
-  requireThat(validInput(input,network,name),"PROFILE_PIN");
+  requireThat(validPinInput(input,network,name),"PROFILE_PIN");
   input = {...input};
   if (storage.checkPath) requireThat(storage.checkPath() === true,"STATE_PATH");
   const {pin,value,bytes,verify} = await candidate(input,options,name);
@@ -251,11 +281,13 @@ async function install(input,options,network) {
     requireThat(input.replaceProfile,"PROFILE_REPLACEMENT_REQUIRED");
     requireThat(pin.revision > previous.revision,"PROFILE_REVISION");
   } else requireThat(!input.replaceProfile,"PROFILE_REVISION");
-  requireThat(typeof confirm === "function" && await confirm(summary(value,input,current,previous)) === true,
-    "CONFIRMATION_REQUIRED");
+  options.signal?.throwIfAborted();
+  requireThat(typeof confirm === "function" && await awaitProvider(options.signal,
+    signal => confirm(summary(value,input,current,previous),signal)) === true,"CONFIRMATION_REQUIRED");
   const commit = async guard => {
     const check = () => {
       guard?.();
+      options.signal?.throwIfAborted();
       checkInstallation();
       verify?.();
       unwrap(parseProfile(bytes,pin,clock.now()));

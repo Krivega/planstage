@@ -21,6 +21,33 @@ const draft = await api.create({ name:"Demo", slug:"demo", issue:"T", dryRun:tru
   writeFileSync(join(cwd, "client.mjs"), client);
   execFileSync(process.execPath, ["client.mjs"], { cwd });
   writeFileSync(join(cwd, "client.mts"), client + `
+import {createRegistryClient,coreClients,type RegistryClient,type UniversalRegistryClient,
+  type RegistryClientOptions,type RegistryClientList,type RegistryClientPolicy,type RegistryClientResult} from "planstage";
+async function inspectRegistry(options:RegistryClientOptions,old:ReturnType<typeof coreClients.createRegistryClient>) {
+  const previous:RegistryClient=old;
+  await previous.read();
+  const client:UniversalRegistryClient=createRegistryClient(options);
+  const policy:RegistryClientResult<RegistryClientPolicy>=await client.installPolicy({from:"/profile",sha256:"hash"});
+  await client.login();
+  const status=await client.status({check:true});
+  if(status.status==="READY") {
+    const user:number|undefined=status.value.userId;
+    // @ts-expect-error session key is private
+    status.value.key;
+  }
+  const result:RegistryClientList=await client.list({scope:"all",mine:true,history:true});
+  if(result.shared?.status==="READY") {
+    const id:string=result.shared.rows[0].key.id;
+  }
+  // @ts-expect-error scope is required
+  await client.list({});
+  // @ts-expect-error mutually exclusive filters
+  await client.list({scope:"shared",mine:true,owner:"123"});
+  // @ts-expect-error a first login needs both fields
+  await client.login({from:"/profile"});
+  await client.logout();
+  client.close();
+}
 import {startUI,type Planning,type CandidateInput,type Brief} from "planstage";
 import {createGitlabProvider} from "planstage";
 async function inspectReview(result: {deliveryReview?: unknown}) {

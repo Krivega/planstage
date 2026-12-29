@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import { existsSync, realpathSync, readFileSync } from "node:fs";
 import { migrateDelivery, verifyDeliveryBoundary } from "../dist/index.js";
 import { createInterface } from "node:readline";
+import { registryHelp, runRegistry } from "../dist/cli/registry.mjs";
 import { coreHelp, createUsage, runCore, runCreate } from "../dist/cli/core.mjs";
 import { planCommand, planHelp, runPlan, formatVerification } from "../dist/cli/plans.mjs";
 import { managedCommand, managedHelp, runManaged } from "../dist/cli/managed.js";
@@ -11,6 +12,10 @@ import { parseArgs } from "node:util";
 import { agentSkills, listAgents, createGithubProvider, createGitlabProvider, inspectChange, createPlanStage, version, resolveConfig, loadSchema, listSchemas, createSchema } from "../dist/index.js";
 
 export async function runCLI(argv, options = {}) {
+if (argv[0] === "registry") {
+  process.exitCode = await runRegistry(argv.slice(1),process,options.registry);
+  return;
+}
 const {provider: trustedProvider, verifySeries} = options;
 const args = [...argv];
 const json = args.includes("--json");
@@ -20,6 +25,7 @@ const help = [
   "PlanStage " + version,
   "planstage [--help | --version] [--json]",
   ...coreHelp,
+  ...registryHelp,
   createUsage,
   "planstage create --interactive   Мастер прежнего проекта v4",
   "planstage catalog | migration-report | builder preview|create|previewPreset|savePreset < input.json",
@@ -246,5 +252,9 @@ if (command==="ui" && !json && (args.length===1 || (args.length===2 && ["--core"
 }
 }
 
-if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url))
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  // Только в отдельном процессе C6. Как и при сверке checkout, используем
+  // системный Git. Не меняем окружение приложений, импортирующих runCLI.
+  if (process.argv[2] === "registry") process.env.PATH = "/usr/bin:/bin";
   await runCLI(process.argv.slice(2));
+}

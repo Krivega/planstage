@@ -112,7 +112,8 @@ export type RegistryClientSection = { readAt: string; reasons: Reason[] } & (
 export type RegistryClientList = {
   status: "READY" | "BLOCKED" | "UNKNOWN"; partial: boolean; reasons: Reason[];
 } & ({ local: RegistryClientSection; shared?: RegistryClientSection } |
-     { shared: RegistryClientSection; local?: RegistryClientSection });
+     { shared: RegistryClientSection; local?: RegistryClientSection } |
+     { status: "BLOCKED" | "UNKNOWN"; partial: true; local?: never; shared?: never });
 
 type Route = "/login/begin" | "/login/confirm" | "/login/logout" | "/v1/plans" |
   "/v1/preview" | "/v1/apply" | `/v2/operations/${string}`;
@@ -126,12 +127,12 @@ export type RegistryClientOptions = {
   root?: string;
   signal?: AbortSignal;
   local: {
-    readLocal(root: string, policy: RegistryClientPolicy): Promise<RegistryClientSection>;
+    readLocal(root: string, policy: RegistryClientPolicy, signal: AbortSignal): Promise<RegistryClientSection>;
     checkLocalId(root: string, policy: RegistryClientPolicy, id: string): Promise<"free" | "occupied" | "unknown">;
   };
   clock: { now(): number; monotonic(): number; skewMs?: number };
-  bootstrap?(from: string): Promise<RegistryClientResult<Uint8Array>>;
-  confirm?(summary: Readonly<Record<string, unknown>>): boolean | Promise<boolean>;
+  bootstrap?(from: string, signal: AbortSignal): Promise<RegistryClientResult<Uint8Array>>;
+  confirm?(summary: Readonly<Record<string, unknown>>, signal: AbortSignal): boolean | Promise<boolean>;
   storage: {
     checkPath?(): boolean;
     exclusive<T>(name: string, work: (guard: () => void) => Promise<RegistryClientResult<T>>):
@@ -140,7 +141,7 @@ export type RegistryClientOptions = {
     update(name: string, expectedGeneration: number, change: (bytes: Uint8Array) => Uint8Array):
       Promise<RegistryClientResult<Snapshot>>;
   };
-  onLocal?: (section: RegistryClientSection) => void;
+  onLocal?: (section: RegistryClientSection, signal: AbortSignal) => void;
 } & ({
   profile: string;
   transport: Endpoint & {
@@ -149,3 +150,18 @@ export type RegistryClientOptions = {
   verifyList(bytes: Uint8Array, profile: RegistryClientProfile, audience: string): boolean | Promise<boolean>;
   browser: { open(loopbackUrl: string, signal: AbortSignal): Promise<void> };
 } | { profile?: never; transport?: never; browser?: never });
+
+export type RegistryClientInstall = { from: string; sha256: string; replacePolicy?: boolean };
+export type RegistryClientLogin = RegistryClientInstall & { replaceProfile?: boolean };
+export type RegistryClientFilter = {
+  scope: "local" | "shared" | "all"; state?: Row["state"]; archive?: boolean; history?: boolean;
+} & ({ mine?: boolean; owner?: never } | { mine?: false; owner: string });
+
+export interface RegistryClient {
+  installPolicy(input: RegistryClientInstall): Promise<RegistryClientResult<RegistryClientPolicy>>;
+  login(input?: RegistryClientLogin): Promise<RegistryClientResult<RegistryClientStatus>>;
+  logout(): Promise<RegistryClientResult<RegistryClientLogout>>;
+  status(input?: { check?: boolean }): Promise<RegistryClientResult<RegistryClientStatus>>;
+  list(input: RegistryClientFilter): Promise<RegistryClientList>;
+  close(): void;
+}

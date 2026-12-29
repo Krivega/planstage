@@ -10,7 +10,7 @@ const positive = value => Number.isSafeInteger(value) && value > 0;
 const matches = (value, pattern) => typeof value === "string" && pattern.test(value);
 const hash = value => matches(value, /^[0-9a-f]{64}$/);
 const token = value => matches(value, /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,126}$/);
-const label = value => token(value) && !Object.hasOwn(Object.prototype, value);
+export const label = value => token(value) && !Object.hasOwn(Object.prototype, value);
 const list = (items, valid) => Array.isArray(items) && items.length > 0 &&
   new Set(items).size === items.length && items.every(valid);
 const host = value => typeof value === "string" && value.length <= 253 &&

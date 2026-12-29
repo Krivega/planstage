@@ -9,7 +9,7 @@ import { decode } from "./core-registry-contract.mjs";
 import { connectionLost } from "./core-registry-https.mjs";
 import { beginList, readListSession } from "./core-registry-login.mjs";
 export { clearList } from "./core-registry-login.mjs";
-import { readPolicy } from "./core-registry-trust.mjs";
+import { awaitProvider, readPolicy } from "./core-registry-trust.mjs";
 
 /** @import { RegistryClientSection, RegistryClientList } from "../kernel/registry-client-types.js" */
 
@@ -151,7 +151,12 @@ export async function readShared(profile,session,transport) {
   }
 }
 
-function valid(input,{root,profile,transport,verifyList,browser}) {
+export function visibleRouting(options) {
+  return ["profile","root","transport","verifyList","browser"].every(key =>
+    !(key in options) || Object.prototype.propertyIsEnumerable.call(options,key));
+}
+
+export function validListRequest(input,{root,profile,transport,verifyList,browser}) {
   if (!input || Object.getPrototypeOf(input) !== Object.prototype ||
       !Reflect.ownKeys(input).every(key => typeof key === "string" &&
         Object.prototype.propertyIsEnumerable.call(input,key) &&
@@ -194,7 +199,8 @@ async function personal(options) {
     if (before.status !== "READY") return fail(before.reasons[0].code,before.status);
     const policy = before.value;
     if (sha256(raw) !== policy.projectHash) return fail("PROJECT_CHANGED","BLOCKED");
-    const result = structuredClone(await options.local.readLocal(root,structuredClone(policy)));
+    const result = structuredClone(await awaitProvider(options.signal,
+      signal => options.local.readLocal(root,structuredClone(policy),signal)));
     if (result.status !== "READY") return fail(result.reasons[0].code,result.status);
     if (result.reasons.length || !validRows(result.rows,policy)) return fail("LOCAL_INCOMPLETE");
     if (read(root,configPath) !== raw || root !== realpathSync(root)) return fail("PROJECT_CHANGED","BLOCKED");
@@ -231,7 +237,12 @@ async function remote(options,ticket) {
 
 async function deliver(pending,options,ticket,filter) {
   const {clock,signal} = options;
-  const {section,key,serial,userId} = await pending;
+  const result = await pending;
+  if (!result) {
+    delete ticket.cache;
+    return unavailable(clock,"SERVICE_UNAVAILABLE");
+  }
+  const {section,key,serial,userId} = result;
   if (!key) return section;
   const current = await readListSession(options,{serial});
   if (current.status !== "READY" || binding(current.value) !== key || !ticket.current() || signal?.aborted) {
@@ -256,20 +267,21 @@ async function deliver(pending,options,ticket,filter) {
 /** @returns {Promise<RegistryClientList | InvalidListRequest>} */
 export async function list(input,options) {
   const invalid = {status:"BLOCKED",partial:true,reasons:[{code:"INVALID_REQUEST"}]};
-  for (const key of ["profile","root","transport","verifyList","browser"]) {
-    if (key in options && !Object.prototype.propertyIsEnumerable.call(options,key)) return invalid;
-  }
+  if (!visibleRouting(options)) return invalid;
   options = {...options};
-  if (!valid(input,options)) return invalid;
+  if (!validListRequest(input,options)) return invalid;
   input = {...input};
   const {scope} = input;
   const sections = {};
   const ticket = scope !== "local" && beginList(options);
   try {
-    const pending = ticket && remote(options,ticket);
+    // Обработчик отказа нужен сразу. При отмене личной части до deliver
+    // может не дойти, даже если общий ответ уже получен.
+    const pending = ticket && remote(options,ticket).catch(() => undefined);
     if (scope !== "shared") {
       sections.local = select(await personal(options),input);
-      await options.onLocal?.(structuredClone(sections.local));
+      if (options.onLocal && !options.signal?.aborted)
+        await awaitProvider(options.signal,signal => options.onLocal(structuredClone(sections.local),signal));
     }
     if (pending) sections.shared = await deliver(pending,options,ticket,input);
     const values = Object.values(sections);

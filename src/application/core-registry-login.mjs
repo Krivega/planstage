@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import { sha256 } from "../kernel/hash.mjs";
 import { audience, decode, loginBytes } from "./core-registry-contract.mjs";
 import { checkInstallation } from "./core-registry-state.mjs";
-import { pinProfile, profileKeys, readPinnedProfile, readRevocationProfile } from "./core-registry-trust.mjs";
+import { awaitProvider, pinProfile, profileKeys, readPinnedProfile, readRevocationProfile } from "./core-registry-trust.mjs";
 
 /** @import { RegistryClientResult, RegistryClientStatus, RegistryClientLogout } from "../kernel/registry-client-types.js" */
 
@@ -123,14 +123,12 @@ async function reserve(redirectUri) {
 
 async function request(options,profile,route,body,pair,signal = options.signal) {
   const limits = {timeoutMs:5000,maxBytes:route === "/v1/plans" ? 8*1024*1024 : 16384};
-  const deadline = AbortSignal.timeout(limits.timeoutMs);
-  const abort = signal ? AbortSignal.any([signal,deadline]) : deadline;
-  abort.throwIfAborted();
-  profile = structuredClone(profile);
-  const client = pair ? options.transport.withIdentity({cert:pair.cert,key:pair.key},profile) : options.transport;
-  const {statusCode,bytes} = await client.request(profile,route,body && json(body),limits,abort);
-  // Даже при поздней отмене подтверждение позволяет отозвать выданную пару.
-  if (route !== "/login/confirm") abort.throwIfAborted();
+  const {statusCode,bytes} = await awaitProvider(signal,abort => {
+    profile = structuredClone(profile);
+    const client = pair ? options.transport.withIdentity({cert:pair.cert,key:pair.key},profile) : options.transport;
+    abort.throwIfAborted();
+    return client.request(profile,route,body && json(body),limits,abort);
+  },limits.timeoutMs,route === "/login/confirm");
   requireThat(statusCode === 200 && bytes instanceof Uint8Array && bytes.length <= limits.maxBytes,"LOGIN_RESPONSE");
   return {data:decode(bytes),bytes};
 }
@@ -270,21 +268,21 @@ async function expire(options,pin,store) {
   return true;
 }
 
-async function revoke(options,pin,guard,pair) {
+async function revoke(options,pin,guard,pair,signal = null) {
   const currentPin = unwrap(await readRevocationProfile(options));
   guard();
   requireThat(currentPin.sha256 === pin.sha256,"PROFILE_CHANGED");
   currentAuthorities(currentPin.profile,options.clock.now());
   current(pair,options.clock);
-  const {data} = await request(options,currentPin.profile,"/login/logout",{session:pair.session},pair,null);
+  const {data} = await request(options,currentPin.profile,"/login/logout",{session:pair.session},pair,signal);
   requireThat(exact(data,["revoked"]) && data.revoked === true,"REVOCATION_FAILED");
 }
 
-async function invalidate(options,pin,guard,store,pair) {
+async function invalidate(options,pin,guard,store,pair,signal) {
   const {session,pending,write} = store;
   if (session.data.mode !== "revoking") await write(session,{...session.data,mode:"revoking"});
   try {
-    await revoke(options,pin,guard,pair);
+    await revoke(options,pin,guard,pair,signal);
     if (pending.data) await write(pending);
     await write(session);
     return ready({revoked:true});
@@ -436,7 +434,7 @@ export function logout(options) {
       requireThat(selected.session.generation === store.session.generation &&
         selected.pending.generation === store.pending.generation,"SESSION_CHANGED");
       if (await expire(options,pin,store)) return ready({expired:true,revoked:false});
-      if (store.session.data) return invalidate(options,pin,guard,store,savedPair(pin.profile,store));
+      if (store.session.data) return invalidate(options,pin,guard,store,savedPair(pin.profile,store),options.signal);
       if (store.pending.data) return uncertain("ISSUANCE_UNCONFIRMED",possible(pin.profile,store.pending.data,options.clock));
       return ready({session:"absent",revoked:false});
     }));
@@ -463,8 +461,16 @@ async function reserveRead({storage,signal},name,latest) {
 function read(options,allowAbsent,check,{latest,serial} = {}) {
   return protect(async () => {
     options = {...options};
+    const {storage,signal} = options;
+    // Отменяем только ожидания чтения. Уже начатый переход состояния
+    // при выходе или отзыве должен завершиться под своей блокировкой.
+    if (signal) options.storage = {
+      snapshot:name => awaitProvider(signal,() => storage.snapshot(name)),
+      update:(...args) => storage.update(...args),
+      exclusive:(...args) => storage.exclusive(...args),
+    };
     const pin = unwrap(await readPinnedProfile(options));
-    const guard = () => checkInstallation(import.meta.filename);
+    const guard = () => { signal?.throwIfAborted(); checkInstallation(import.meta.filename); };
     const store = await records(options,pin,guard);
     const {session,pending} = store;
     const counter = sha256(JSON.stringify(["plans",options.profile,pin.sha256]));
@@ -493,6 +499,7 @@ function read(options,allowAbsent,check,{latest,serial} = {}) {
       })));
     };
     await unchanged();
+    signal?.throwIfAborted();
     if (!session.data || pending.data || session.data.mode !== "active") {
       requireThat(allowAbsent && !check,"LOGIN_REQUIRED");
       const state = session.data ? "revoking" : pending.data ? "pending" : "absent";
@@ -510,6 +517,7 @@ function read(options,allowAbsent,check,{latest,serial} = {}) {
       options.signal?.throwIfAborted();
     }
     current(pair,options.clock);
+    signal?.throwIfAborted();
     if (!allowAbsent) return ready({...pin,pair,generation:session.generation,...(serial && {serial})});
     return summary(pin.profile,"active",pair,check ? "checked" : "notChecked");
   });

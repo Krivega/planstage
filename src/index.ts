@@ -3,6 +3,11 @@ export { createCoreClient } from "./application/core-client.mjs";
 export {resolveExtensionResult} from "./application/core-extension-results.mjs";
 export type {ExtensionByKind,ExtensionInput,ExtensionValues,ExtensionProvider,ExtensionOptions,ExtensionEvent} from "./kernel/extension-types.js";
 export type * from "./kernel/types.js";
+export { createRegistryClient } from "./application/core-registry-client.mjs";
+export type * from "./kernel/registry-client-types.js";
+// RegistryClient уже описывает клиент резервов coreClients.createRegistryClient.
+export type { RegistryClient } from "./kernel/types.js";
+export type { RegistryClient as UniversalRegistryClient } from "./kernel/registry-client-types.js";
 export { rebindLocalRegistry } from "./application/core-local-rebind.mjs";
 export { recoverLocalFinish } from "./application/core-local-recover-finish.mjs";
 export { createPlanStageCore } from "./application/core.mjs";
