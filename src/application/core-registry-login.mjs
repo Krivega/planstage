@@ -2,7 +2,7 @@ import { createHash, createPrivateKey, generateKeyPairSync, randomBytes, sign, X
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { sha256 } from "../kernel/hash.mjs";
-import { audience, decode, loginBytes } from "./core-registry-contract.mjs";
+import { audience, decode, listProtocolIssues, loginBytes } from "./core-registry-contract.mjs";
 import { checkInstallation } from "./core-registry-state.mjs";
 import { awaitProvider, pinProfile, profileKeys, readPinnedProfile, readRevocationProfile } from "./core-registry-trust.mjs";
 
@@ -17,6 +17,7 @@ const lifetime = 300000;
 class Refusal extends Error {
   constructor(result) { super(); this.result = result; }
 }
+class IncompatibleList extends Refusal {}
 function requireThat(ok,code) {
   if (!ok) throw new Refusal(failure(code));
 }
@@ -181,10 +182,10 @@ async function verifyAccess(options,profile,pair,signal = options.signal) {
   const timeout = AbortSignal.timeout(5000);
   const deadline = signal ? AbortSignal.any([signal,timeout]) : timeout;
   const {data,bytes} = await request(options,profile,"/v1/plans",undefined,pair,deadline);
-  requireThat(data.status === "READY" && data.complete === true && data.sourceId === profile.sourceId &&
-    data.audience === pair.audience && data.serviceRevision === profile.serviceRevision &&
-    data.operationReadVersion === 2,"LIST_INVALID");
+  const reasons = listProtocolIssues(data,profile,pair.audience);
+  requireThat(reasons,"LIST_INVALID");
   deadline.throwIfAborted();
+  if (reasons.length) return reasons;
   const {promise,reject} = Promise.withResolvers();
   const cancel = () => reject(Error());
   deadline.addEventListener("abort",cancel,{once:true});
@@ -194,6 +195,7 @@ async function verifyAccess(options,profile,pair,signal = options.signal) {
     deadline.throwIfAborted();
     currentProfile(profile,options.clock);
     current(pair,options.clock);
+    return reasons;
   } finally { deadline.removeEventListener("abort",cancel); }
 }
 
@@ -352,7 +354,8 @@ async function connect(options,pin,guard,store,listener) {
     await store.write(store.pending);
     await bound(options,pin,guard);
     signal.throwIfAborted();
-    await verifyAccess(options,profile,active,signal);
+    const reasons = await verifyAccess(options,profile,active,signal);
+    if (reasons.length) throw new IncompatibleList({status:"BLOCKED",reasons});
     await bound(options,pin,guard);
     current(active,options.clock);
     signal.throwIfAborted();
@@ -362,7 +365,7 @@ async function connect(options,pin,guard,store,listener) {
     current(active,options.clock);
     signal.throwIfAborted();
     return summary(profile,"active",active,"checked");
-  } catch {
+  } catch (error) {
     // Ошибка синхронизации после rename не исключает публикацию записи.
     // Перечитать поколение перед отменой и не снимать чужую блокировку.
     const uncertainResult = uncertain("REVOCATION_UNCONFIRMED",active.expiresAt);
@@ -376,7 +379,7 @@ async function connect(options,pin,guard,store,listener) {
         await revoke(options,pin,guard,active);
         if (latest.pending.data?.fingerprint === fingerprint) await latest.write(latest.pending);
       }
-      return failure("LOGIN_NOT_SAVED");
+      return error instanceof IncompatibleList ? error.result : failure("LOGIN_NOT_SAVED");
     } catch { return uncertainResult; }
   }
 }
@@ -518,9 +521,13 @@ function read(options,allowAbsent,check,{latest,serial} = {}) {
       current(pair,options.clock);
     }
     if (check) {
-      await verifyAccess(options,pin.profile,pair);
+      const reasons = await verifyAccess(options,pin.profile,pair);
       await unchanged();
-      options.signal?.throwIfAborted();
+      signal?.throwIfAborted();
+      if (reasons.length) {
+        checkSessionTime({profile:pin.profile,pair},options.clock);
+        return {status:"BLOCKED",reasons};
+      }
     }
     current(pair,options.clock);
     signal?.throwIfAborted();

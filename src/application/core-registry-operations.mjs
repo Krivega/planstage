@@ -107,7 +107,10 @@ async function preflight(context) {
   check(sessionKey(reading) === sessionKey(session),"SESSION_CHANGED");
   guard();
   const section = await readShared(profile,{pair,clock,signal,verifyList},transport);
-  if (section.status !== "READY") check(false,section.reasons[0].code,section.status);
+  if (section.status !== "READY") {
+    await current(context,reading.serial);
+    unwrap({status:section.status,reasons:section.reasons});
+  }
   const rows = section.rows.filter(row => row.key.id === key.id);
   const active = rows.filter(row => !row.archived);
   const last = rows.reduce((max,row) => Math.max(max,row.key.generation),0);

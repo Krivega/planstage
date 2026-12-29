@@ -225,14 +225,18 @@ test("incomplete, stale or incompatible reading blocks both POSTs, including att
     select(action);
     if (action === "attach") ready(await install({sha256:service.sha256,attachNotice}));
     const original = structuredClone(plans);
-    const changes = [{complete:false},{serviceRevision:"older"},{operationReadVersion:1}, {operationReadVersion:undefined}];
+    const legacy = {complete:undefined,operationReadVersion:undefined,serviceRevision:undefined};
+    const changes = [legacy,{complete:false},{serviceRevision:"older"},{operationReadVersion:1}, {operationReadVersion:undefined}];
     if (action !== "attach") changes.push({rows:[]},{rows:[{...plans.rows[0],stamp:{...plans.rows[0].stamp,revision:2}}]});
     for (const phase of ["preview","apply"]) {
       const input = phase === "preview" ? service.command : ready(await api.preview(service.command)).value.approved;
       const count = routes().length;
       for (const change of changes) {
         Object.assign(plans,original,change);
-        assert.notEqual((await call(phase,input)).status,"READY");
+        const result = await call(phase,input);
+        assert.notEqual(result.status,"READY");
+        if (change === legacy) assert.deepEqual(result.reasons,[{code:"LIST_COMPLETENESS_UNCONFIRMED"},
+          {code:"OPERATION_READ_V2_REQUIRED"},{code:"SERVICE_REVISION_UNCONFIRMED"}]);
       }
       Object.assign(plans,original);
       assert.deepEqual(routes().slice(count),changes.map(() => "/v1/plans"));
@@ -244,6 +248,20 @@ test("incomplete, stale or incompatible reading blocks both POSTs, including att
     }
     ready(await api.apply(service.preview.approved));
   }
+});
+
+test("FR-05 a preview cannot diagnose a superseded list response",async t => {
+  const {client,service,routes,options} = await fixture(t);
+  let newer;
+  const api = client({transport:{withIdentity:() => ({async request(...args) {
+    const response = options.transport.withIdentity().request(...args);
+    newer = await client({root:undefined}).list({scope:"shared"});
+    return reply({...JSON.parse(response.bytes),operationReadVersion:1});
+  }})}});
+  const previous = await api.preview(service.command);
+  assert.equal(newer.status,"READY");
+  assert.deepEqual(previous.reasons,[{code:"REQUEST_CHANGED"}]);
+  assert.deepEqual(routes(),["/v1/plans","/v1/plans"]);
 });
 
 test("another clone, adjacent worktree and a new root inode never inherit approval",async t => {

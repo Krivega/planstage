@@ -76,6 +76,52 @@ test("shared outside Git checks the entire response, even an archived row hidden
   assert.notEqual(result.status,"READY");
 });
 
+test("FR-05 identifies missing list guarantees without inferring an old server from corrupt data",async () => {
+  const valid = plans();
+  const profileValue = profile("north");
+  const legacy = {complete:undefined,operationReadVersion:undefined,serviceRevision:undefined};
+  for (const [change,codes] of [
+    [{complete:undefined},["LIST_COMPLETENESS_UNCONFIRMED"]],
+    [{complete:false},["LIST_COMPLETENESS_UNCONFIRMED"]],
+    [{operationReadVersion:1},["OPERATION_READ_V2_REQUIRED"]],
+    [{operationReadVersion:undefined},["OPERATION_READ_V2_REQUIRED"]],
+    [{serviceRevision:undefined},["SERVICE_REVISION_UNCONFIRMED"]],
+    [{serviceRevision:"old"},["SERVICE_REVISION_UNCONFIRMED"]],
+    [legacy,["LIST_COMPLETENESS_UNCONFIRMED","OPERATION_READ_V2_REQUIRED","SERVICE_REVISION_UNCONFIRMED"]],
+    [{...legacy,audience:vectors.north.next},["INVALID_RESPONSE"]],
+    [{...legacy,sourceId:"south-shared"},["INVALID_RESPONSE"]],
+    [{...legacy,status:"UNKNOWN"},["INVALID_RESPONSE"]],
+    [{...legacy,unexpected:"secret"},["INVALID_RESPONSE"]],
+    [{...legacy,rows:null},["INVALID_RESPONSE"]],
+    [{...legacy,rows:[null]},["INVALID_RESPONSE"]],
+    [{...legacy,rows:[{...valid.rows[0],leases:"bad"}]},["INVALID_RESPONSE"]],
+    [{...legacy,rows:wireExamples("north").plans.draft.changed.rows},
+      ["LIST_COMPLETENESS_UNCONFIRMED","OPERATION_READ_V2_REQUIRED","SERVICE_REVISION_UNCONFIRMED"]],
+    [{complete:"false"},["INVALID_RESPONSE"]],
+    [{operationReadVersion:"secret"},["INVALID_RESPONSE"]],
+    [{serviceRevision:null},["INVALID_RESPONSE"]],
+  ]) {
+    const response = reply({...valid,...change});
+    const section = await readShared(profileValue,session,endpoint(() => response));
+    assert.equal(section.status,"UNKNOWN");
+    assert.equal(section.occupancy,"UNKNOWN");
+    assert.equal(section.rows,undefined);
+    assert.equal(verifyList(response.bytes,profileValue,session.pair.audience),false);
+    assert.deepEqual(section.reasons,codes.map(code => ({code})));
+  }
+});
+
+test("FR-05 a late list is a timeout even when the response lacks v2",async () => {
+  let time = 0;
+  const clock = {now:Date.now,monotonic:() => time};
+  const section = await readShared(profile("north"),{...session,clock},endpoint(() => {
+    time += 5000;
+    return reply({...plans(),operationReadVersion:undefined});
+  }));
+  assert.deepEqual(section.reasons,[{code:"LIST_TIMEOUT"}]);
+  assert.equal(section.rows,undefined);
+});
+
 test("incomplete or incompatible protocol keeps occupancy unknown and repeated keys hide all rows",async () => {
   const valid = plans();
   const read = data => readShared(profile("north"),session,endpoint(() => reply(data)));

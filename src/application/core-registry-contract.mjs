@@ -44,6 +44,95 @@ export function decode(bytes) {
   return JSON.parse(raw);
 }
 
+const states = ["draft","active","preparing","completed","cancelled","superseded"];
+export const listState = value => states.includes(value);
+export const listText = value => typeof value === "string" && value.trim() && !/\p{Cc}/u.test(value) && value.isWellFormed();
+
+function publicationValid(value) {
+  const shape = (...extra) => fields(value,["unit","operationId","author","state",...extra]);
+  return listText(value?.unit) && positive(value.author) &&
+    matches(value.operationId,/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/) &&
+    (value.state === "unknown" && shape() ||
+      value.state === "pending" && shape("message") && listText(value.message) ||
+      value.state === "confirmed" && shape("publisher","head") && positive(value.publisher) &&
+        matches(value.head,/^[a-f0-9]{40}$/));
+}
+
+function stampValid(stamp,key) {
+  return fields(stamp,["project","store","id","generation","revision","policyRevision","intent","stateVersion"]) &&
+    ["project","store","id","generation"].every(field => stamp[field] === key[field]) &&
+    [stamp.revision,stamp.policyRevision,stamp.stateVersion].every(positive) &&
+    matches(stamp.intent,/^[a-f0-9]{64}$/);
+}
+
+export function validRows(rows,policy,shared) {
+  if (!Array.isArray(rows)) return false;
+  const seen = new Set();
+  const ownerValid = value => listText(value) && (shared?.conventions.owner !== "decimal" ||
+    positive(Number(value)) && String(Number(value)) === value);
+  let source = shared?.sourceId;
+  for (const row of rows) {
+    if (!fields(row,["key","state","archived","leases","nextAction"],["stamp","publication","history"])) return false;
+    const {key,leases,history,stamp,state,archived,publication} = row;
+    if (!fields(key,["project","store","kind","sourceId","id","generation"])) return false;
+    const {project,store,kind,sourceId,id,generation} = key;
+    source ??= sourceId;
+    const full = JSON.stringify([project,store,kind,sourceId,id,generation]);
+    if (seen.has(full) || project !== policy.project || store !== policy.store || !listText(sourceId) ||
+        sourceId !== source || kind !== (shared ? "shared" : "local") || !positive(generation) ||
+        !matches(id,/^[a-z0-9]+(?:-[a-z0-9]+)*$/) || id === "archive" || !label(id) ||
+        !id.startsWith(shared?.conventions.prefix ?? "") || !listState(state) ||
+        typeof archived !== "boolean" || row.nextAction !== "history") return false;
+    // Фильтр архива не должен скрыть открытую привязку или обойти проверку stamp.
+    if (archived && !["completed","cancelled","superseded"].includes(state)) return false;
+    seen.add(full);
+    if (!Array.isArray(leases) || leases.some(item => !fields(item,["unit","owner","expiresAt"]) ||
+        !listText(item.unit) || !ownerValid(item.owner) || !positive(item.expiresAt))) return false;
+    if (leases.length && (state !== "active" || archived ||
+        new Set(leases.map(lease => lease.unit)).size !== leases.length)) return false;
+    if ((shared || history !== undefined) && (!Array.isArray(history) || history.some(event =>
+        !fields(event,["type","subject","actor"]) || !listText(event.type) || event.subject !== id || !listText(event.actor))))
+      return false;
+    if (stamp !== undefined && !stampValid(stamp,key) ||
+        publication !== undefined && !publicationValid(publication)) return false;
+    // Подтверждение CI может увеличить версию без события, а record
+    // сопровождает основное событие. Проверяем только нижнюю границу.
+    if (stamp && history) {
+      const changes = history.filter(event => ["prepare","activate","revise","begin","finish",
+        "complete","cancel","supersede","archive"].includes(event.type));
+      if (stamp.stateVersion < 1+changes.length) return false;
+    }
+    if (!stamp && !archived && ["draft","active"].includes(state) && shared?.writes?.ids.includes(id)) return false;
+  }
+  return true;
+}
+
+// Диагностируем только гарантии ответа для ожидаемых источника и сеанса.
+// undefined — неверная структура или привязка. Пустой массив не заменяет проверку строк.
+export function listProtocolIssues(data,profile,audience) {
+  if (!fields(data,["status","reasons","rows","sourceId","audience"],
+      ["complete","operationReadVersion","serviceRevision"]) ||
+      data.status !== "READY" || !Array.isArray(data.reasons) || data.reasons.length ||
+      !Array.isArray(data.rows) || data.sourceId !== profile.sourceId || data.audience !== audience) return;
+  const complete = Object.hasOwn(data,"complete") ? data.complete : undefined;
+  const version = Object.hasOwn(data,"operationReadVersion") ? data.operationReadVersion : undefined;
+  const revision = Object.hasOwn(data,"serviceRevision") ? data.serviceRevision : undefined;
+  if (complete !== undefined && typeof complete !== "boolean" ||
+      version !== undefined && !positive(version) || revision !== undefined && !token(revision)) return;
+  const reasons = [];
+  if (complete !== true) reasons.push({code:"LIST_COMPLETENESS_UNCONFIRMED"});
+  if (version !== 2) reasons.push({code:"OPERATION_READ_V2_REQUIRED"});
+  if (revision !== profile.serviceRevision) reasons.push({code:"SERVICE_REVISION_UNCONFIRMED"});
+  // У прежнего формата нет трёх гарантий и может не быть stamp черновика.
+  // Этот вариант пригоден только для объяснения отказа, строки из него не выдаём.
+  if (reasons.length) {
+    const legacy = complete === undefined && version === undefined && revision === undefined;
+    const source = legacy ? {sourceId:profile.sourceId,conventions:profile.conventions} : profile;
+    if (!validRows(data.rows,profile.policy,source)) return;
+  }
+  return reasons;
+}
+
 // URL должны быть точными. Не нормализуем явные учётные данные, порт,
 // путь или пустой '?' / '#' до сравнения с доверенным значением.
 function web(value, origin = false) {

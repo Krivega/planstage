@@ -111,6 +111,9 @@ const reasons = {
   REVOCATION_UNCONFIRMED:"Отзыв не подтверждён. Повторите registry logout.",
   ISSUANCE_UNCONFIRMED:"Выдача не подтверждена. Сверьте сеанс с оператором.",
   NO_CONNECTION:"Нет связи. Занятость неизвестна.",
+  LIST_COMPLETENESS_UNCONFIRMED:"Служба не подтвердила полноту списка планов.",
+  OPERATION_READ_V2_REQUIRED:"Служба не подтвердила поддержку чтения результатов операций по протоколу v2.",
+  SERVICE_REVISION_UNCONFIRMED:"Ответ не подтверждает редакцию службы из профиля. Сверьте профиль с оператором.",
   ACCESS_DENIED:"Доступ запрещён. Уточните права у оператора.",
 };
 const date = ms => new Date(ms).toJSON() ?? ms+" мс Unix";

@@ -151,6 +151,37 @@ test("installed API installs offline without ambient transport, CLI reads the sa
   api.close();
 });
 
+test("FR-05 explains a legacy list in text and JSON, including status --check",async t => {
+  const {client,providers,calls,plans,pin} = await fixture(t);
+  const api = client();
+  ready(await api.login(pin()));
+  delete plans.complete;
+  delete plans.operationReadVersion;
+  delete plans.serviceRevision;
+  const before = calls.length;
+  const reasons = [{code:"LIST_COMPLETENESS_UNCONFIRMED"},{code:"OPERATION_READ_V2_REQUIRED"},
+    {code:"SERVICE_REVISION_UNCONFIRMED"}];
+  for (const [args,exit] of [[shared,2],[[...status,"--check"],1]]) {
+    const {code,stdout} = await cli(args,providers);
+    assert.equal(code,exit);
+    assert.match(stdout,/полнот/);
+    assert.match(stdout,/v2/);
+    assert.match(stdout,/редакци/);
+    assert.doesNotMatch(stdout,/group-demo|участник/i);
+    const json = await cli([...args,"--json"],providers);
+    assert.equal(json.code,exit);
+    const result = JSON.parse(json.stdout);
+    assert.deepEqual(result.reasons,reasons);
+    assert.equal(result.shared?.rows,undefined);
+  }
+  plans.audience = hash("wrong");
+  assert.deepEqual(JSON.parse((await cli([...shared,"--json"],providers)).stdout).reasons,[{code:"INVALID_RESPONSE"}]);
+  assert.deepEqual(JSON.parse((await cli([...status,"--check","--json"],providers)).stdout).reasons,[{code:"LIST_INVALID"}]);
+  assert.deepEqual(calls.slice(before),Array(6).fill("/v1/plans"));
+  ready(await api.logout());
+  api.close();
+});
+
 test("installed login, check, filters, logout and explicit replacement",async t => {
   const {client,providers,calls,plans,pin,value} = await fixture(t);
   const source = pin();

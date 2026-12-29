@@ -150,6 +150,35 @@ async function setup(t) {
   return {...f,auth,value,session,pin,code,state,log,faults,reply};
 }
 
+test("FR-05 reports missing v2 on login only after confirmed revocation",async t => {
+  for (const confirmed of [true,false]) {
+    const {auth,options,pin,log,faults,reply} = await setup(t);
+    faults.list = data => ({...data,operationReadVersion:undefined});
+    if (!confirmed) faults.logout = () => reply({revoked:false});
+    const result = await auth.login(pin,options);
+    assert.deepEqual(log.calls,["/login/begin","/login/confirm","/v1/plans","/login/logout"]);
+    assert.equal(result.status,confirmed ? "BLOCKED" : "UNKNOWN");
+    assert.equal(result.reasons[0].code,confirmed ? "OPERATION_READ_V2_REQUIRED" : "REVOCATION_UNCONFIRMED");
+    assert.equal((await auth.status({},options)).value.session,confirmed ? "absent" : "revoking");
+  }
+});
+
+test("FR-05 a later status check supersedes an incompatible reply in flight",async t => {
+  const {auth,options,pin,faults} = await setup(t);
+  assert.equal((await auth.login(pin,options)).status,"READY");
+  let newer;
+  faults.list = async data => {
+    delete faults.list;
+    newer = await auth.status({check:true},options);
+    return {...data,operationReadVersion:undefined};
+  };
+  const earlier = await auth.status({check:true},options);
+  assert.equal(newer.status,"READY");
+  assert.deepEqual(earlier.reasons,[{code:"REQUEST_CHANGED"}]);
+  faults.list = data => ({...data,complete:undefined,rows:[null]});
+  assert.deepEqual((await auth.status({check:true},options)).reasons,[{code:"LIST_INVALID"}]);
+});
+
 test("login signs the CSR and proof, verifies the recipient, status does not return credentials", async t => {
   const {auth,options,pin,value,log,state,code,root} = await setup(t);
   const result = await auth.login(pin,options);
