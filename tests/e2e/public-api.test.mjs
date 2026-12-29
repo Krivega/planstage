@@ -50,6 +50,8 @@ async function inspectRegistry(options:RegistryClientOptions,old:ReturnType<type
     {profile:"north",confirm:async () => true});
   const preview:RegistryClientResult<RegistryClientPreview>=await client.preview({
     action:"attach",key:{kind:"shared",id:"demo"},subject:"sha"});
+  // @ts-expect-error all is a read filter, never a write destination
+  await client.preview({action:"attach",key:{kind:"shared",id:"demo"},subject:"sha",scope:"all"});
   if (preview.status==="READY") {
     const approval:RegistryClientApproval=preview.value.approved;
     const effect:RegistryClientResult<RegistryClientReceipt>=await client.apply(approval);

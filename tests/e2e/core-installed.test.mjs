@@ -6,9 +6,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {delimiter,join,dirname} from "node:path";
 import {execFileSync,spawnSync} from "node:child_process";
-import {chmodSync,symlinkSync,cpSync,existsSync,mkdirSync,readFileSync,readdirSync,realpathSync,renameSync,rmSync,unlinkSync,writeFileSync} from "node:fs";
+import {chmodSync,symlinkSync,cpSync,existsSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,realpathSync,renameSync,rmSync,unlinkSync,writeFileSync} from "node:fs";
 import {pathToFileURL} from "node:url";
 import {bin,emptyProject,manifest,legacyProject,temp,projectEnv} from "../helpers/packed.mjs";
+import {verifyBuild} from "../helpers/package-fixture.mjs";
 
 test("Дочерний процесс использует временный каталог установки вне рабочего дерева",()=>{
   const {cwd,env}=emptyProject();
@@ -101,9 +102,62 @@ test("Установленный архив содержит оба API, тип�
   assert.equal(api.createPlanStage({root:old.cwd}).locate(created.id).id,created.id);
 });
 
+test("installed registry client доступен только из корня пакета вне Git",()=>{
+  const cwd=mkdtempSync(join(temp,"consumer-"));
+  const pkg=join(bin,"../..");
+  assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(pkg,"package.json"))).exports),["."]);
+  const files=new Set(manifest.files.map(row=>row.path));
+  for(const name of ["dist/cli/registry.mjs","dist/cli/registry.d.mts",
+    "dist/kernel/registry-client-types.js","dist/kernel/registry-client-types.d.ts",
+    "dist/application/core-registry-client.mjs","dist/application/core-registry-client.d.mts",
+    "dist/application/core-registry-operations.mjs","dist/application/core-registry-operations.d.mts"]) {
+    assert.ok(files.has(name),name);
+    assert.ok(existsSync(join(pkg,name)),name);
+  }
+  execFileSync(process.execPath,["--input-type=module","-e",`
+    import assert from "node:assert/strict";
+    import * as installed from "planstage";
+    assert.equal(typeof installed.createRegistryClient,"function");
+    await assert.rejects(import("planstage/dist/application/core-registry-client.mjs"),
+      {code:"ERR_PACKAGE_PATH_NOT_EXPORTED"});
+  `],{cwd,env:projectEnv(cwd)});
+});
+
+test("Проверка архива обнаруживает отсутствие модуля CLI registry до запуска",()=>{
+  const pkg=join(bin,"../..");
+  const dir=mkdtempSync(join(temp,"incomplete-"));
+  const missing="dist/cli/registry.mjs";
+  const archive=join(dir,"incomplete.tgz");
+  const tar=(...args)=>execFileSync("/usr/bin/tar",args,{env:{PATH:"/usr/bin:/bin",COPYFILE_DISABLE:"1"}});
+  tar("-czf",archive,"--exclude=planstage/"+missing,"-C",dirname(pkg),"planstage");
+  tar("-xzf",archive,"-C",dir);
+  const copy=join(dir,"planstage");
+  const present=row=>existsSync(join(copy,row.path));
+  assert.deepEqual(manifest.files.filter(row=>!present(row)).map(row=>row.path),[missing]);
+  const files=manifest.files.filter(present);
+  assert.throws(()=>verifyBuild(pkg,copy,{...manifest,files}),/В кандидате нет файла сборки: dist\/cli\/registry\.mjs/);
+});
+
 test("Строгий TypeScript-потребитель видит типы версии 6 и различает просмотр и запись",()=>{
-  const {cwd}=emptyProject();
+  const cwd=mkdtempSync(join(temp,"consumer-"));
   writeFileSync(join(cwd,"consumer.mts"),`
+    import {createRegistryClient,type RegistryClientOptions,type RegistryClientCommand,
+      type RegistryClientApproval,type RegistryClientReceipt,type RegistryClientResult} from "planstage";
+    declare const registryOptions:RegistryClientOptions;
+    const registry=createRegistryClient(registryOptions);
+    const command:RegistryClientCommand={action:"attach",key:{kind:"shared",id:"demo"},subject:"sha"};
+    const inspection=await registry.preview(command);
+    if(inspection.status==="READY") {
+      const approval:RegistryClientApproval=inspection.value.approved;
+      const applied:RegistryClientResult<RegistryClientReceipt>=await registry.apply(approval);
+      // @ts-expect-error Область all доступна только при чтении.
+      await registry.apply({...approval,scope:"all"});
+    }
+    // @ts-expect-error Применение требует отдельного одобрения.
+    await registry.apply();
+    // @ts-expect-error Запись возможна только по общему ключу.
+    await registry.preview({...command,key:{kind:"all",id:"demo"}});
+    registry.close();
     import {runCoreCli, type RevisionSource, coreRecoveryKey, type CoreApplication, createPlanStageCore, createCoreClient, type CoreClient, createExtensions, type ExtensionByKind, type ExtensionInput, type CoreOptions, type CoreChange} from "planstage";
     import {type SqliteProjectContext,type SqliteAdoption,sqliteBinding,openSqliteSource,adoptSqliteSource} from "planstage";
     import type {WorkPlan,WorkFacts,SupplierPlan,CIContract} from "planstage";

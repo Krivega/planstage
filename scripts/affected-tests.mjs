@@ -45,7 +45,8 @@ export function changedPaths(root,ref) {
 // При добавлении потребителя внесите сюда его входы, в том числе из внутренних каталогов.
 const documentationConsumers = [
   [/^docs\/core-configuration-target\.ru\.md$/, ["core-outcomes", "core-reference"]],
-  [/^docs\/core(?:-(clients|configuration|decisions|planning))?\.ru\.md$/, ["core-docs"]],
+  [/^docs\/core-clients\.ru\.md$/, ["core-docs", "standalone"]],
+  [/^docs\/core(?:-(configuration|decisions|planning))?\.ru\.md$/, ["core-docs"]],
   [/^docs\/core-migration\.ru\.md$|^docs\/schemas(?:\.ru)?\.md$/, ["migration-docs"]],
   [/^docs\/migration\.md$/, ["delivery-docs", "migration-docs"]],
   [/^docs\/coordination\.md$/, ["composition-08", "delivery-docs", "migration-docs"]],

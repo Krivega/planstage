@@ -112,6 +112,22 @@ test("Матрица Core проверяется вместе с маршрут�
 const specification = "docs/superpowers/specs/design.md";
 const developmentPlan = "docs/superpowers/plans/implementation.md";
 
+test("P9. Пример запуска выбирает установленный клиент, типы охватывают пакет, неопределённые импорты расширяют набор",()=>{
+  const files=suiteFiles(process.cwd());
+  const select=(...changes)=>selectTests({files,changes,complete:true});
+  assert.deepEqual(select("docs/core-clients.ru.md").files,[
+    "tests/e2e/core-docs.test.mjs","tests/e2e/document-links.test.mjs","tests/e2e/standalone.test.mjs"]);
+  const types="src/kernel/registry-client-types.ts";
+  const selected=select(types);
+  assert.equal(selected.full,false,selected.reasons.join(", "));
+  for(const name of ["core-docs","core-installed","core-registry-cli","core-registry-operations","public-api","standalone"])
+    assert.ok(selected.files.includes("tests/e2e/"+name+".test.mjs"),name);
+  assert.equal(select("src/cli/registry.mjs").full,true);
+  assert.equal(select("skills/planstage/SKILL.md").full,true);
+  const dynamic="tests/e2e/core-registry-login.test.mjs";
+  assert.equal(select(types,dynamic).full,true);
+});
+
 test("Проект spec-driven используется и в примерах, и в интерактивном согласовании",()=>{
   const files=suiteFiles(process.cwd());
   const changes=["examples/core/spec-driven/attach.json"];

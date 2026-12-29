@@ -1,14 +1,65 @@
 import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { execFileSync, spawn } from "node:child_process";
-import { readdirSync, mkdirSync, renameSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { readdirSync, mkdirSync, mkdtempSync, realpathSync, renameSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { delimiter, dirname, join } from "node:path";
 import { test } from "node:test";
 
 import { catalog, call, ready } from "../helpers/core-public.mjs";
 import { withoutGlobalOpenSpec } from "../helpers/openspec.mjs";
-import { bin, manifest, legacyProject, project } from "../helpers/packed.mjs";
+import { bin, emptyProject, manifest, legacyProject, project, temp } from "../helpers/packed.mjs";
+import { codeBlocks } from "../helpers/doc-examples.mjs";
+
+test("Доверенный запуск registry из руководства вне Git и из клона исключает подмену Node и CLI",t=>{
+  const examples=codeBlocks("docs/core-clients.ru.md","sh").filter(block=>block.startsWith("registry()"));
+  assert.equal(examples.length,1);
+  const prefix=realpathSync(temp);
+  const node=realpathSync(process.execPath);
+  const work=mkdtempSync(join(dirname(prefix),"registry-"));
+  t.after(()=>rmSync(work,{recursive:true,force:true}));
+  const outside=mkdtempSync(join(work,"outside-"));
+  const clone=join(work,"untrusted clone");
+  const source=emptyProject();
+  execFileSync("git",["clone","-q","--local",source.cwd,clone],
+    {cwd:outside,env:{...source.env,GIT_ALLOW_PROTOCOL:"file"}});
+  const marker=join(clone,"executed");
+  for(const name of ["node","planstage","git"])
+    writeFileSync(join(clone,name),'#!/bin/sh\necho "$0" >> "$MARKER"\nexit 99\n',{mode:0o700});
+  const preload=join(clone,"preload.cjs");
+  writeFileSync(preload,'require("node:fs").appendFileSync(process.env.MARKER,"preload\\n"); process.exit(98);');
+  const env={
+    PREFIX:prefix,HOME:clone,PATH:clone,MARKER:marker,
+    NODE_OPTIONS:"--require="+JSON.stringify(preload),NODE_PATH:clone,NODE_EXTRA_CA_CERTS:preload,
+    NODE_TLS_REJECT_UNAUTHORIZED:"0",GIT_DIR:clone,GIT_CONFIG_GLOBAL:preload,
+  };
+  // Контроль подмены на тех же входах без инструкции запуска.
+  for(const name of ["node","planstage","git"])
+    assert.equal(spawnSync(name,[],{cwd:clone,env}).status,99);
+  assert.equal(spawnSync(node,["-e",""],{cwd:clone,env}).status,98);
+  assert.match(readFileSync(marker,"utf8"),/preload/);
+  rmSync(marker);
+  const run=(cwd,account,executable=node)=>spawnSync("/bin/sh",
+    ["-c",examples[0]+'\nregistry "$@"',"sh","status","--profile","north","--json"],
+    {cwd,env:{...env,ACCOUNT:account,NODE:executable},encoding:"utf8",timeout:10000});
+  const probe=join(outside,"inspect-env");
+  writeFileSync(probe,"#!/bin/sh\n/usr/bin/env\n",{mode:0o700});
+  const checked=run(clone,outside,probe);
+  assert.equal(checked.status,0,checked.stderr);
+  assert.doesNotMatch(checked.stdout,/^(?:NODE_\w+|GIT_DIR|MARKER)=/m);
+  assert.match(checked.stdout,/^PATH=\/usr\/bin:\/bin$/m);
+  assert.match(checked.stdout,/^GIT_CONFIG_NOSYSTEM=1$/m);
+  assert.match(checked.stdout,/^GIT_CONFIG_GLOBAL=\/dev\/null$/m);
+  for(const cwd of [outside,clone]) {
+    const account=mkdtempSync(join(work,"account-"));
+    const result=run(cwd,account);
+    assert.equal(result.status,1,result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout),{status:"BLOCKED",reasons:[{code:"PROFILE_MISSING"}]});
+    assert.ok(existsSync(join(account,".planstage-registry")));
+    assert.ok(!existsSync(join(cwd,".planstage-registry")));
+    assert.ok(!existsSync(marker));
+  }
+});
 
 test("Архив содержит руководство и все команды для работы с планом", () => {
   const { run } = project();
