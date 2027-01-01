@@ -1,31 +1,30 @@
 # Совместимость личного и общего реестров PlanStage с Vinteo
 
-**C4 · редакция 4 · 29 декабря 2026 года · READY.**
+**C4 · редакция 5 · 30 декабря 2026 года · READY.**
 
-Этот паспорт относится к PlanStage `0.16.0-beta.12`. При замене архива
+Этот паспорт относится к PlanStage `0.16.0-beta.13`. При замене архива
 нужно повторить C1–C4 по [плану](../plans/2026-12-22-core-shared-registry-contract.md).
-[Паспорт beta.10](core-shared-registry-contract-beta10.md) сохранён с SHA-256
-`931a533851d795407b8425199cbb2f5e54b79415cfbf63f048a76727bb547996`.
-Редакция 3 для beta.11 передавалась отдельно в материалах оператора Vinteo.
+[Паспорт beta.12](core-shared-registry-contract-beta12.md) сохранён с SHA-256
+`bc8e4b969a870f9db9f018c1ec62f7a5959cac17954e7b268b14c7e309684909`.
 
 ## Проверенная поставка
 
 | Вход C1–C3 | Значение |
 | --- | --- |
-| Пакет | [planstage@0.16.0-beta.12](https://registry.npmjs.org/planstage/-/planstage-0.16.0-beta.12.tgz) |
-| Исходники и тесты | `8e1473ee0b0fb2927cb8354f745b7c9ae992cf03` |
-| Архив | `planstage-0.16.0-beta.12.tgz` |
-| SHA-256 архива | `eef39cb011b31c25756b4aa2eb8ddb1cf2073d75a762ba0883b7fcf109f2058a` |
-| npm `dist.integrity` | `sha512-I2aziP7XbSE9yrhuRNpnWnCIrx0wXkEQFmzdPaAp6UJQCWVvXzA8oU1tdQfLCFZJPhUb0stXnhZ0cbYN1CTHEQ==` |
-| Потребитель | Vinteo, `docs/development/core-client.md`, локальный коммит `b94ffff2dd6f8e433b092502f3e8e7d21ab69e41` поверх `825ed2c4de1777628cdb80413fa10c7bd9d17eaf` |
+| Пакет | [planstage@0.16.0-beta.13](https://registry.npmjs.org/planstage/-/planstage-0.16.0-beta.13.tgz) |
+| Исходники и тесты | `6d1ad38a2d8028c3be8ad2d976a68879e99c9816` |
+| Архив | `planstage-0.16.0-beta.13.tgz` |
+| SHA-256 архива | `7d947f6009625bdb9a7d947c184b830cb1d63a8f75bae979fbfb9e778ff888d2` |
+| npm `dist.integrity` | `sha512-FxmBUjAPtPC8zqJIEH8bml5lAAc8bF2OtZ5KMNMxAhH5DObZNBEYCQqRbYC2aQPGXLbWi/8XOG8H2knhCWUaTg==` |
+| Потребитель | Vinteo, `docs/development/core-client.md`, локальный коммит `8f0bbf9bfe29be33a217493fa9c2fd8efc1b0b69` поверх `07c878bf2a7d99b9d54cfd66126e715f37003f58` |
 | Среда | macOS 15.8.2 (24H225) arm64, Node.js 26.13.1, npm 11.20.0, Git 2.46.1 |
 
 Архив из публичного npm побайтово совпал с локальной копией. Его SHA-256
-совпал со значением из инструкции Vinteo, SHA-512 — с [метаданными npm](https://registry.npmjs.org/planstage/0.16.0-beta.12).
+совпал со значением из инструкции Vinteo, SHA-512 — с [метаданными npm](https://registry.npmjs.org/planstage/0.16.0-beta.13).
 Во всех трёх установках [проверка пакета](../../../tests/helpers/package-fixture.mjs)
 сверила архив, запись о нём в `package-lock.json` и 568 файлов с чистой сборкой.
 SHA-256 файла `package-lock.json` во всех случаях равен
-`bdf42a9f056baad9387738d14cca5caa67f8cd9f59d70c8e3492e01aa6126da3`.
+`6bc8b216386f0a1f987132924ec0386b9252c85d4de71a2fba0c5cf2b442a974`.
 
 Для запуска Core, CLI и внутренних моделей использованы установленные файлы.
 Сами тесты используют также `src/kernel/hash.mjs` из дерева исходников для
@@ -40,7 +39,7 @@ SHA-256 файла `package-lock.json` во всех случаях равен
 | SQLite, два клона с `shared/task` | Источник и поколение совпадают. При потере или замене базы запись запрещена | После `registry-init` и `registry-bind` оба клона увидели поколение 1. После активации совпал `stamp`. Без базы получен `UNKNOWN`, локальный журнал не возник. Подмена файла копией и откат только времени дали `BLOCKED / SOURCE_MISMATCH` без изменения строки журнала |
 
 В первом опыте с двумя пустыми клонами ID источника —
-`6752cd29-d68d-478d-aac1-87364ca4dcaf`. Совпадение `stamp` проверено
+`f0ae87cf-47a5-4f03-ac5b-7ce88ac3a7f2`. Совпадение `stamp` проверено
 на другой паре клонов. Ниже приведены значения одного прогона.
 Vinteo вычисляет собственные `policyHash` и привязки.
 
@@ -48,11 +47,11 @@ Vinteo вычисляет собственные `policyHash` и привязк�
 | --- | --- |
 | `policyHash` для `local/task` | `2f83b785f2b1a1704e0b6c2e75b4c5cbfb5551882863c7e8eee2834c76266603` |
 | `policyHash` для `shared/task` | `15893d36b9934f8f5037f05f5485a720d18476db1f84a02ea1b0b2a709d67fd8` |
-| Личная история, файл `.registered` | `6a52fb7353e344cc76c02ed90d2e7f7cf05dde46ff55f32b5195298f8472d58d` |
-| Личная история, `clock` | `c7cf59d4c427b46f2ae0c8bc3cb8754c4940ff76f7021fe13fdc947c25ceba57` |
-| Личная история, `project.json` | `fdcb701b273d80241d8e4b3ff8735eacccfc89d08228b80a391cfb962d89f243` |
-| `ledger` при подмене файла | `2b33b1df1c9a4f9ee77713fdf4398e7b8134a6fc3772bb796f42cfa42aa9d789` |
-| `ledger` после уменьшения `observed` на единицу | `46e87bab6c7831b0a1da4aac18acc6bcc5a1b2519b86ddecbec4e6f7123bda18` |
+| Личная история, файл `.registered` | `687ac677e791d5edeec0f33c1e00add66b94b6bd82722a7fe999a86530a1d440` |
+| Личная история, `clock` | `1766d26cbaca160730b118489817aec1e6320a7f87ec6fbd084f076ade4fec93` |
+| Личная история, `project.json` | `883c2cec7184e923ede719a7855835d5461ff0906943f571d5ded698fda9122e` |
+| `ledger` при подмене файла | `ed7e9d4bd028c8b66cec7884764512f61bd2da70a19968e47a34ecfc60018f33` |
+| `ledger` после уменьшения `observed` на единицу | `b7b5a0ea4dd73af1289e94935ade1dcbfb7911cb3534af6e83d548a50a9aba55` |
 
 ## C2. Конкуренция и потеря ответа
 
@@ -81,8 +80,8 @@ Vinteo вычисляет собственные `policyHash` и привязк�
 
 | Редакция | `basis` поставки S-01 в `epic` | Решение Core |
 | --- | --- | --- |
-| 1 | `19a6941ebb46a0c32d81c1d9d9f26129ac0bbc70528350e4ff999cf3f6d72f47` | Просмотр `claim` для S-02 разрешён. После `revise` применение прежнего просмотра дало `BLOCKED / STALE_REVISION` без резерва |
-| 2 | `1329c61a24cc108ff06942d8e050879c2dab4868bc90341033914df8325252cc` | Новый критерий отменил прежний результат. Владелец списка снял отметку S-01. После повторного `finish` старая привязка MR, прежнее основание и старый SHA задания по отдельности дали `BLOCKED / GITLAB_MISMATCH`. С актуальными данными и CI допуск открыт до слияния эпика |
+| 1 | `7c09fba7b177a7646b14af6d31a31bc2184397c06bcf6ffd79a0fe827e0d9332` | Просмотр `claim` для S-02 разрешён. После `revise` применение прежнего просмотра дало `BLOCKED / STALE_REVISION` без резерва |
+| 2 | `2d278d62f8df1be1f22377869bd8ec701211cd61d4e1763ee44a6b461f5846c7` | Новый критерий отменил прежний результат. Владелец списка снял отметку S-01. После повторного `finish` старая привязка MR, прежнее основание и старый SHA задания по отдельности дали `BLOCKED / GITLAB_MISMATCH`. С актуальными данными и CI допуск открыт до слияния эпика |
 
 Без итогового MR `@integration` из `epic` в `next` полная поставка и
 просмотр `complete` дали `BLOCKED / DELIVERY_MISSING`. В случае эпика после успешного
@@ -110,8 +109,8 @@ Vinteo вычисляет собственные `policyHash` и привязк�
 ```sh
 npm run build
 node scripts/run-tests.mjs --output "$OUT/c1.json" --files tests/e2e/core-worktrees.test.mjs tests/e2e/core-sqlite.test.mjs tests/e2e/core-sqlite-storage.test.mjs > "$OUT/c1.log" 2>&1
-node scripts/run-tests.mjs --output "$OUT/c2.json" --files tests/e2e/core-sqlite.test.mjs tests/e2e/core-leases.test.mjs tests/e2e/core-recovery.test.mjs > "$OUT/c2.log" 2>&1
-node scripts/run-tests.mjs --output "$OUT/c3.json" --files tests/e2e/core-integrations.test.mjs tests/e2e/core-delivery.test.mjs tests/e2e/core-outcomes.test.mjs tests/e2e/core-closure.test.mjs > "$OUT/c3.log" 2>&1
+node scripts/run-tests.mjs --workers 2 --output "$OUT/c2.json" --files tests/e2e/core-sqlite.test.mjs tests/e2e/core-leases.test.mjs tests/e2e/core-recovery.test.mjs > "$OUT/c2.log" 2>&1
+node scripts/run-tests.mjs --workers 2 --output "$OUT/c3.json" --files tests/e2e/core-integrations.test.mjs tests/e2e/core-delivery.test.mjs tests/e2e/core-outcomes.test.mjs tests/e2e/core-closure.test.mjs > "$OUT/c3.log" 2>&1
 ```
 
 Контрольные суммы относятся к данному прогону. Файлы JSON содержат
@@ -121,27 +120,24 @@ node scripts/run-tests.mjs --output "$OUT/c3.json" --files tests/e2e/core-integr
 
 | Набор | Пройдено | SHA-256 журнала | SHA-256 отчёта JSON |
 | --- | --- | --- | --- |
-| C1 | 53/53 | `395d9910ba535981469bc74a6a8c37ea52ceecfd24527495f70894321f37af4d` | `4f854868ff450ea787776871789a5c772bdadb3ff7b5df1603a5b73897590cc8` |
-| C2 | 61/61 | `817d501a6c0b8b5012c92b406c81536972f9a3c1e09edf213323659760ba082a` | `14324a0b94175b9cc5486c98c3c9f2e7133cf240f9d15ccb69d4f78f33f8be99` |
-| C3 | 102/102, включая 19/19 строк `09.` | `6c770e43b24e60bd86c1942e2d30fd314a7e83dec0545b776083919b6988d79e` | `aba2285fb936e17a5492f23499f976d8d50b2fd1d95cbabd069755b4d6037bd6` |
+| C1 | 53/53 | `b3fd386a7e78a08b9921005e8baab45fb74c04bd922f9c47b1d86abf6b38d333` | `c1a10de2140a746daf9b75b5af512f1ea9559ab4ded636c5333d03a6faae1926` |
+| C2 | 61/61 | `c162f2f16d35efadf74acce056a56ac8ca0febf4cd10effd5ddf58462f337bce` | `03e50483c5d4734a4df2be1a2d525671ce2c5ababd798039e64b6a25736eeaeb` |
+| C3 | 102/102, включая 19/19 строк `09.` | `49a0b43388a429e38df2b7f857c91eb543cec0ba454dc737543f99c709c0b4fc` | `03ff609c9bef03250f5c7ffa4b99528b08fcb56ed53a7661c89198397175a587` |
 
 В каждом наборе ноль ошибок, отмен, пропусков и отложенных тестов.
-В рабочей ветке команды `npm run test:affected -- --base HEAD --list` и
-`npm run test:affected -- --base HEAD` выбрали проверку четырёх внутренних
-документов. Полный набор, браузер и переход с beta.2 не выбраны.
 
 ## Независимое решение
 
-**C4 — READY** для указанного архива beta.12 на macOS arm64.
-Независимый рецензент `c4_review` сверил архив, сборку, установленные файлы,
-протоколы и закрепление версии в локальном коммите Vinteo. Все строки приняты.
+**C4 — READY** для указанного архива beta.13 на macOS arm64.
+Независимый рецензент `p9_b13` сверил исходники, сборку, архив npm, установленные
+файлы, закрепления Vinteo, журналы и все итоги JSON.
 
 - **C1 принят.** Подтверждены границы чтения, сохранность личной истории
   и отказ без изменения журнала при подмене SQLite.
-- **C2 принят.** Подтверждены одна выдача при конкуренции и восстановление
-  без повтора эффекта. Учтены ограничения внутренних моделей очистки.
-- **C3 принят.** Подтверждены все обязательные сочетания, смена основания
-  после пересмотра эпика и отсутствие квитанции при неполной публикации.
+- **C2 принят.** Подтверждены единственный резерв при конкуренции и восстановление
+  без повтора эффекта. Ограничения моделей очистки указаны выше.
+- **C3 принят.** Подтверждены 19 сочетаний поставки, новое основание после
+  пересмотра эпика и отсутствие квитанции до подтверждения архива и спецификации.
 
 Решение не разрешает запись на стенде. Vinteo сверяет версию, архив
 и SHA-256 этой редакции паспорта в протоколе S-05 и повторно перед S-11.
